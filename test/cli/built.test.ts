@@ -1,17 +1,18 @@
 import { describe, expect, it } from "vitest"
 import { execFile, spawn } from "node:child_process"
 import { once } from "node:events"
-import { existsSync, promises as fs } from "node:fs"
+import { existsSync, promises as fs, readFileSync } from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { promisify } from "node:util"
 
 const exec = promisify(execFile)
 const cli = path.resolve("dist/cli.js")
+const packageVersion = (JSON.parse(readFileSync("package.json", "utf8")) as { version: string }).version
 
 describe.skipIf(!existsSync(cli))("built flowgraph CLI", () => {
   it("executes help, version, inspection, and the missing-adapter path", async () => {
-    expect((await exec(process.execPath, [cli, "--version"])).stdout.trim()).toBe("1.0.1")
+    expect((await exec(process.execPath, [cli, "--version"])).stdout.trim()).toBe(packageVersion)
     expect((await exec(process.execPath, [cli, "--help"])).stdout).toContain("Usage: flowgraph")
 
     const project = await fs.mkdtemp(path.join(os.tmpdir(), "awf-built-"))

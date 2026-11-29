@@ -54,8 +54,11 @@ jobs:
       - name: Tests
         run: bun run test
 
-      - name: Build GUI bundle
-        run: bun run build:gui
+      - name: Build package
+        run: bun run build
+
+      - name: Verify packed install
+        run: bun run verify:pack
 
       # No NODE_AUTH_TOKEN. npm exchanges the GitHub OIDC token for a
       # short-lived publish credential using the package's trusted publisher.
@@ -76,7 +79,15 @@ jobs:
 
       - name: Create GitHub release
         run: |
-          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || \
+          set -euo pipefail
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            exit 0
+          fi
+          NOTES="docs/releases/${GITHUB_REF_NAME}.md"
+          if [ -f "$NOTES" ]; then
+            gh release create "$GITHUB_REF_NAME" --notes-file "$NOTES"
+          else
             gh release create "$GITHUB_REF_NAME" --generate-notes
+          fi
         env:
           GH_TOKEN: ${{ github.token }}

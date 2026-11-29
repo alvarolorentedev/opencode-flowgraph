@@ -1,0 +1,42 @@
+{
+  "date": "2026-11-29",
+  "opencode": "2.3.2",
+  "model": "opencode-go/hungerg-free",
+  "project": "isolated temporary project with a copied OpenCode database",
+  "runs": {
+    "review": {
+      "runID": "run_00mx2339t8_e4982d48ad3f",
+      "path": ["author", "critic", "author", "critic", "approve"],
+      "authorSteps": 2,
+      "criticSteps": 2,
+      "humanApproval": "approved",
+      "finalStatus": "completed"
+    },
+    "cancellation": {
+      "runID": "run_00mx234iim_75e5dabd8018",
+      "status": "cancelled"
+    },
+    "restart": {
+      "runID": "run_00mx234jc7_a08e5e5f4880",
+      "before": { "author": 2, "critic": 1, "approve": 0 },
+      "after": { "author": 2, "critic": 1, "approve": 0 },
+      "status": "blocked",
+      "blocker": "node_interrupted",
+      "noNewStep": true
+    }
+  },
+  "checks": {
+    "reviewLoop": true,
+    "cancellation": true,
+    "completedStepsPreserved": true,
+    "conservativeRestart": true,
+    "manualTui": false,
+    "manualDesktop": false
+  },
+  "notes": [
+    "The review run used two real agents and a human approval node.",
+    "The critic requested rework on its first pass and approved after the author's second step.",
+    "The restart run was stopped during the second author step after author and critic work had completed.",
+    "The TUI and Desktop checks remain pending because no interactive session was available."
+  ]
+}

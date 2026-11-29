@@ -63,7 +63,7 @@ Pin a version when reproducibility matters:
 
 ```jsonc
 {
-  "plugins": ["@alvarolorentedev/opencode-flowgraph@1.0.1"]
+  "plugins": ["@alvarolorentedev/opencode-flowgraph@1.0.2"]
 }
 ```
 
@@ -252,6 +252,7 @@ outside is rejected with exit code `2` rather than followed.
 | [Adapters](docs/adapters.md) | Implementing a harness adapter, result transports, compatibility notes |
 | [Roadmap](docs/roadmap.md) | Harness parity status, contract, capabilities, and second-harness gates |
 | [Development](docs/development.md) | Module map, local development, migration, releasing |
+| [Release notes](docs/releases/v1.0.2.md) | Portable runtime, CLI, compatibility, and 1.0.2 limitations |
 
 ## License
 

@@ -70,9 +70,13 @@ first. That keeps the built-artifact architecture assertion and
 `test/cli/built.test.ts` meaningful in CI and on a fresh clone. `bun run check`
 runs typecheck plus the full unit suite. `bun run build` produces `dist/core.js`,
 `dist/runtime.js`, `dist/storage.js`, `dist/cli.js`, and the experimental GUI
-bundle. `prepublishOnly` runs `check` and `build`. `bun pm pack --dry-run` (or
-`npm pack --dry-run` with npm 11.5.1+) must list the CLI, portable bundles, and
-the existing OpenCode plugin files.
+bundle. `prepublishOnly` runs `check` and `build`. After `bun run build`,
+`bun run verify:pack` packs the project, installs the tarball in a fresh
+temporary project, imports the portable entries, runs the CLI, and executes one
+workflow through a test adapter. CI runs that verifier with real `npm pack` and
+`npm install`; local environments without npm fall back to Bun.
+`bun pm pack --dry-run` (or `npm pack --dry-run` with npm 11.5.1+) must list the
+CLI, portable bundles, and the existing OpenCode plugin files.
 
 The CLI smoke path needs no OpenCode binary:
 
@@ -104,7 +108,18 @@ OPENCODE_MODEL_INTEGRATION=1 OPENCODE_BIN=/path/to/opencode bun run test:integra
 
 It checks the model IDs and variant sent in actual inference requests, and restarts `opencode serve` mid-agent-step twice: with a persisted `flowgraph_report`, recovery reconciles the report and completes the run; without a report, recovery blocks or fails conservatively. Neither path re-sends the prompt. The mock provider cannot deterministically produce an unknown prompt admission or an unknown permission state, so those recovery cases are covered only by the `FakeHarness` contract suite. The default unit suite still uses `FakeHarness` and does not require an OpenCode binary.
 
-**Verification record (2026-11-22, PO scope execution):** `bun run check` → typecheck plus the full unit suite: 27 files passed, 252 passed, 5 skipped (2 files: the OpenCode smoke and model-integration suites). `bun run build:gui` → pass. `bun run build:portable` → `dist/core.js`, `dist/runtime.js`, `dist/storage.js`. `bun run build:cli` → `dist/cli.js`; `node dist/cli.js --help` and `node dist/cli.js --version` → pass; the built CLI carries the `#!/usr/bin/env node` shebang and the architecture tests pin that it has no `@opencode/*` imports. CLI smoke on the built artifact: temp project `list` → exit 0; `run` without `--adapter-module` → exit 3 with a clear message; foreground run with a fixture adapter module → the run ID is printed immediately and the run completes with exit 0, inspectable via `runs`/`graph`; SIGINT during a hanging run → exit 130. `bun pm pack --dry-run` → `dist/cli.js`, `dist/core.js`, `dist/runtime.js`, `dist/storage.js`, and the GUI bundle are packed, and the packaged `package.json` keeps the `./core`, `./runtime`, `./storage` exports, the `flowgraph` bin, and marks the OpenCode/TUI peers optional; `npm` is not installed in this shell, so `bun pm pack --dry-run` (and one real pack to inspect the tarball) was used instead. The manual real-model E2E run and the manual TUI/Desktop check remain outstanding. Durable-report reconciliation after restart is also covered at the core level by `test/execution/runner.test.ts` ("recovers a node that completed before the run checkpoint").
+The native workflow consistency test can also check the configured agent models
+against installed OpenCode discovery:
+
+```sh
+OPENCODE_MODEL_CHECK=1 OPENCODE_BIN=/path/to/opencode \
+  bun x vitest run test/workflow/agent-workflows.test.ts
+```
+
+Without that flag the model check is skipped; the path, script, workflow-agent,
+route, and step-limit checks always run.
+
+**Verification record (2026-11-22, PO scope execution):** `bun run check` → typecheck plus the full unit suite: 27 files passed, 252 passed, 5 skipped (2 files: the OpenCode smoke and model-integration suites). `bun run build:gui` → pass. `bun run build:portable` → `dist/core.js`, `dist/runtime.js`, `dist/storage.js`. `bun run build:cli` → `dist/cli.js`; `node dist/cli.js --help` and `node dist/cli.js --version` → pass; the built CLI carries the `#!/usr/bin/env node` shebang and the architecture tests pin that it has no `@opencode/*` imports. CLI smoke on the built artifact: temp project `list` → exit 0; `run` without `--adapter-module` → exit 3 with a clear message; foreground run with a fixture adapter module → the run ID is printed immediately and the run completes with exit 0, inspectable via `runs`/`graph`; SIGINT during a hanging run → exit 130. `bun pm pack --dry-run` → `dist/cli.js`, `dist/core.js`, `dist/runtime.js`, `dist/storage.js`, and the GUI bundle are packed, and the packaged `package.json` keeps the `./core`, `./runtime`, `./storage` exports, the `flowgraph` bin, and marks the OpenCode/TUI peers optional; `npm` is not installed in this shell, so `bun pm pack --dry-run` (and one real pack to inspect the tarball) was used instead. The manual real-model E2E and TUI/Desktop checks were outstanding at that time; see the 2026-11-29 record below. Durable-report reconciliation after restart is also covered at the core level by `test/execution/runner.test.ts` ("recovers a node that completed before the run checkpoint").
 
 **Portable runtime/CLI verification (2026-11-22):** `bun run check` → typecheck plus `pretest` builds and the full unit suite: 28 files passed, 279 passed, 5 skipped (30 files; the two opt-in integration suites remain skipped). `bun run build:gui` → pass (Node 18.19.1 below Vite's recommendation). The built CLI reports `1.0.1` for `--version`, lists and validates this repository's legacy workflows, runs a stored workflow through a temporary adapter module in a temp project, and lists/inspects the resulting CLI state. Manual built-artifact checks: `.flowgraph` and `.flowgraph/state` symlinks plus a `--state-dir` symlink outside the project exit `2` and write nothing outside; `--state-dir .` is rejected; explicit and neutral workflow roots that are symlinks outside exit `2`; `runs | head -1` exits `0` with no stack; a CLI-owned run's graph prints `Harness: smoke`, not `read-only`. `bun pm pack --dry-run` lists `dist/cli.js`, `dist/core.js`, `dist/runtime.js`, `dist/storage.js`, and the existing OpenCode plugin files. The opt-in OpenCode smoke/model suites were not re-run for this change; no OpenCode runtime or model behavior changed.
 
@@ -114,7 +129,61 @@ Follow-up regression coverage: structural `list`/`validate` now walk referenced 
 
 The adapter contract suite is reusable. `test/contract/harness-suite.ts` exports `describeHarnessContract`; a new adapter supplies a fixture factory and runs it without touching the core tests. `test/contract/harness-contract.test.ts` runs it on two `FakeHarness` capability variants, including a parentless-session variant, and includes capability-honesty and unknown-terminal recovery checks.
 
-A real-model end-to-end verification is manual: define two primary agents, create the workflow, start a run through RPC, verify the review loop, disconnect the client, restart the server, and confirm conservative recovery. See [`operations.md`](operations.md) and [`interfaces.md`](interfaces.md).
+### Manual verification checklist
+
+The real-model E2E and interactive UI checks are manual. Do not add paid model
+calls to CI. Record the OpenCode version, each agent's model, and the date with
+the result.
+
+- [x] Define at least two primary agents and a workflow that routes between
+  them; start it through RPC.
+- [x] Confirm each agent returns a structured outcome and the graph follows the
+  declared route.
+- [x] Exercise a review/rework loop: `changes_requested` returns work to the
+  implementer and a later `approved` advances.
+- [x] Interrupt the client and stop `opencode serve` while a node is active.
+- [x] Restart `opencode serve`.
+- [x] Verify checkpoint recovery preserves completed steps: the restart run
+  kept author `2` and critic `1` steps.
+- [x] Confirm an ambiguous node blocks or fails conservatively and the prompt is
+  not sent again: it blocked as `node_interrupted` with no new step.
+- [x] Test a human approval step and workflow cancellation.
+- [ ] In the TUI, check workflow discovery, graph inspection, native session
+  navigation, pause, resume, respond, and cancel.
+- [ ] In Desktop, check the same run controls and graph behavior, plus
+  foreign-run read-only rendering and harness capability warnings.
+
+See [`operations.md`](operations.md) and [`interfaces.md`](interfaces.md) for
+the run and UI contracts.
+
+**1.0.2 stabilization verification (2026-11-29):** `bun run check` → typecheck
+plus 29 files passed, 2 skipped; 283 tests passed, 6 skipped. The skipped files
+are the opt-in OpenCode smoke and model-integration suites when their flags are
+off. `bun run build` → pass, including the experimental GUI bundle; Node
+18.19.1 is below Vite's recommendation, so the build logs that warning. The
+packed-install verifier passed with Bun fallback and with real `npm pack` plus
+`npm install`; it imported `/core`, `/runtime`, and `/storage`, ran the CLI,
+validated structurally without an adapter, returned exit `3` without one, and
+completed a run through a supplied adapter. `OPENCODE_SMOKE=1 ...` → 2 passed on
+OpenCode 2.3.2. `OPENCODE_MODEL_INTEGRATION=1 ...` → 3 passed, 2 skipped; the
+skipped smoke file was disabled for that command. `OPENCODE_MODEL_CHECK=1 ...`
+→ 5 passed, confirming every configured agent model with `opencode models`.
+
+**Manual real-model E2E (2026-11-29):** OpenCode 2.3.2, model
+`opencode-go/hungerg-free`, isolated project and database copy
+([record](verification/1.0.2-manual-e2e.json)). Two actual agents ran
+`author → critic → author → critic`: the critic requested rework on the first
+pass and approved on the second, then a human approval completed the run. The
+run graph recorded two author steps and two critic steps. A separate human-only
+run was cancelled at its blocker. A third run completed two review
+steps, then `opencode serve` was stopped during the second author step; after
+restart it blocked as `node_interrupted` with the same author `2` and critic `1`
+counts and did not send a new prompt. This covers conservative recovery, not
+provider-specific permission recovery.
+
+The interactive TUI and Desktop GUI checks remain pending: this verification
+environment has no interactive TUI or Desktop session. Automated RPC, UI model,
+and read-only presentation tests pass, but they do not replace that manual check.
 
 A local plugin entry needs a root `index.ts` (server) and `rpc.ts` (shared contract); this repository provides both.
 
@@ -152,11 +221,14 @@ Update the plugin entry in `opencode.json(c)` and any agent prompts that call th
 
 Releases are published to the public npm registry from GitHub Actions using npm Trusted Publishing (OIDC). There is no long-lived npm token in the repository.
 
-`1.0.1` is the next patch. It carries the post-`v1.0.0` harness ownership,
-capability-honesty, and Desktop read-only fixes. Do not move the `v1.0.0` tag or
-republish `1.0.0`: bump, commit, tag `v1.0.1`, and let the release workflow
-publish. Code may be committed and reviewed before the tag; tagging and
-publishing remain separate gates.
+`1.0.2` is the next patch. It carries the portable runtime, standalone CLI,
+filesystem persistence, neutral workflow directory, packed-install verification,
+and the repaired native development workflows. Do not move or republish any
+existing tag: bump, commit, tag `v1.0.2`, and let the release workflow publish.
+Code may be committed and reviewed before the tag; tagging and publishing remain
+separate gates. Release notes live in `docs/releases/v1.0.2.md`; the release
+workflow derives `docs/releases/<tag>.md` and falls back to generated notes when
+that file is absent.
 
 ### Prerequisites
 
@@ -241,24 +313,27 @@ The workflow's version-exists check is only for idempotent reruns. It does not v
 ### Release process
 
 ```sh
-# 1. Bump the version (choose patch/minor/major)
+# 1. Bump the version (choose patch/minor/major) and set the same value in
+# src/version.ts
 npm version patch --no-git-tag-version
 
-# 2. Commit the version bump
-git add package.json bun.lock
-git commit -m "release: v0.2.2"
+# 2. Commit the version bump and release notes
+git add package.json src/version.ts README.md docs/development.md docs/releases/v1.0.2.md
+git commit -m "release: v1.0.2"
 git push
 
 # 3. Tag and push the tag
-git tag v0.2.2
-git push origin v0.2.2
+git tag v1.0.2
+git push origin v1.0.2
 ```
 
 The tag must match `package.json`:
 
-- tag `v0.2.2` → version `0.2.2`
+- tag `v1.0.2` → version `1.0.2`
 
-The workflow runs typecheck and tests, publishes with OIDC and automatic provenance, and creates a GitHub release.
+The workflow runs typecheck and tests, builds and verifies the packed package,
+publishes with OIDC and automatic provenance, and creates a GitHub release. It
+uses `docs/releases/<tag>.md` when present and falls back to generated notes.
 
 You can also create the tag through the GitHub Releases UI. Make sure the tag starts with `v` and matches the package version.
 

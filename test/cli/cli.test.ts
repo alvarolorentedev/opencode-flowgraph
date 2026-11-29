@@ -1,9 +1,11 @@
 import { afterEach, describe, expect, it } from "vitest"
 import { randomUUID } from "node:crypto"
-import { promises as fs } from "node:fs"
+import { promises as fs, readFileSync } from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { main, parseArgs } from "../../src/cli.js"
+
+const packageVersion = (JSON.parse(readFileSync("package.json", "utf8")) as { version: string }).version
 
 const dirs: string[] = []
 afterEach(async () => {
@@ -141,7 +143,7 @@ describe("flowgraph CLI", () => {
     expect(help.out).toContain("respond <run-id> --outcome <outcome>")
     const version = await run(["--version"], cwd)
     expect(version.code).toBe(0)
-    expect(version.out.trim()).toBe("1.0.1")
+    expect(version.out.trim()).toBe(packageVersion)
   })
 
   it("rejects unknown commands and options as usage errors", async () => {

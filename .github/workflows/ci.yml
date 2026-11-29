@@ -35,5 +35,8 @@ jobs:
       - name: Tests
         run: bun run test
 
-      - name: Build GUI bundle
-        run: bun run build:gui
+      - name: Build package
+        run: bun run build
+
+      - name: Verify packed install
+        run: bun run verify:pack

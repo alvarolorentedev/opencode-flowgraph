@@ -1,6 +1,6 @@
 {
   "name": "@alvarolorentedev/opencode-flowgraph",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "Portable multi-agent YAML workflow engine with an OpenCode adapter, standalone CLI, persistence, recovery, and Mermaid.",
   "type": "module",
   "license": "Apache-2.0",
@@ -41,6 +41,7 @@
     "build:cli": "bun build src/cli.ts --outfile dist/cli.js --target node --format esm --packages external && chmod +x dist/cli.js",
     "build:gui": "vite build --config vite.gui.config.ts",
     "build": "bun run build:portable && bun run build:cli && bun run build:gui",
+    "verify:pack": "node scripts/verify-pack.mjs",
     "prepublishOnly": "bun run check && bun run build"
   },
   "engines": {

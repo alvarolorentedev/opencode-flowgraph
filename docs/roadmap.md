@@ -10,10 +10,10 @@ old keys.
 
 | Milestone | Status |
 |---|---|
-| M0 — Verify OpenCode | Automated lifecycle/restart tests are implemented and pass against real OpenCode binaries (`v2.2.5` and `v2.3.2`). The manual real-model E2E record is **pending**. |
+| M0 — Verify OpenCode | Automated lifecycle/restart tests are implemented and pass against real OpenCode binaries (`v2.2.5` and `v2.3.2`). The manual real-model E2E passed on 2026-11-29 with OpenCode 2.3.2 and `opencode-go/hungerg-free`, including a two-agent review/rework loop and conservative restart recovery. The interactive TUI/Desktop check remains pending under M2. |
 | M1 — Contract suite, transports, recovery parity | **Implemented and tested.** `describeHarnessContract` runs every documented scenario on two capability variants, a deliberate capability lie fails, `NodeResultJsonSchema` is generated from `NodeResultSchema`, synthesized report refs are canonical, and the recovery matrix matches the tests. |
 | M2 — Capability exposure and harness-aware views | **Implemented and tested at the RPC/service/presentation level.** `harnessCapabilities`, foreign-run identity, ownership-aware controls, read-only TUI/GUI/server rendering, Desktop read-only foreign and legacy graph navigation, and fixtures are covered by tests. The manual TUI/GUI check remains pending (the verification environment has no interactive TUI/Desktop session) and real foreign-harness visuals stay fixture-only until an M4 adapter exists. |
-| Portable runtime + standalone CLI | **Implemented and tested.** `createFlowgraphRuntime`, `FileSystemStoragePort`, shared workflow-root resolution, portable package exports, and the `flowgraph` CLI are covered by unit tests and architecture checks. Execution from the CLI still requires an explicitly supplied trusted adapter module; no second execution adapter ships. |
+| Portable runtime + standalone CLI | **Implemented and tested.** `createFlowgraphRuntime`, `FileSystemStoragePort`, shared workflow-root resolution, portable package exports, and the `flowgraph` CLI are covered by unit tests, architecture checks, and packed-install verification. Execution from the CLI still requires an explicitly supplied trusted adapter module; no second execution adapter ships. |
 | M3/M4/M5 | **Not implemented.** Future milestones; no second adapter exists. |
 
 "Implemented and tested" means the default `bun run check` suite exercises the
@@ -54,11 +54,12 @@ Known gaps this plan closes:
   integration adds a restart-during-agent-step case.
 - Report persistence is canonical per step: the first valid report wins and
   concurrent or conflicting submissions cannot overwrite it.
+- The manual real-model E2E passed on 2026-11-29 with OpenCode 2.3.2 and
+  `opencode-go/hungerg-free`; real-binary smoke and model-integration runs pass
+  against OpenCode `v2.2.5` and `v2.3.2`.
 
 Open gaps:
 
-- The manual real-model E2E record is outstanding. Real-binary smoke and
-  model-integration runs pass against OpenCode `v2.2.5` and `v2.3.2`.
 - OpenCode `2.3.2` loads plugins lazily; the opt-in suites wait for the
   transient `rpc.unavailable`, and the smoke `sample` check and all three model
   `startRun` calls wait for workflow validity (native agents) first.
@@ -67,7 +68,8 @@ Open gaps:
   legacy navigation is covered by pure selection tests, and foreign visuals
   remain fixture-only until M4.
 - Approval is native OpenCode only; there is no host approval surface.
-- Packaging has not been tested without OpenCode peers installed.
+- Packed installation without OpenCode peers is covered by `bun run verify:pack`
+  in CI with `npm pack` and `npm install`.
 
 ## Gate order
 
@@ -98,7 +100,11 @@ and a mock model provider they pass, including the capability values reported by
 validity introduced in `v2.3.2`. Unknown prompt admission and pending or unknown permission
 states cannot be produced deterministically by the mock provider; those recovery
 cases are covered at the `FakeHarness` contract level instead. The manual
-real-model E2E record is still pending.
+real-model E2E passed on 2026-11-29 with OpenCode 2.3.2 and
+`opencode-go/hungerg-free`: two agents completed a review/rework loop, a human
+approval completed the run, cancellation was confirmed, and a server stop during
+the second author step preserved the completed author/critic steps and recovered
+as a `node_interrupted` blocker without a new prompt.
 
 ### Work
 
