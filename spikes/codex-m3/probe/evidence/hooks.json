@@ -1,0 +1,41 @@
+{
+  "date": "2026-11-29T19:12:58.365Z",
+  "codex": "/tmp/opencode/codex-phase0/codex",
+  "mode": "mock Responses provider; hooks executed with --dangerously-bypass-hook-trust",
+  "exitCode": 0,
+  "events": [
+    {
+      "event": "SubagentStart",
+      "session_id": "01a228b9-89eb-7610-ba9b-357fe1871b03",
+      "turn_id": "01a228b9-8a75-7431-9c81-58717b6877b1",
+      "agent_id": "01a228b9-8a67-70d1-b7c0-3346e0aea4a1",
+      "agent_type": "flowgraph_developer"
+    },
+    {
+      "event": "SubagentStop",
+      "session_id": "01a228b9-89eb-7610-ba9b-357fe1871b03",
+      "turn_id": "01a228b9-8a75-7431-9c81-58717b6877b1",
+      "agent_id": "01a228b9-8a67-70d1-b7c0-3346e0aea4a1",
+      "agent_type": "flowgraph_developer",
+      "last_assistant_message": "CHILD_DONE",
+      "agent_transcript_path": "/tmp/opencode/flowgraph-codex-probe/hooks-home/sessions/2026/11/29/rollout-2026-11-29T19-12-57-01a228b9-8a67-70d1-b7c0-3346e0aea4a1.jsonl"
+    },
+    {
+      "event": "Stop",
+      "session_id": "01a228b9-89eb-7610-ba9b-357fe1871b03",
+      "turn_id": "01a228b9-8a04-7113-8a1d-c10171cc7d86",
+      "last_assistant_message": "ROOT_DONE"
+    }
+  ],
+  "observed": {
+    "subagentStart": true,
+    "subagentStop": true,
+    "stop": true,
+    "subagentStopLastMessage": "CHILD_DONE"
+  },
+  "notes": [
+    "SubagentStop fired only after the child finished naturally and the parent waited.",
+    "SubagentStart cannot prevent a spawn; Interrupt is scoped to the main turn.",
+    "A missing SubagentStop must mean unknown/block, never a transition."
+  ]
+}

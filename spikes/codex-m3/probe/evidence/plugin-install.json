@@ -1,0 +1,41 @@
+{
+  "date": "2026-11-29T19:12:43.300Z",
+  "codex": "/tmp/opencode/codex-phase0/codex",
+  "mode": "local plugin install; no real Codex login",
+  "marketplaceAdd": {
+    "code": 0,
+    "stdout": "{\n  \"marketplaceName\": \"flowgraph-spike\",\n  \"installedRoot\": \"/tmp/opencode/flowgraph-codex-probe/plugin-marketplace\",\n  \"alreadyAdded\": false\n}",
+    "stderr": "WARNING: proceeding, even though we could not create PATH aliases: Refusing to create helper binaries under temporary dir \"/tmp\" (codex_home: AbsolutePathBuf(\"/tmp/opencode/flowgraph-codex-probe/plugin-home\"))"
+  },
+  "pluginAdd": {
+    "code": 0,
+    "stdout": "{\n  \"pluginId\": \"flowgraph@flowgraph-spike\",\n  \"name\": \"flowgraph\",\n  \"marketplaceName\": \"flowgraph-spike\",\n  \"version\": \"0.0.1\",\n  \"installedPath\": \"/tmp/opencode/flowgraph-codex-probe/plugin-home/plugins/cache/flowgraph-spike/flowgraph/0.0.1\",\n  \"authPolicy\": \"ON_INSTALL\"\n}",
+    "stderr": "WARNING: proceeding, even though we could not create PATH aliases: Refusing to create helper binaries under temporary dir \"/tmp\" (codex_home: AbsolutePathBuf(\"/tmp/opencode/flowgraph-codex-probe/plugin-home\"))",
+    "installed": {
+      "pluginId": "flowgraph@flowgraph-spike",
+      "name": "flowgraph",
+      "marketplaceName": "flowgraph-spike",
+      "version": "0.0.1",
+      "installedPath": "/tmp/opencode/flowgraph-codex-probe/plugin-home/plugins/cache/flowgraph-spike/flowgraph/0.0.1",
+      "authPolicy": "ON_INSTALL"
+    }
+  },
+  "threadId": "01a228b9-4e62-7060-aeaf-1676b8b066fd",
+  "mcp": {
+    "name": "flowgraph",
+    "pluginId": "flowgraph@flowgraph-spike",
+    "runtimeStatus": "connected",
+    "serverInfo": {
+      "name": "flowgraph-probe",
+      "title": null,
+      "version": "0.0.1",
+      "description": null,
+      "icons": null,
+      "websiteUrl": null
+    },
+    "tools": [
+      "flowgraph_probe"
+    ],
+    "toolsError": null
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "date": "2026-11-29",
+  "codex": "codex-cli 0.172.0",
+  "codexRelease": "rust-v0.172.0",
+  "platform": "linux x86_64",
+  "node": "v18.19.1",
+  "flowgraph": "1.0.2",
+  "realCodexLogin": false,
+  "model": "local mock OpenAI Responses provider; mock-model and role-model-*",
+  "note": "Phase 0 host mechanics only. Real-auth and real-model behavior remain an M3 gate."
+}

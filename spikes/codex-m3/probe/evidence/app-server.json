@@ -1,0 +1,60 @@
+{
+  "date": "2026-11-29T19:14:31.340Z",
+  "codex": "/tmp/opencode/codex-phase0/codex",
+  "mode": "mock Responses provider; no real Codex login",
+  "threadIdBeforeTurn": true,
+  "developerInstructionsSent": true,
+  "outputSchema": {
+    "type": "json_schema",
+    "strict": true,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "outcome": {
+          "type": "string"
+        },
+        "summary": {
+          "type": "string"
+        },
+        "feedback": {
+          "type": "string"
+        },
+        "evidence": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        }
+      },
+      "required": [
+        "outcome",
+        "summary"
+      ],
+      "additionalProperties": false
+    },
+    "name": "codex_output_schema"
+  },
+  "firstTurn": {
+    "turnId": "01a228ba-f814-71f3-b79b-932c32068c6a",
+    "status": "completed",
+    "agentMessages": [
+      "{\"outcome\":\"approved\",\"summary\":\"probe ok\",\"feedback\":\"\",\"evidence\":[]}"
+    ],
+    "jsonParses": true
+  },
+  "interrupt": {
+    "response": {},
+    "status": "interrupted"
+  },
+  "read": {
+    "type": "idle"
+  },
+  "resumeSameProcess": "01a228ba-f7fb-7b61-89ce-294cc88b1727",
+  "resumeAfterRestart": "01a228ba-f7fb-7b61-89ce-294cc88b1727",
+  "threadModel": "mock-model",
+  "resumeAfterRestartTurn": {
+    "status": "completed",
+    "turnId": "01a228ba-fea4-75c1-b7a7-d4b72276233a"
+  },
+  "reviewerInstructionsSent": true
+}

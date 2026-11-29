@@ -1,0 +1,7 @@
+{
+  "name": "flowgraph",
+  "version": "0.0.1",
+  "description": "Phase 0 probe plugin for FlowGraph M3",
+  "skills": "./skills/",
+  "mcpServers": "./.mcp.json"
+}

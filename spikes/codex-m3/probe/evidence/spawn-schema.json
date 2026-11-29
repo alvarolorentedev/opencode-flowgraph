@@ -1,0 +1,23 @@
+{
+  "withoutCustomRoles": {
+    "spawnProperties": [
+      "fork_context",
+      "items",
+      "message",
+      "model",
+      "reasoning_effort"
+    ],
+    "agentTypePresent": false
+  },
+  "withCustomRoles": {
+    "spawnProperties": [
+      "agent_type",
+      "fork_context",
+      "items",
+      "message",
+      "model",
+      "reasoning_effort"
+    ],
+    "agentTypePresent": true
+  }
+}

@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "flowgraph": {
+      "command": "node",
+      "args": ["/ABSOLUTE/PATH/TO/probe/plugin/server.mjs"]
+    }
+  }
+}

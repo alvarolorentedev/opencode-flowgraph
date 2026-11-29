@@ -1,0 +1,61 @@
+{
+  "date": "2026-11-29T19:12:36.319Z",
+  "codex": "/tmp/opencode/codex-phase0/codex",
+  "mode": "mock Responses provider; no real Codex login",
+  "noRoles": {
+    "exitCode": 0,
+    "requestCount": 1,
+    "spawnProperties": [
+      "fork_context",
+      "items",
+      "message",
+      "model",
+      "reasoning_effort"
+    ],
+    "agentTypePresent": false,
+    "stderrTail": [
+      "{\"outcome\":\"approved\",\"summary\":\"probe ok\",\"feedback\":\"\",\"evidence\":[]}",
+      "tokens used",
+      "0"
+    ]
+  },
+  "roles": {
+    "exitCode": 0,
+    "requestCount": 4,
+    "install": {
+      "addMarketplace": {
+        "code": 0,
+        "stdout": "{\n  \"marketplaceName\": \"flowgraph-spike\",\n  \"installedRoot\": \"/tmp/opencode/flowgraph-codex-probe/marketplace\",\n  \"alreadyAdded\": false\n}",
+        "stderr": "WARNING: proceeding, even though we could not create PATH aliases: Refusing to create helper binaries under temporary dir \"/tmp\" (codex_home: AbsolutePathBuf(\"/tmp/opencode/flowgraph-codex-probe/roles-home\"))"
+      },
+      "addPlugin": {
+        "code": 0,
+        "stdout": "{\n  \"pluginId\": \"flowgraph@flowgraph-spike\",\n  \"name\": \"flowgraph\",\n  \"marketplaceName\": \"flowgraph-spike\",\n  \"version\": \"0.0.1\",\n  \"installedPath\": \"/tmp/opencode/flowgraph-codex-probe/roles-home/plugins/cache/flowgraph-spike/flowgraph/0.0.1\",\n  \"authPolicy\": \"ON_INSTALL\"\n}",
+        "stderr": "WARNING: proceeding, even though we could not create PATH aliases: Refusing to create helper binaries under temporary dir \"/tmp\" (codex_home: AbsolutePathBuf(\"/tmp/opencode/flowgraph-codex-probe/roles-home\"))"
+      }
+    },
+    "rootSpawnProperties": [
+      "agent_type",
+      "fork_context",
+      "items",
+      "message",
+      "model",
+      "reasoning_effort"
+    ],
+    "agentTypePresent": true,
+    "childModel": "role-model-developer",
+    "childHasDeveloperProof": true,
+    "childHasMcpTool": true,
+    "childRollout": {
+      "file": "/tmp/opencode/flowgraph-codex-probe/roles-home/sessions/2026/11/29/rollout-2026-11-29T19-12-37-01a228b9-3a84-7bb1-a128-5561cf6a5dea.jsonl",
+      "agentRole": "flowgraph_developer",
+      "parentThreadId": "01a228b9-396e-76b3-8d6d-0854c944201b",
+      "nickname": "Hume"
+    },
+    "stderrTail": [
+      "ROOT_DONE",
+      "tokens used",
+      "0"
+    ]
+  }
+}
