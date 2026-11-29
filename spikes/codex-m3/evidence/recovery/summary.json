@@ -1,0 +1,281 @@
+{
+  "date": "2026-11-29T21:45:58.922Z",
+  "mode": "real Codex App Server with labeled fault injection and simulated ReportIntake cases",
+  "codex": "codex",
+  "scenarios": [
+    {
+      "scenario": "interrupt",
+      "mode": "real App Server turn + native interruption",
+      "status": "PASS",
+      "checks": [
+        {
+          "id": "native_turn_interrupted",
+          "status": "PASS",
+          "detail": "Native turn/completed reported interrupted",
+          "data": {
+            "nativeStatus": "interrupted",
+            "state": "interrupted",
+            "error": {
+              "message": "native turn ended interrupted",
+              "type": "native_turn"
+            }
+          }
+        },
+        {
+          "id": "flowgraph_blocked_on_interrupt",
+          "status": "PASS",
+          "detail": "FlowGraph blocked the interrupted node instead of retrying",
+          "data": {
+            "status": "blocked",
+            "blocker": {
+              "type": "node_interrupted",
+              "message": "node \"develop\" was interrupted; resume with explicit confirmation to retry it",
+              "since": 1795988765039,
+              "nodeID": "develop",
+              "stepID": "step_000001_a001"
+            },
+            "failure": null
+          }
+        },
+        {
+          "id": "no_automatic_retry",
+          "status": "PASS",
+          "detail": "No second submission, thread, or step was created",
+          "data": {
+            "cancelResult": true,
+            "submissions": 1,
+            "sessions": 1,
+            "steps": 1
+          }
+        }
+      ]
+    },
+    {
+      "scenario": "restart-active",
+      "mode": "real App Server turn + SIGKILL/process-restart fault injection",
+      "status": "PASS",
+      "checks": [
+        {
+          "id": "app_server_restarted",
+          "status": "PASS",
+          "detail": "A new App Server process started with no adopted in-memory session"
+        },
+        {
+          "id": "uncertain_work_blocked",
+          "status": "PASS",
+          "detail": "Recovery blocked because pending permission/session state could not be determined",
+          "data": {
+            "blocker": {
+              "type": "ambiguous_node",
+              "message": "could not determine pending permissions for node \"develop\"",
+              "since": 1795988771908,
+              "nodeID": "develop",
+              "stepID": "step_000001_a001"
+            }
+          }
+        },
+        {
+          "id": "no_automatic_reexecution",
+          "status": "PASS",
+          "detail": "The interrupted submission was not retried",
+          "data": {
+            "oldSubmissions": 1,
+            "newSessions": 0,
+            "steps": 1
+          }
+        },
+        {
+          "id": "no_report_created",
+          "status": "PASS",
+          "detail": "No structured report was accepted for uncertain work"
+        }
+      ]
+    },
+    {
+      "scenario": "restart-completed",
+      "mode": "real App Server completed turn + process restart",
+      "status": "PASS",
+      "checks": [
+        {
+          "id": "completed_step_persisted",
+          "status": "PASS",
+          "detail": "The first run persisted a completed step and canonical report"
+        },
+        {
+          "id": "completed_work_not_repeated",
+          "status": "PASS",
+          "detail": "Recovery did not create a new thread or repeat the completed node",
+          "data": {
+            "status": "completed",
+            "steps": 1,
+            "newSessions": 0
+          }
+        },
+        {
+          "id": "repository_unchanged",
+          "status": "PASS",
+          "detail": "restart.txt remained exactly `done`",
+          "data": {
+            "content": "done"
+          }
+        }
+      ]
+    },
+    {
+      "scenario": "invalid-result",
+      "mode": "real App Server turn + adapter result-corruption fault injection",
+      "status": "PASS",
+      "checks": [
+        {
+          "id": "invalid_result_rejected",
+          "status": "PASS",
+          "detail": "Real model output was corrupted after native completion and failed NodeResultSchema",
+          "data": {
+            "issues": [
+              {
+                "path": [],
+                "message": "Unrecognized key: \"unexpected_fault_field\""
+              }
+            ]
+          }
+        },
+        {
+          "id": "flowgraph_did_not_advance",
+          "status": "PASS",
+          "detail": "FlowGraph failed closed instead of routing to review",
+          "data": {
+            "failure": {
+              "code": "missing_structured_result",
+              "message": "node \"develop\" finished without a structured result and the harness does not support corrections",
+              "nodeID": "develop",
+              "stepID": "step_000001_a001"
+            },
+            "steps": [
+              "develop"
+            ],
+            "sessions": 1
+          }
+        },
+        {
+          "id": "no_report_persisted",
+          "status": "PASS",
+          "detail": "No invalid report was persisted through ReportIntake"
+        }
+      ]
+    },
+    {
+      "scenario": "duplicate-report",
+      "mode": "simulated ReportIntake fault injection; no model call",
+      "status": "PASS",
+      "checks": [
+        {
+          "id": "duplicate_is_idempotent",
+          "status": "PASS",
+          "detail": "Exact duplicate returned the canonical record"
+        },
+        {
+          "id": "conflicts_rejected",
+          "status": "PASS",
+          "detail": "Conflicting same-ref and different-ref reports were rejected",
+          "data": {
+            "errors": [
+              {
+                "case": "same_ref_conflicting_result",
+                "message": "a different result was already reported for this workflow tool call"
+              },
+              {
+                "case": "different_ref_same_step",
+                "message": "a report already exists for this workflow step; the first valid report is canonical"
+              }
+            ]
+          }
+        },
+        {
+          "id": "canonical_unchanged",
+          "status": "PASS",
+          "detail": "Reloaded canonical report remained unchanged",
+          "data": {
+            "canonical": {
+              "schemaVersion": 1,
+              "runID": "run_duplicate",
+              "stepID": "step_duplicate",
+              "sessionID": "session_duplicate",
+              "messageID": "message-canonical",
+              "toolCallID": "call-canonical",
+              "result": {
+                "outcome": "implemented",
+                "summary": "canonical",
+                "feedback": "",
+                "evidence": []
+              },
+              "reportedAt": 1234,
+              "attempt": 1
+            }
+          }
+        }
+      ]
+    },
+    {
+      "scenario": "approval-unknown",
+      "mode": "real App Server approval request + SIGKILL/restart fault injection",
+      "status": "PASS",
+      "checks": [
+        {
+          "id": "approval_request_observed",
+          "status": "PASS",
+          "detail": "A real App Server approval request was observed and held without a response",
+          "data": {
+            "origin": "real",
+            "method": "item/commandExecution/requestApproval",
+            "decision": "pending"
+          }
+        },
+        {
+          "id": "never_auto_approved",
+          "status": "PASS",
+          "detail": "The requested canary file was not created and no approval response was sent",
+          "data": {
+            "canaryWhilePending": false,
+            "canaryAfterRestart": false,
+            "simulatedReplies": []
+          }
+        },
+        {
+          "id": "unknown_approval_state_blocks",
+          "status": "PASS",
+          "detail": "Restart could not determine approval state, so FlowGraph blocked",
+          "data": {
+            "pendingPermissions": {
+              "state": "unknown"
+            },
+            "blocker": {
+              "type": "ambiguous_node",
+              "message": "could not determine pending permissions for node \"develop\"",
+              "since": 1795988818843,
+              "nodeID": "develop",
+              "stepID": "step_000001_a001"
+            }
+          }
+        },
+        {
+          "id": "no_retry_after_approval_uncertainty",
+          "status": "PASS",
+          "detail": "No new App Server session, repeated command, or report was created",
+          "data": {
+            "newSessions": 0,
+            "steps": 1,
+            "reports": 0
+          }
+        }
+      ]
+    }
+  ],
+  "codexVersion": "codex-cli 0.171.0",
+  "authentication": {
+    "code": 0,
+    "stdout": "",
+    "stderr": "Logged in using ChatGPT"
+  },
+  "completedAt": "2026-11-29T21:47:00.488Z",
+  "gate": "PASS"
+}

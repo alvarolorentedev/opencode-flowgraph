@@ -1,0 +1,115 @@
+{
+  "scenario": "duplicate-report",
+  "mode": "simulated ReportIntake fault injection; no model call",
+  "date": "2026-11-29T21:46:47.379Z",
+  "checks": [
+    {
+      "id": "duplicate_is_idempotent",
+      "status": "PASS",
+      "detail": "Exact duplicate returned the canonical record"
+    },
+    {
+      "id": "conflicts_rejected",
+      "status": "PASS",
+      "detail": "Conflicting same-ref and different-ref reports were rejected",
+      "data": {
+        "errors": [
+          {
+            "case": "same_ref_conflicting_result",
+            "message": "a different result was already reported for this workflow tool call"
+          },
+          {
+            "case": "different_ref_same_step",
+            "message": "a report already exists for this workflow step; the first valid report is canonical"
+          }
+        ]
+      }
+    },
+    {
+      "id": "canonical_unchanged",
+      "status": "PASS",
+      "detail": "Reloaded canonical report remained unchanged",
+      "data": {
+        "canonical": {
+          "schemaVersion": 1,
+          "runID": "run_duplicate",
+          "stepID": "step_duplicate",
+          "sessionID": "session_duplicate",
+          "messageID": "message-canonical",
+          "toolCallID": "call-canonical",
+          "result": {
+            "outcome": "implemented",
+            "summary": "canonical",
+            "feedback": "",
+            "evidence": []
+          },
+          "reportedAt": 1234,
+          "attempt": 1
+        }
+      }
+    }
+  ],
+  "data": {
+    "simulation": "Direct ReportIntake submissions; no model or App Server call",
+    "canonical": {
+      "schemaVersion": 1,
+      "runID": "run_duplicate",
+      "stepID": "step_duplicate",
+      "sessionID": "session_duplicate",
+      "messageID": "message-canonical",
+      "toolCallID": "call-canonical",
+      "result": {
+        "outcome": "implemented",
+        "summary": "canonical",
+        "feedback": "",
+        "evidence": []
+      },
+      "reportedAt": 1234,
+      "attempt": 1
+    },
+    "duplicate": {
+      "schemaVersion": 1,
+      "runID": "run_duplicate",
+      "stepID": "step_duplicate",
+      "sessionID": "session_duplicate",
+      "messageID": "message-canonical",
+      "toolCallID": "call-canonical",
+      "result": {
+        "outcome": "implemented",
+        "summary": "canonical",
+        "feedback": "",
+        "evidence": []
+      },
+      "reportedAt": 1234,
+      "attempt": 1
+    },
+    "errors": [
+      {
+        "case": "same_ref_conflicting_result",
+        "message": "a different result was already reported for this workflow tool call"
+      },
+      {
+        "case": "different_ref_same_step",
+        "message": "a report already exists for this workflow step; the first valid report is canonical"
+      }
+    ],
+    "reloaded": {
+      "schemaVersion": 1,
+      "runID": "run_duplicate",
+      "stepID": "step_duplicate",
+      "sessionID": "session_duplicate",
+      "messageID": "message-canonical",
+      "toolCallID": "call-canonical",
+      "result": {
+        "outcome": "implemented",
+        "summary": "canonical",
+        "feedback": "",
+        "evidence": []
+      },
+      "reportedAt": 1234,
+      "attempt": 1
+    }
+  },
+  "status": "PASS",
+  "completedAt": "2026-11-29T21:46:47.382Z"
+}

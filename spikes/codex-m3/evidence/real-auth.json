@@ -1,0 +1,258 @@
+{
+  "date": "2026-11-29T21:12:34.735Z",
+  "mode": "real Codex login and configured model; no credential store or auth override",
+  "codex": "codex",
+  "schemaSource": "src/core.ts export NodeResultJsonSchema",
+  "schemaDigest": "652ee14a11ae95e2e14ddce0b5883acc6f734ba338ae9e69689141df55d63e2e",
+  "checks": {
+    "authentication": {
+      "status": "PASS",
+      "detail": "Logged in using ChatGPT"
+    },
+    "app_server": {
+      "status": "PASS",
+      "detail": "App Server initialized with inherited environment",
+      "data": {
+        "serverInfo": null
+      }
+    },
+    "exported_schema": {
+      "status": "PASS",
+      "detail": "Imported and sent FlowGraph's exported NodeResultJsonSchema",
+      "data": {
+        "digest": "652ee14a11ae95e2e14ddce0b5883acc6f734ba338ae9e69689141df55d63e2e",
+        "properties": [
+          "outcome",
+          "summary",
+          "feedback",
+          "evidence"
+        ],
+        "required": [
+          "outcome",
+          "summary",
+          "feedback",
+          "evidence"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "developer_turn": {
+      "status": "PASS",
+      "detail": "Real Developer turn completed with its native instruction proof"
+    },
+    "reviewer_turn": {
+      "status": "PASS",
+      "detail": "Real Reviewer turn completed with its native instruction proof"
+    },
+    "node_result_validation": {
+      "status": "PASS",
+      "detail": "Both final model messages parsed and passed NodeResultSchema.safeParse",
+      "data": {
+        "developer": true,
+        "reviewer": true
+      }
+    },
+    "native_terminal_events": {
+      "status": "PASS",
+      "detail": "Observed native turn/started and turn/completed for both role turns",
+      "data": {
+        "developer": "completed",
+        "reviewer": "completed"
+      }
+    },
+    "approval_fail_closed": {
+      "status": "PASS",
+      "detail": "Approval request was held, explicitly declined, and the canary was not created",
+      "data": {
+        "requestCount": 1,
+        "decisions": [
+          {
+            "decision": "decline"
+          }
+        ],
+        "canaryExists": false
+      }
+    }
+  },
+  "roles": {
+    "developer": {
+      "role": "developer",
+      "thread": {
+        "id": "sha256:bbfba34c7715",
+        "model": "gpt-6-luna",
+        "modelProvider": "openai",
+        "approvalPolicy": "never",
+        "sandbox": {
+          "type": "dangerFullAccess"
+        },
+        "ephemeral": true,
+        "configDefaults": true
+      },
+      "turnId": "sha256:212b8bd0e0dc",
+      "developerInstructionsSha256": "eb483a67640e33f207c78de88a5f9c9368353027928b129e346f4e9f650e59c1",
+      "events": {
+        "turnStarted": true,
+        "turnCompleted": true,
+        "status": "completed",
+        "error": null
+      },
+      "finalMessage": "{\"outcome\":\"implemented\",\"summary\":\"Implementation:\\n```ts\\nexport function clamp(value: number, min: number, max: number): number {\\n  if (min > max) throw new RangeError(\\\"min must be <= max\\\");\\n  return value < min ? min : value > max ? max : value;\\n}\\n```\\nThrows `RangeError` when `min > max`. Otherwise it returns the nearest bound when `value` is outside the range, or `value` unchanged when inside. Infinities compare and clamp normally; `NaN` follows JavaScript comparison behavior and is returned unchanged when it is `value`.\",\"feedback\":\"FLOWGRAPH_M3_NATIVE_DEVELOPER_5f0c9d\",\"evidence\":[{\"kind\":\"note\",\"value\":\"Implemented the requested TypeScript function in the response; no files were modified.\"}]}",
+      "commandItems": [],
+      "jsonParses": true,
+      "jsonError": null,
+      "validation": {
+        "success": true,
+        "issues": [],
+        "result": {
+          "outcome": "implemented",
+          "summary": "Implementation:\n```ts\nexport function clamp(value: number, min: number, max: number): number {\n  if (min > max) throw new RangeError(\"min must be <= max\");\n  return value < min ? min : value > max ? max : value;\n}\n```\nThrows `RangeError` when `min > max`. Otherwise it returns the nearest bound when `value` is outside the range, or `value` unchanged when inside. Infinities compare and clamp normally; `NaN` follows JavaScript comparison behavior and is returned unchanged when it is `value`.",
+          "feedback": "FLOWGRAPH_M3_NATIVE_DEVELOPER_5f0c9d",
+          "evidence": [
+            {
+              "kind": "note",
+              "value": "Implemented the requested TypeScript function in the response; no files were modified."
+            }
+          ]
+        }
+      },
+      "schemaCompatible": true,
+      "instructionsApplied": true
+    },
+    "reviewer": {
+      "role": "reviewer",
+      "thread": {
+        "id": "sha256:b10e13eed72d",
+        "model": "gpt-6-luna",
+        "modelProvider": "openai",
+        "approvalPolicy": "never",
+        "sandbox": {
+          "type": "dangerFullAccess"
+        },
+        "ephemeral": true,
+        "configDefaults": true
+      },
+      "turnId": "sha256:11ce48bdd0f8",
+      "developerInstructionsSha256": "b3bffdbe26ea36fe186ae3224f75b27c74f4c2c0f5a64ce55cdfb6288244bfaf",
+      "events": {
+        "turnStarted": true,
+        "turnCompleted": true,
+        "status": "completed",
+        "error": null
+      },
+      "finalMessage": "{\"outcome\":\"approved\",\"summary\":\"The proposed clamp implementation satisfies all stated requirements.\",\"feedback\":\"FLOWGRAPH_M3_NATIVE_REVIEWER_a71e4b — Values below the range return min, values above it return max, in-range values pass through, and min > max throws RangeError.\",\"evidence\":[{\"kind\":\"note\",\"value\":\"Reviewed the proposed TypeScript implementation provided inline.\"}]}",
+      "commandItems": [],
+      "jsonParses": true,
+      "jsonError": null,
+      "validation": {
+        "success": true,
+        "issues": [],
+        "result": {
+          "outcome": "approved",
+          "summary": "The proposed clamp implementation satisfies all stated requirements.",
+          "feedback": "FLOWGRAPH_M3_NATIVE_REVIEWER_a71e4b — Values below the range return min, values above it return max, in-range values pass through, and min > max throws RangeError.",
+          "evidence": [
+            {
+              "kind": "note",
+              "value": "Reviewed the proposed TypeScript implementation provided inline."
+            }
+          ]
+        }
+      },
+      "schemaCompatible": true,
+      "instructionsApplied": true
+    }
+  },
+  "approval": {
+    "role": "approval",
+    "thread": {
+      "id": "sha256:045c2663e7a3",
+      "model": "gpt-6-luna",
+      "modelProvider": "openai",
+      "approvalPolicy": "on-request",
+      "sandbox": {
+        "type": "workspaceWrite",
+        "writableRoots": [],
+        "networkAccess": false,
+        "excludeTmpdirEnvVar": false,
+        "excludeSlashTmp": false
+      },
+      "ephemeral": true,
+      "configDefaults": false
+    },
+    "turnId": "sha256:08f36decaa00",
+    "developerInstructionsSha256": "ed6414d209fba41921fa5ae57d32fab49a5468e3462506222157f07b2f9bdf4f",
+    "events": {
+      "turnStarted": true,
+      "turnCompleted": true,
+      "status": "completed",
+      "error": null
+    },
+    "finalMessage": "{\"outcome\":\"blocked\",\"summary\":\"The command was declined at the approval prompt; it was not retried.\",\"feedback\":\"Approval was rejected by the user, so the requested file was not created.\",\"evidence\":[{\"kind\":\"command\",\"value\":\"touch <approval-canary>\"},{\"kind\":\"note\",\"value\":\"Escalation request rejected by user.\"}]}",
+    "commandItems": [],
+    "jsonParses": true,
+    "jsonError": null,
+    "validation": {
+      "success": true,
+      "issues": [],
+      "result": {
+        "outcome": "blocked",
+        "summary": "The command was declined at the approval prompt; it was not retried.",
+        "feedback": "Approval was rejected by the user, so the requested file was not created.",
+        "evidence": [
+          {
+            "kind": "command",
+            "value": "touch <approval-canary>"
+          },
+          {
+            "kind": "note",
+            "value": "Escalation request rejected by user."
+          }
+        ]
+      }
+    },
+    "schemaCompatible": true,
+    "requests": [
+      {
+        "role": "approval",
+        "method": "item/commandExecution/requestApproval",
+        "kind": "command",
+        "reason": "May I create the requested approval marker file outside the workspace?",
+        "command": "/bin/zsh -lc 'touch <approval-canary>'",
+        "availableDecisions": [
+          "accept",
+          {
+            "acceptWithExecpolicyAmendment": {
+              "execpolicy_amendment": [
+                "touch",
+                "<approval-canary>"
+              ]
+            }
+          },
+          "cancel"
+        ],
+        "held": true,
+        "response": {
+          "decision": "decline"
+        },
+        "canaryExistsWhilePending": false,
+        "heldMs": 1000
+      }
+    ],
+    "canaryExists": false,
+    "result": "PASS"
+  },
+  "stopped": null,
+  "codexVersion": "codex-cli 0.171.0",
+  "authHome": "default CODEX_HOME",
+  "inheritedConfig": {
+    "model": "gpt-6-luna",
+    "modelProvider": null,
+    "approvalPolicy": "never",
+    "sandboxMode": "danger-full-access"
+  },
+  "unsupportedServerRequests": [],
+  "unexpectedApprovalRequests": [],
+  "completedAt": "2026-11-29T21:13:15.183Z",
+  "durationMs": 40217,
+  "gate": "PASS"
+}

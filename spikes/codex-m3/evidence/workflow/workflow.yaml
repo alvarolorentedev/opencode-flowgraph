@@ -1,0 +1,22 @@
+version: 1
+name: hello_workflow
+entry: develop
+limits:
+  max_steps: 4
+  timeout_seconds: 900
+  node_timeout_seconds: 240
+  max_result_retries: 0
+  max_recovery_attempts: 0
+  max_repeat_transitions: 2
+nodes:
+  develop:
+    agent: developer
+    routes:
+      implemented: review
+      blocked: pause
+  review:
+    agent: reviewer
+    routes:
+      approved: complete
+      changes_requested: develop
+      blocked: pause

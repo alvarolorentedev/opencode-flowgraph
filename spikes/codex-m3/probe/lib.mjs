@@ -84,22 +84,32 @@ export function runCodexExec({ codex, cwd, codexHome, baseUrl, prompt, timeoutMs
   });
 }
 
-export function startAppServer({ codex, cwd, codexHome }) {
+export function startAppServer({ codex, cwd, codexHome, onServerRequest }) {
+  const env = { ...process.env };
+  if (codexHome !== undefined) env.CODEX_HOME = codexHome;
   const child = spawn(codex, ["app-server"], {
     cwd,
-    env: { ...process.env, CODEX_HOME: codexHome },
+    env,
     stdio: ["pipe", "pipe", "inherit"],
+  });
+  child.stdin.on("error", () => {
+    // A killed App Server can close stdin before the host finishes cleanup.
   });
   const rl = readline.createInterface({ input: child.stdout });
   let nextId = 0;
   const pending = new Map();
   const notifications = [];
+  const serverRequests = [];
   const waiters = [];
+
+  const reply = (id, result, error) => {
+    child.stdin.write(JSON.stringify({ id, ...(error === undefined ? { result } : { error }) }) + "\n");
+  };
 
   const flush = () => {
     for (let index = waiters.length - 1; index >= 0; index -= 1) {
       const waiter = waiters[index];
-      const found = notifications.findIndex((note) => note.method === waiter.method);
+      const found = notifications.findIndex((note) => note.method === waiter.method && waiter.predicate(note));
       if (found >= 0) {
         const [note] = notifications.splice(found, 1);
         clearTimeout(waiter.timer);
@@ -121,6 +131,15 @@ export function startAppServer({ codex, cwd, codexHome }) {
       pending.delete(message.id);
       return;
     }
+    if (message.id !== undefined && message.method) {
+      serverRequests.push(message);
+      try {
+        onServerRequest?.(message, reply);
+      } catch (error) {
+        reply(message.id, undefined, { code: -32603, message: String(error) });
+      }
+      return;
+    }
     if (message.method) {
       notifications.push(message);
       flush();
@@ -133,16 +152,16 @@ export function startAppServer({ codex, cwd, codexHome }) {
     return new Promise((resolve) => pending.set(id, resolve));
   };
 
-  const waitFor = (method, timeoutMs = 30_000) =>
+  const waitFor = (method, timeoutMs = 30_000, predicate = () => true) =>
     new Promise((resolve, reject) => {
-      const found = notifications.findIndex((note) => note.method === method);
+      const found = notifications.findIndex((note) => note.method === method && predicate(note));
       if (found >= 0) return resolve(notifications.splice(found, 1)[0]);
       const timer = setTimeout(() => {
         const index = waiters.findIndex((waiter) => waiter.timer === timer);
         if (index >= 0) waiters.splice(index, 1);
         reject(new Error(`timeout waiting for ${method}`));
       }, timeoutMs);
-      waiters.push({ method, resolve, timer });
+      waiters.push({ method, predicate, resolve, reject, timer });
     });
 
   const init = async () => {
@@ -156,6 +175,10 @@ export function startAppServer({ codex, cwd, codexHome }) {
 
   const close = () =>
     new Promise((resolve) => {
+      for (const waiter of waiters.splice(0)) {
+        clearTimeout(waiter.timer);
+        waiter.reject(new Error("app server closed"));
+      }
       try {
         child.stdin.end();
       } catch {
@@ -167,5 +190,5 @@ export function startAppServer({ codex, cwd, codexHome }) {
       }, 500);
     });
 
-  return { child, send, waitFor, init, close, notifications };
+  return { child, send, waitFor, init, close, notifications, serverRequests };
 }

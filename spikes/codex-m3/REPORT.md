@@ -1,10 +1,10 @@
-# FlowGraph M3 — Codex integration Phase 0 report
+# FlowGraph M3 — Codex integration Phase 0, real-auth, workflow, and recovery report
 
 Date: 2026-11-29
-Codex: `codex-cli 0.172.0` (`rust-v0.172.0`, linux x86_64)
+Codex: Phase 0 `codex-cli 0.172.0`; M3 real-auth gate `codex-cli 0.171.0` (macOS arm64)
 FlowGraph: 1.0.2
-Host: isolated `CODEX_HOME`, local mock OpenAI Responses provider
-Real Codex login/model used: **no** — no `~/.codex/auth.json` or API key was available in this environment.
+Phase 0 host: isolated `CODEX_HOME`, local mock OpenAI Responses provider
+Real Codex login/model used: **yes** — the M3 gate reused the existing ChatGPT login and configured `gpt-6-luna` model without a second authentication mechanism.
 
 ## Decision
 
@@ -16,9 +16,12 @@ roles, but it needs two agent files plus multiple lifecycle hooks, and it still 
 and incomplete native-termination/permission observation. Keep it as a UX experiment, not the M4
 execution path.
 
-**M3 status: Phase 0 capability gate passed for App Server mechanics; final M3 GO is withheld**
-until a real-auth Codex run proves authentication reuse, real-model schema adherence, and approval
-behavior. No workflow integration code was written.
+**M3 decision: GO for M4 implementation.** The Codex integration evidence is green: Phase 0 proved
+App Server mechanics with a mock provider; the real-auth gate proved existing-login reuse,
+real-model structured output, native terminal events, and fail-closed approval handling; a
+spike-only adapter ran a complete routed workflow through `createFlowgraphRuntime`; all six
+failure/recovery scenarios passed; and both `bun run check` and `bun run build` pass. No production
+adapter or M4 plugin was written.
 
 ## What was verified
 
@@ -37,8 +40,21 @@ behavior. No workflow integration code was written.
 | 11 | App Server terminal `turn/completed` status | PASS — `completed` and `interrupted` | `probe/evidence/app-server.json` |
 | 12 | `turn/interrupt` | PASS — turn ends `interrupted` | `probe/evidence/app-server.json` |
 | 13 | `thread/resume` in the same and a new App Server process | PASS | `probe/evidence/app-server.json` |
-| 14 | Real Codex authentication reuse | NOT TESTED — no login available | required M3 gate |
+| 14 | Real Codex authentication reuse and real-model M3 gate | PASS — existing ChatGPT login, configured model, exported schema, native terminal events, explicit approval decline | `evidence/real-auth.json` |
 | 15 | Fail-closed assignment handoff negative tests | PASS (store only) | `probe/assignment-store.test.mjs`, `probe/NEGATIVE-CASES.md` |
+| 16 | Full Codex App Server SDLC workflow through `createFlowgraphRuntime` | PASS — four native turns, FlowGraph-selected review loop, ReportIntake persistence, exact final file | `evidence/workflow/workflow-execution.json` |
+| 17 | Failure and recovery validation | PASS — interrupt, active/completed restart, invalid result, duplicate/conflicting report, and unknown approval state | `evidence/recovery/summary.json` |
+
+## Repository validation
+
+| Command | Result | Details |
+|---|---|---|
+| `bun run check` | **PASS** | Typecheck and portable/CLI builds passed; Vitest reported 283 passed and 6 skipped. Capping Vitest at two workers removed built-CLI subprocess I/O contention. |
+| `bun run build` | **PASS** | Portable core/runtime/storage, CLI, and experimental GUI bundles built successfully. |
+
+The built-CLI timeouts were reproduced only under the default ten-worker run and passed in isolation.
+`vitest.config.ts` now caps workers at two; the exact `bun run check` command passes without test
+timeout changes or production code changes.
 
 ## Source evidence (Codex `rust-v0.172.0`)
 
@@ -149,8 +165,8 @@ A Codex 0.172.0 app-server host with the mock provider proved:
 - `turn/interrupt` ends the turn as `interrupted`.
 - `thread/resume` works in the same process and after starting a new app-server process; a later turn
   completes.
-- The child app-server uses the same `CODEX_HOME`; with a real login it inherits the user’s Codex
-  authentication and configuration. This last point still needs the real-auth run.
+- The child app-server uses the same `CODEX_HOME`; the real-auth run confirmed it inherits the
+  existing ChatGPT login and configured `gpt-6-luna` model without reading or copying credentials.
 
 ### 7. Packaging constraints
 
@@ -194,14 +210,16 @@ For the recommended App Server mode:
 5. **Interrupt** an in-flight turn with `turn/interrupt`; map `interrupted` to a conservative block.
 6. **Handle approvals** via app-server server requests or a static deny policy; never auto-approve;
    return `unknown`/block when approval state cannot be proven after restart.
-7. **Persist** thread ids and turn ids for restart; use `thread/resume` and `thread/read`.
+7. **Persist** run, step, thread, and turn identities for diagnostics. On restart, block uncertain
+   work; automatic resume is outside the minimum scope.
 8. **Inherit auth/config** from `CODEX_HOME`; no separate credential store.
 9. **Keep FlowGraph authoritative**: the host returns a result; FlowGraph chooses the next node.
    The host never receives a next-node choice.
 
 ### Capability values for the recommended adapter
 
-These are the only values supported by this Phase 0 evidence. Anything not proven stays false.
+These are the only capability values supported by the M3 evidence for the minimum adapter. Anything
+not proven stays false.
 
 | Capability | Value | Reason |
 |---|---|---|
@@ -216,7 +234,7 @@ These are the only values supported by this Phase 0 evidence. Anything not prove
 | `security.protectedPaths` | `none` | No FlowGraph-enforced path hook was implemented; native sandbox is not a FlowGraph hook claim. |
 | `security.backgroundWork` | `unobservable` | Child threads and commands can outlive the node. |
 | `usage.tokens` / `usage.cost` | `false` | Not implemented. |
-| `audit` | `false` | Not implemented. |
+| `audit` | `false` | The spike captures native command evidence, but production audit semantics are not implemented or proven. |
 
 ## Installation and invocation design
 
@@ -237,9 +255,12 @@ These are the only values supported by this Phase 0 evidence. Anything not prove
 
 ## Negative tests required before any M4 claim
 
-These are adapter/acceptance tests for the next phase; they were not run against FlowGraph because no
-workflow integration exists yet. The spike-local handoff store passes the corresponding state-level
-tests in `probe/assignment-store.test.mjs`; see `probe/NEGATIVE-CASES.md`.
+The failure/recovery gate exercised native interruption, App Server SIGKILL during active work,
+restart after a persisted completed step, invalid structured output, duplicate/conflicting report
+submission, and a real approval request whose state became unknowable after restart. All six passed.
+Ambiguous admission and late-report-after-interrupt remain acceptance cases for a future production
+adapter. The spike-local handoff store also passes its state-level tests in
+`probe/assignment-store.test.mjs`; see `probe/NEGATIVE-CASES.md`.
 
 | Case | Required behavior |
 |---|---|
@@ -251,6 +272,47 @@ tests in `probe/assignment-store.test.mjs`; see `probe/NEGATIVE-CASES.md`.
 | App Server turn completed without valid `outputSchema` output | No report; correction or failure per FlowGraph policy |
 | App Server restart with an in-flight turn | `unknown`/block; never auto-retry |
 | App Server approval after restart | `unknown`; block; never assume none |
+
+## Remaining limitations and unsupported capabilities
+
+- The adapter is a single-process experimental spike with ephemeral threads. It has no automatic
+  restart recovery; uncertain work blocks and is never retried implicitly.
+- Cross-process `thread/resume` was proven with the Phase 0 mock provider, not with a real authenticated
+  production adapter. Real restart behavior is fail-closed only.
+- Installable packaging is not implemented. Only a local marketplace install was exercised; public
+  marketplace/directory installation and publishing remain untested. The MCP command must ship as an
+  installed bin/`npx` command because plugin-relative stdio paths are not resolved.
+- Approvals are connection-bound and have no interactive host UI. A pending request is never
+  auto-approved; unknown state after restart blocks.
+- Result correction turns are unsupported. Invalid or missing structured output fails the node.
+- Token/cost accounting, protected-path hooks, background-work control, and production audit semantics
+  are unsupported. Native command evidence is not a complete audit trail.
+- Run-scope sessions and legacy-run adoption are unsupported. Child threads are not shown as the main
+  session's `/agents` subagents.
+- Ambiguous admission and late-report-after-interrupt remain unproven live acceptance cases.
+
+## Minimum M4 scope
+
+M4 should be limited to one installable App Server execution mode:
+
+1. **Package the native plugin:** plugin manifest, workflow skill, and stdio MCP server launched through
+   an installed package bin/`npx`; no agent TOMLs and no lifecycle hooks.
+2. **Promote the spike adapter:** preserve the `HarnessAdapter` mapping, per-node native
+   `threadId`/`turnId`, exported `NodeResultJsonSchema`, `NodeResultSchema`, `ReportIntake`, and
+   `FileSystemStoragePort` behavior.
+3. **Expose the minimum host surface:** `flowgraph_run`, `flowgraph_status`, and `flowgraph_cancel`.
+   FlowGraph alone resolves outcomes to next nodes.
+4. **Preserve fail-closed lifecycle semantics:** admission only after `turn/start`, success only after
+   native completion plus persisted report, interrupt without retry, unknown restart/approval state
+   blocks, completed steps are not repeated, and the first valid report remains canonical.
+5. **Reuse existing auth/config:** inherit `CODEX_HOME`; no credential store. Use workspace-scoped
+   sandboxing and a static deny/block approval policy.
+6. **Prove installation and regressions:** clean-`CODEX_HOME` local install smoke, real-auth workflow,
+   the six recovery scenarios, `bun run check`, and `bun run build`.
+
+Explicit M4 non-goals: host-driven subagents, hooks, custom agent files, automatic resume, correction
+turns, usage/cost reporting, protected-path hooks, background-work control, public-directory
+publishing, and release.
 
 ## GO / NO-GO
 
@@ -267,19 +329,57 @@ another hook; installation and trust surface are larger than App Server.
 
 ### App Server dispatch
 
-**GO for M4, conditional on the real-auth gate.**
+**GO for M4 implementation.** The real-auth, workflow, recovery, repository-check, and build gates
+passed.
 
-What works: one-plugin installation, no agent files, no hooks, deterministic admission/terminal/
-interrupt, per-thread profiles, structured output, cross-process resume.
+What works: Phase 0 local plugin-install mechanics, no agent files or hooks for the adapter,
+deterministic admission/terminal/interrupt, per-thread profiles, structured output, mock-proven
+cross-process resume, existing-login reuse, explicit fail-closed approval handling, and a complete
+FlowGraph-routed Developer/Reviewer loop.
 
 Remaining costs: child app-server threads are not the main session’s `/agents` subagents; a JSON-RPC
 client and approval policy are required; pending approvals are unknown after restart and must block.
 
 ### M3
 
-**Not yet signed off.** Phase 0 host mechanics are proven with the mock provider. The final M3 gate is
-one real Codex session using an existing login and a real model, exercising the app-server path end to
-end. If that fails auth reuse or schema adherence, M3 is NO-GO and M4 should not start.
+**GO.** Codex integration evidence passed. The real-auth gate used the existing ChatGPT
+login and configured `gpt-6-luna` model. It completed distinct Developer and Reviewer turns with
+native per-thread `developerInstructions`, sent
+FlowGraph's actual exported `NodeResultJsonSchema`, parsed both final messages, and validated both
+with `NodeResultSchema`. Native `turn/started` and `turn/completed` events were observed for both.
+The approval probe observed one `item/commandExecution/requestApproval`, held it for one second,
+returned `decline`, and confirmed the requested canary file was not created.
+
+Sanitized evidence is in `evidence/real-auth.json`; the exact exported schema is in
+`evidence/node-result-schema.json`. Thread/turn identifiers are hashed, paths are redacted, and no
+authentication material or raw rollout is included. The role turns inherited the existing approval
+and sandbox configuration; only the dedicated approval test used per-thread `on-request` and
+`workspace-write` overrides to force an approval boundary.
+
+The end-to-end workflow gate used a temporary project, the existing ChatGPT login and configured
+`gpt-6-luna` model, `FileSystemStoragePort`, and per-thread `workspace-write` sandboxing. Codex created
+`hello.txt` as exactly `hello`; FlowGraph routed `implemented` to review; Codex Reviewer returned
+`changes_requested`; FlowGraph routed back to a new Developer thread; Codex changed the file to
+exactly `hello world`; and Codex Reviewer returned `approved`, which FlowGraph routed to `complete`.
+Native `item/completed` events contain the actual shell commands. Every report was submitted through
+`ReportIntake` only after its matching native `turn/completed`, and all four report records were
+reloaded from storage. The strict result schema contains no target field.
+
+Evidence is in `evidence/workflow/`: `workflow-execution.json` (run, graph, transitions, checks),
+`reports.json`, `native-execution.json`, `final-repository.json`, and `workflow.yaml`.
+
+The failure/recovery gate then passed all six scenarios. Native interruption produced
+`turn/completed: interrupted`, a `node_interrupted` blocker, and no retry. SIGKILL during active work
+produced an `ambiguous_node` blocker after restart with no re-execution. Restart after a completed step
+created no new session and left the file unchanged. Injected invalid output failed with
+`missing_structured_result` and no report. Duplicate/conflicting ReportIntake submissions preserved the
+canonical record. A real read-only-sandbox approval request was held without response; after SIGKILL,
+the new adapter returned unknown permission state and FlowGraph blocked without retrying or creating
+the canary. Evidence is in `evidence/recovery/summary.json` and the six per-scenario JSON files.
+
+This remains a single-process experimental spike with ephemeral threads; restart behavior is validated
+as fail-closed, but no production adapter, automatic recovery implementation, or M4 plugin exists.
+M4 implementation may begin within the minimum scope defined above.
 
 ## Reproduction
 
