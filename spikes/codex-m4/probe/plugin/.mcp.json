@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "flowgraph-m4-probe": {
+      "command": "node",
+      "args": ["/ABSOLUTE/PATH/TO/spikes/codex-m4/probe/mcp-server.mjs"]
+    }
+  }
+}

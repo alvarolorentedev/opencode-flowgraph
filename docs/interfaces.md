@@ -85,7 +85,7 @@ Event: `runUpdated` with project, run, workflow, status, current node, revision,
 
 Run details and graphs expose all active steps and blockers. The singular fields remain a primary view for existing callers. Step records from called workflows include `workflowID` and `callPath`.
 
-Usage is provider-reported. `usage.complete: false` means the values are partial; an absent `complete` on a legacy record is unknown. Step records preserve observed usage and audit for every terminal state and may include `turnAccounting` for transports that use multiple native turns in one logical step. Audit entries may include `nativeID` for idempotent native-event deduplication.
+Usage is provider-reported. `usage.complete: false` means the values are partial; an absent `complete` on a legacy record is unknown and never becomes complete through a merge. Step records preserve observed usage and audit for every terminal state and may include `turnAccounting` for transports that use multiple native turns in one logical step. Audit entries may include `nativeID` for idempotent native-event deduplication; run aggregation scopes it by step and turn accounting scopes it by native turn. Legacy records without these new optional fields are accepted. An older FlowGraph version may reject a newer record because its schemas are strict; store downgrades are not supported.
 
 A run owned by another harness is visible through `listRuns`, `getRun`, and
 `getRunGraph`, with additive `harness: { id, version? }` and `readOnly: true`
@@ -138,7 +138,8 @@ Error data contains IDs, validation diagnostics, the current revision, or redact
 - `resumeRun` requires `confirmRetry: true` to retry ambiguous steps. Other branches retain their checkpoints and live sessions.
 - `resumeRun` returns `not_resumable` when the only remaining work is a human step; use `respondRun`.
 - `respondRun` accepts a `nodeID` when several human steps wait, records the decision as a step, and routes like an agent outcome. An undeclared outcome returns `invalid_input`.
-- `cancelRun` marks the run cancelled and requests interruption of every outstanding session in that run.
+- `cancelRun` marks the run cancelled and requests interruption of every outstanding session in that run. `cancel.interruptAccepted` records request acceptance only. `cancel.nativeStopConfirmed` is true only when re-inspection confirmed native termination; otherwise the active step and blocker remain visible with an `ambiguous` step and unconfirmed-cleanup evidence. A cancelled run is terminal and is never advanced or resumed.
+- A valid completion that races cancellation is retained as completed work without advancing the graph.
 - An idempotent retry with the same `requestID` returns the current run.
 - `startRun` uses `requestID` plus the workflow/objective hash to detect conflicting retries.
 - A foreign-harness run is read-only: control methods return `not_resumable` even if a client ignores the false graph controls.

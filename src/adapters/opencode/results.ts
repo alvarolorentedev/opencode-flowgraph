@@ -31,10 +31,23 @@ export function auditFromMessages(messages: readonly SessionMessage[]): ToolAudi
   return { toolCalls, mutatingToolCalls }
 }
 
+export function hasProviderAccounting(session: {
+  cost?: unknown
+  tokens?: { input?: unknown; output?: unknown; reasoning?: unknown; cache?: { read?: unknown; write?: unknown } }
+}): boolean {
+  const count = (value: unknown) => typeof value === "number" && Number.isFinite(value)
+  return count(session.cost) &&
+    count(session.tokens?.input) &&
+    count(session.tokens?.output) &&
+    count(session.tokens?.reasoning) &&
+    count(session.tokens?.cache?.read) &&
+    count(session.tokens?.cache?.write)
+}
+
 export function usageFromSession(session: {
   cost: number
   tokens: { input: number; output: number; reasoning: number; cache: { read: number; write: number } }
-}): UsageEstimate {
+}, complete = true): UsageEstimate {
   return {
     input: session.tokens.input ?? 0,
     output: session.tokens.output ?? 0,
@@ -45,7 +58,7 @@ export function usageFromSession(session: {
     estimated: true,
     enforced: false,
     source: "provider_reported",
-    complete: true,
+    complete,
   }
 }
 

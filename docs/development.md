@@ -78,6 +78,24 @@ workflow through a test adapter. CI runs that verifier with real `npm pack` and
 `bun pm pack --dry-run` (or `npm pack --dry-run` with npm 11.5.1+) must list the
 CLI, portable bundles, and the existing OpenCode plugin files.
 
+M4.0 feasibility probes are disposable tools under `spikes/codex-m4/` and are
+explicitly excluded from the package. They add no production runtime or
+dependency:
+
+```sh
+node spikes/codex-m4/probe/self-test.mjs
+node spikes/codex-m4/probe/multi-host.mjs
+node spikes/codex-m4/probe/verify.mjs
+node spikes/codex-m4/probe/verify.mjs --status
+```
+
+`setup.mjs` stages a local Codex plugin and installs it into the selected
+`CODEX_HOME` when a Codex binary is available. The real B3–B8 probes require
+Codex and are `NOT RUN` without it. See
+[`spikes/codex-m4/README.md`](../spikes/codex-m4/README.md) for the guided
+macOS Desktop and mobile procedure. `scripts/verify-pack.mjs` asserts that no
+`spikes/` content is present in the packed artifact.
+
 The CLI smoke path needs no OpenCode binary:
 
 ```sh

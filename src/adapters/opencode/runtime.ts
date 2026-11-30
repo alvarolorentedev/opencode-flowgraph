@@ -8,7 +8,7 @@ import type {
   SessionRef,
   SubmissionState,
 } from "../../execution/harness.js"
-import { auditFromMessages, latestIdle, usageFromSession } from "./results.js"
+import { auditFromMessages, hasProviderAccounting, latestIdle, usageFromSession } from "./results.js"
 import type { SessionMessage } from "./types.js"
 
 export type OpenCodePluginContext = Parameters<Parameters<typeof Plugin.define>[0]["setup"]>[0]
@@ -181,10 +181,14 @@ export class OpenCodeAdapter implements HarnessAdapter {
               ? "interrupted"
               : "unknown"
 
+    const accountingAvailable = hasProviderAccounting(session)
     const snapshot: ExecutionSnapshot = {
       sessionRef: sessionID,
       state,
-      usage: usageFromSession(session),
+      // A running session only exposes a partial snapshot. Terminal accounting is
+      // complete only when the provider actually returned final totals. Missing
+      // totals are omitted rather than reported as confirmed zero usage.
+      ...(accountingAvailable ? { usage: usageFromSession(session, idle !== undefined) } : {}),
       ...(idle === undefined ? {} : { finishedAt: idle }),
     }
     if (idle === undefined) return snapshot

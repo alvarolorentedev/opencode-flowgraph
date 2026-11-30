@@ -1,0 +1,8 @@
+{
+  "name": "flowgraph-m4-probe",
+  "version": "0.0.1",
+  "description": "Disposable FlowGraph M4.0 feasibility probe plugin. Not production.",
+  "skills": "./skills/",
+  "mcpServers": "./.mcp.json",
+  "hooks": "./hooks.json"
+}

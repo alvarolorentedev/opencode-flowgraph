@@ -212,7 +212,11 @@ Adapters transport reports using their native mechanism:
 | Codex app-server | Per-turn `outputSchema`, then JSON parse + Zod validation |
 | ACP | Client-provided stdio MCP server exposing `flowgraph_report` |
 
-Usage and audit are terminal-step observations, not success-only metadata. The runner persists them for failed, interrupted, cancelled, and ambiguous steps and aggregates them idempotently by `stepID`. `UsageEstimate.complete: false` marks partial accounting; legacy records without the field are unknown. Multi-turn transports can persist `turnAccounting` per native turn while the run aggregate combines the logical step.
+Usage and audit are terminal-step observations, not success-only metadata. The runner persists them for failed, interrupted, cancelled, and ambiguous steps and aggregates them idempotently by `stepID`. Completeness is order-independent: complete plus complete is complete, complete plus partial is partial, partial plus anything stays partial, and a legacy/unknown side never produces a complete aggregate. A genuinely empty accumulator may be complete; unavailable accounting is not confirmed zero usage.
+
+Repeated cumulative snapshots for the same persisted step replace older values instead of summing. A later unavailable observation never erases previously observed usage or audit. Multi-turn transports can persist `turnAccounting` per native turn while the run aggregate combines the logical step; correction-turn contributions are merged by native turn identity. Audit entries carry a native identity scoped by step or turn so identical native item IDs in different execution contexts do not collapse. The bounded audit history recomputes its mutation count from retained entries, so replaying an event after truncation cannot inflate the aggregate.
+
+Cancellation distinguishes request, acceptance, and confirmed native termination. An accepted interrupt is not proof that native work stopped. If cleanup cannot be confirmed, the step stays ambiguous, the active step and blocker remain available for diagnosis, `cancel.nativeStopConfirmed` is false, and the terminal run is not advanced or resumed. A valid canonical report that races cancellation is recorded as completed work without advancing the graph.
 
 Free-form completion markers such as `DONE` or `LGTM` are never parsed.
 `NodeResultJsonSchema` (generated from `NodeResultSchema`) is exported for
@@ -230,7 +234,7 @@ Harness identity is stored in a separate key:
 v1/run-harness/<projectID>/<runID> -> { "id": "opencode", "version": "..." }
 ```
 
-This keeps `RunRecord` unchanged, so old binaries can still read new runs. A run without a sidecar is a legacy run:
+Harness identity remains outside `RunRecord`. Newer builds add only optional fields (`UsageEstimate.complete`, `ToolAuditEntry.nativeID`, `StepRecord.turnAccounting`, and `RunRecord.cancel.nativeStopConfirmed`). A newer build reads old records without them and treats completeness as unknown, not complete. Older strict schemas may reject a record written by a newer build because they cannot ignore additive fields; downgrading a store is not supported. Roll back by keeping the newer build or restoring a backup, not by expecting an older FlowGraph version to read new records. A run without a sidecar is a legacy run:
 - OpenCode adopts it (`adoptLegacyRuns: true`).
 - Every other adapter refuses to resume it.
 

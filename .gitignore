@@ -2,5 +2,6 @@ node_modules/
 dist/
 coverage/
 .flowgraph/state/
+spikes/codex-m4/evidence/
 *.log
 .DS_Store

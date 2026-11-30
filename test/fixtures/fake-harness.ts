@@ -26,6 +26,10 @@ export type Behavior = {
   completeOnCancel?: NodeResult
   /** Finish the session without a terminal outcome. */
   unknownTerminal?: boolean
+  /** Simulate a native session that cannot be inspected. */
+  inspectFails?: boolean
+  /** Simulate a session whose cancellation is accepted but keeps running. */
+  cancelAcceptedWithoutStopping?: boolean
 }
 
 export type PromptLog = {
@@ -50,6 +54,9 @@ export type FakeHarnessOptions = {
   usage?: UsageEstimate
   security?: Partial<HarnessCapabilities["security"]>
   cancelFails?: boolean
+  cancelAcceptedWithoutStopping?: boolean
+  inspectFails?: boolean
+  inspectFailsAfterCancel?: boolean
 }
 
 type SessionState = {
@@ -65,6 +72,7 @@ type SessionState = {
   timer?: ReturnType<typeof setTimeout>
   behavior?: Behavior
   cancelBackgroundWork?: BackgroundWorkObservation
+  inspectUnavailable?: boolean
   metadata?: Record<string, string>
 }
 
@@ -239,6 +247,9 @@ export class FakeHarness implements HarnessAdapter {
   async inspect(sessionID: SessionRef): Promise<ExecutionSnapshot> {
     const session = this.sessions.get(sessionID)
     if (!session) throw new Error("session not found")
+    if (this.options.inspectFails === true || session.inspectUnavailable === true || session.behavior?.inspectFails === true) {
+      throw new Error("native session unavailable")
+    }
     const state =
       session.idle === undefined
         ? "running"
@@ -271,8 +282,14 @@ export class FakeHarness implements HarnessAdapter {
   async cancel(sessionID: SessionRef): Promise<boolean> {
     const session = this.sessions.get(sessionID)
     if (!session || session.idle !== undefined || this.options.cancelFails === true) return false
+    const keepsRunning = session.behavior?.cancelAcceptedWithoutStopping ?? (this.options.cancelAcceptedWithoutStopping === true)
+    if (keepsRunning) {
+      session.inspectUnavailable = this.options.inspectFailsAfterCancel === true
+      return true
+    }
     clearTimeout(session.timer)
-    session.cancelBackgroundWork = session.behavior?.backgroundWorkOnCancel
+    session.cancelBackgroundWork = session.behavior?.backgroundWorkOnCancel ?? { state: "none" }
+    session.inspectUnavailable = this.options.inspectFailsAfterCancel === true
     const completed = session.behavior?.completeOnCancel
     if (completed !== undefined) {
       await this.intake.submit({

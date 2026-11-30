@@ -113,6 +113,9 @@ try {
   for (const file of ["index.ts", "rpc.ts", "src/index.ts", "dist/core.js", "dist/runtime.js", "dist/storage.js", "dist/cli.js", "dist/gui-experimental.cjs"]) {
     assert.ok(existsSync(path.join(installedDir, file)), `installed package is missing ${file}`)
   }
+  for (const forbidden of ["spikes", "spikes/codex-m3", "spikes/codex-m4"]) {
+    assert.equal(existsSync(path.join(installedDir, forbidden)), false, `experimental probe tooling must not be packed: ${forbidden}`)
+  }
   for (const entry of [".", "./rpc", "./contract", "./workflow", "./server", "./tui", "./gui-experimental", "./core", "./runtime", "./storage"]) {
     assert.ok(entry in installedPackage.exports, `installed package lost export ${entry}`)
   }

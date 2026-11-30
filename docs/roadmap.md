@@ -15,7 +15,7 @@ old keys.
 | M2 — Capability exposure and harness-aware views | **Implemented and tested at the RPC/service/presentation level.** `harnessCapabilities`, foreign-run identity, ownership-aware controls, read-only TUI/GUI/server rendering, Desktop read-only foreign and legacy graph navigation, and fixtures are covered by tests. The manual TUI/GUI check remains pending (the verification environment has no interactive TUI/Desktop session) and real foreign-harness visuals stay fixture-only until an M4 adapter exists. |
 | Portable runtime + standalone CLI | **Implemented and tested.** `createFlowgraphRuntime`, `FileSystemStoragePort`, shared workflow-root resolution, portable package exports, and the `flowgraph` CLI are covered by unit tests, architecture checks, and packed-install verification. Execution from the CLI still requires an explicitly supplied trusted adapter module; no second execution adapter ships. |
 | M3 | **Spike complete.** Codex App Server evidence is recorded under `spikes/codex-m3/`; no production adapter exists. |
-| M4 | **Core stabilization corrections implemented; Codex production work blocked on M4.0 Desktop/mobile gates.** See `docs/verification/m4-0-gate-status.md`. |
+| M4 | **Shared-core stabilization corrected and M4.0A probes prepared; Codex production work remains blocked on M4.0B real Desktop/mobile gates.** See `docs/verification/m4-0-gate-status.md` and `spikes/codex-m4/README.md`. |
 | M5 | **Not implemented.** Future milestone. |
 
 "Implemented and tested" means the default `bun run check` suite exercises the
@@ -457,9 +457,16 @@ ships as a stable release.
 
 ### Work
 
-- **M4.0 — Desktop/mobile feasibility:** prove plugin/MCP startup, delayed execution
-  after the main turn ends, MCP host and child App Server restart, delayed approval,
-  child isolation, hooks, and mobile Remote. A blocked gate is not a pass.
+- **M4.0A — executable probe preparation:** a disposable `spikes/codex-m4/`
+  package covers plugin/MCP startup, delayed execution, persistent native
+  threads, elicitation, native approvals, child isolation, hooks, background
+  terminals, and multiple MCP hosts. Local/mock results are labeled separately
+  from real Codex, Desktop, and mobile evidence.
+- **M4.0B — real Desktop/mobile validation:** prove plugin/MCP startup, delayed
+  execution after the main turn ends, MCP host and child App Server restart,
+  delayed approval, child isolation, hooks, and mobile Remote on the target
+  macOS host. A blocked or unrun gate is not a pass. M4.0A completion does not
+  imply M4.0B completion.
 - **M4.1 — Packaging, adapter, host tools, child isolation:** portable `plugin.json`
   and `mcp.json`, installed MCP bin, persistent native threads, `flowgraph_list`,
   run/status/respond/permission/control tools, and `disabledPluginIds` on every
@@ -489,7 +496,8 @@ ships as a stable release.
 
 ### Acceptance
 
-- Every mandatory M4.0 gate passes with real evidence.
+- Every mandatory M4.0B gate passes with real Desktop and mobile evidence; local
+  or mocked probe results are not counted.
 - The Codex adapter passes the full contract suite and the expanded acceptance
   matrix; mock, real-auth, and manual results are distinguished.
 - OpenCode behavior and snapshots remain unchanged.

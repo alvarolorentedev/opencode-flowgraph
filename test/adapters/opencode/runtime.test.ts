@@ -151,6 +151,56 @@ describe("OpenCodeAdapter", () => {
     expect(calls.interrupt).toMatchObject({ sessionID: "sess_node_1", resume: false })
   })
 
+  it("marks running observations partial and terminal observations complete only with final totals", async () => {
+    const running = new OpenCodeAdapter(context({
+      defaultModel: { providerID: "test", id: "model" },
+      session: {
+        id: "sess_running",
+        time: { created: 1, updated: 2 },
+        cost: 0.5,
+        tokens: { input: 10, output: 20, reasoning: 5, cache: { read: 1, write: 2 } },
+      },
+    }))
+    const runningSnapshot = await running.inspect("sess_running")
+    expect(runningSnapshot.state).toBe("running")
+    expect(runningSnapshot.usage?.complete).toBe(false)
+
+    const interrupted = new OpenCodeAdapter(context({
+      defaultModel: { providerID: "test", id: "model" },
+      session: {
+        id: "sess_interrupted",
+        time: { created: 1, updated: 2, idle: 3 },
+        outcome: "interrupted",
+        cost: 0.5,
+        tokens: { input: 10, output: 20, reasoning: 5, cache: { read: 1, write: 2 } },
+      },
+    }))
+    expect((await interrupted.inspect("sess_interrupted")).usage?.complete).toBe(true)
+
+    const unavailable = new OpenCodeAdapter(context({
+      defaultModel: { providerID: "test", id: "model" },
+      session: {
+        id: "sess_failed",
+        time: { created: 1, updated: 2, idle: 3 },
+        outcome: "failed",
+        cost: 0.5,
+      },
+    }))
+    const unavailableSnapshot = await unavailable.inspect("sess_failed")
+    expect(unavailableSnapshot.usage).toBeUndefined()
+  })
+
+  it("does not fabricate complete usage when the native session cannot be retrieved", async () => {
+    const adapter = new OpenCodeAdapter({
+      ...context({ defaultModel: { providerID: "test", id: "model" } }),
+      session: {
+        ...context().session,
+        get: async () => { throw new Error("native session unavailable") },
+      },
+    } as unknown as OpenCodePluginContext)
+    await expect(adapter.inspect("sess_missing")).rejects.toThrow(/unavailable/)
+  })
+
   it("maps pending permissions and returns unknown when the permission query fails", async () => {
     const adapter = new OpenCodeAdapter(context({
       defaultModel: { providerID: "test", id: "model" },

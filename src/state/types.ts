@@ -276,6 +276,8 @@ export const RunRecordSchema = z
       .object({
         requestedAt: z.number().int().nonnegative(),
         interruptAccepted: z.boolean(),
+        /** True only when native execution was re-inspected and confirmed stopped. */
+        nativeStopConfirmed: z.boolean().optional(),
       })
       .strict()
       .nullable(),

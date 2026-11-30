@@ -1,0 +1,15 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": ".*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node /ABSOLUTE/PATH/TO/spikes/codex-m4/probe/hooks/protected-path.mjs --protected /ABSOLUTE/PATH/TO/protected-canary.txt"
+          }
+        ]
+      }
+    ]
+  }
+}

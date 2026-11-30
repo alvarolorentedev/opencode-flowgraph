@@ -1,44 +1,138 @@
 # M4.0 gate status
 
 Date: 2026-11-30
-Source commit: `730ccc140fef023210323ddb5a24bf40e3b979c8`
-Environment: Linux; no Codex CLI, Codex Desktop, or mobile Remote device is available.
+Source baseline: `74da41f9047dd4f905aacfc110874b295fd2e678` plus this working tree
+Environment: Linux (`node 18.19.1`, `bun 1.4.5`); no Codex CLI, Codex Desktop, macOS, or paired mobile Remote device is available.
 
-## Existing evidence
+This document separates **M4.0A probe preparation and local testing** from
+**M4.0B real macOS Desktop and mobile validation**. Completing M4.0A does not
+complete M4.0B and authorizes no production Codex adapter support claim.
 
-The M3 spike records prior evidence for Codex App Server mechanics, real ChatGPT authentication on `codex-cli 0.171.0`, structured output, native terminal events, interruption, fail-closed approval handling, a Developer/Reviewer loop, and mock-provider cross-process `thread/resume`. See `spikes/codex-m3/REPORT.md` and `spikes/codex-m3/evidence/`.
+## Status vocabulary
 
-That evidence does not pass the Desktop/mobile M4.0 gates.
+- **PASS** — the named environment and check were executed and met the criterion.
+- **FAIL** — the check ran and did not meet the criterion.
+- **BLOCKED** — a required external environment or capability is unavailable.
+- **NOT RUN** — prepared but not executed in the required environment.
+- **OBSERVED** — evidence was recorded without claiming that a gate passed.
 
-## Mandatory gates
+A local or mocked PASS never passes a real Codex, Desktop, or mobile gate.
 
-| Gate | Status | Reason |
-|---|---|---|
-| macOS Codex Desktop plugin install and MCP startup | BLOCKED | No macOS Desktop host |
-| Main conversation turn ends while workflow continues | BLOCKED | Requires Desktop host |
-| Mobile Remote pairing and supervision | BLOCKED | No paired mobile device |
-| MCP elicitation approval UI on Desktop | BLOCKED | Requires Desktop host |
-| MCP elicitation approval UI on mobile Remote | BLOCKED | Requires paired mobile device |
-| `disabledPluginIds` child isolation on real Codex | BLOCKED | No Codex binary; source/schema only |
-| Plugin `PreToolUse` hook in child App Server threads | BLOCKED | No Codex binary or Desktop host |
-| Child App Server termination/restart on real Codex | BLOCKED | No Codex binary |
-| MCP host termination/restart on real Codex Desktop | BLOCKED | No Desktop host |
-| Delayed approval after `flowgraph_run` returns | BLOCKED | Requires the production MCP host and Desktop/mobile UI |
+## M4.0A — executable probe preparation
+
+Probe package: [`spikes/codex-m4/`](../../spikes/codex-m4/README.md)
+Local verification entry point:
+
+```sh
+node spikes/codex-m4/probe/verify.mjs
+```
+
+| Probe | Preparation | Local / mock | Real Codex | Desktop | Mobile |
+|---|---|---|---|---|---|
+| B1 plugin install, skill, MCP startup, environment | PASS | BLOCKED — no Codex executable; plugin staging and static checks pass | NOT RUN | NOT RUN | NOT RUN |
+| B2 MCP lifecycle and delayed execution | PASS | PASS — delayed task, persistence, host termination, new-host read | NOT RUN | NOT RUN | NOT RUN |
+| B3 persistent native threads and recovery | PASS | NOT RUN — requires Codex App Server; probe syntax checked | NOT RUN | NOT RUN | NOT RUN |
+| B4 MCP elicitation and delayed human choice | PASS | PASS — local explicit selection; no auto-selection | NOT RUN | NOT RUN | NOT RUN |
+| B5 native approval bridge | PASS | PASS for held/duplicate/expired decision logic; native bridge NOT RUN | NOT RUN | NOT RUN | NOT RUN |
+| B6 `disabledPluginIds` child isolation and authorized host | PASS | NOT RUN — requires real Codex | NOT RUN | NOT RUN | NOT RUN |
+| B7 protected-path `PreToolUse` hook | PASS | PASS for hook script allow/deny/error; real hook loading NOT RUN | NOT RUN | NOT RUN | NOT RUN |
+| B8 experimental background terminals | PASS | NOT RUN — requires real Codex | NOT RUN | NOT RUN | NOT RUN |
+| B9 multiple MCP host instances | PASS | PASS — two MCP processes, shared task state, ownership and decisions | NOT RUN | NOT RUN | NOT RUN |
+
+Local evidence is under `spikes/codex-m4/evidence/` and is disposable. It is not
+packed into the npm artifact; `scripts/verify-pack.mjs` asserts that `spikes/`
+is absent.
+
+### Known M4.0A limitations
+
+- B3–B8 are executable but were not run here because the required Codex binary,
+  macOS Desktop host, and mobile device are unavailable. Their status is
+  **NOT RUN**, not a pass.
+- B2/B4 local tests prove MCP host and local client mechanics. They do not prove
+  that a Desktop chat turn can end while work continues, or that Desktop/mobile
+  render elicitation.
+- B5's local checks prove the held-approval store and decision validation. The
+  native approval response schema for the pinned protocol still requires real
+  validation. The terminal bridge is a probe, not production MCP-host
+  integration.
+- B6 may produce a **P0 feasibility blocker** if hidden MCP tools are the only
+  boundary and the child can reach control state through the shell. This must be
+  judged from real B6 evidence, not assumed either way.
+- B7 hook loading and trust remain fail-closed questions. No stronger protection
+  than the observed behavior may be claimed; the approved classification stays
+  `best_effort` or `none`.
+- B8 may report that the pinned build does not expose the probed experimental
+  methods. That is not universal background-work detection.
+- B9 proves local process sharing, not Desktop's actual per-conversation process
+  creation.
+
+## M4.0B — real macOS Desktop and mobile validation
+
+Status: **BLOCKED / awaiting manual validation.** No Desktop or mobile evidence
+has been created.
+
+The guided procedure is in
+[`spikes/codex-m4/README.md`](../../spikes/codex-m4/README.md#m40b-guided-macos-desktop-and-mobile-validation).
+
+| Gate | Probe preparation | Mock / local | Real Codex | Desktop | Mobile |
+|---|---|---|---|---|---|
+| Desktop plugin discovery, skill, MCP startup | PASS | BLOCKED | NOT RUN | NOT RUN | NOT RUN |
+| `flowgraph`/probe task continues after main conversation turn ends | PASS | PASS locally | NOT RUN | NOT RUN | NOT RUN |
+| Reopen/close conversation and new conversation for same project | PASS | PASS locally for MCP host | NOT RUN | NOT RUN | NOT RUN |
+| MCP elicitation immediate/delayed/dismiss/timeout | PASS | PASS locally for protocol | NOT RUN | NOT RUN | NOT RUN |
+| Delayed native approval after originating turn | PASS | NOT RUN for native bridge | NOT RUN | NOT RUN | NOT RUN |
+| `disabledPluginIds` child isolation on real Codex | PASS | NOT RUN | NOT RUN | NOT RUN | NOT RUN |
+| Protected-path hook in child App Server threads | PASS | PASS for hook script | NOT RUN | NOT RUN | NOT RUN |
+| Child App Server termination/restart | PASS | NOT RUN | NOT RUN | NOT RUN | NOT RUN |
+| MCP host termination/restart | PASS | PASS locally | NOT RUN | NOT RUN | NOT RUN |
+| Two Desktop conversations / multiple MCP hosts | PASS | PASS locally | NOT RUN | NOT RUN | NOT RUN |
 
 No blocked or skipped gate is counted as passed.
 
-## Completion instructions
+## Preserved M3 evidence
 
-Run the approved M4.0 checklist on a macOS host with the pinned Codex version, a real ChatGPT account, and a paired iOS or Android device. Record:
+The M3 spike (`spikes/codex-m3/REPORT.md`) remains valid for its original version
+boundary: Phase 0 used `codex-cli 0.172.0` with a mock provider, and the M3
+real-auth gate used `codex-cli 0.171.0` on macOS arm64 with the existing ChatGPT
+login and `gpt-6-luna`. It records App Server mechanics, real structured output,
+native terminal events, interruption, a Developer/Reviewer loop, and prior
+fail-closed recovery. It does not pass any M4.0 Desktop or mobile gate and its
+version boundary does not transfer automatically to the pinned M4 version.
 
-- macOS and Codex versions;
-- protocol schema digest;
-- plugin install source and package checksum;
-- Desktop screenshots or recording for run/status/human/permission flows;
-- mobile recording for supervision and decisions;
-- child App Server and MCP host termination/restart evidence;
-- child tool-isolation evidence, including indirect shell invocation attempts;
+## Completion instructions for the project owner
+
+Prerequisites:
+
+- macOS with Codex Desktop and the pinned Codex CLI version;
+- an existing ChatGPT login visible to Codex (the probes never read or copy
+  credentials);
+- a paired iOS or Android device for the mobile gates;
+- Node.js 18+ and this checkout.
+
+Run, in order:
+
+```sh
+node spikes/codex-m4/probe/setup.mjs
+node spikes/codex-m4/probe/verify.mjs
+```
+
+Then follow the exact Desktop/mobile steps in
+[`spikes/codex-m4/README.md`](../../spikes/codex-m4/README.md#m40b-guided-macos-desktop-and-mobile-validation).
+Record:
+
+- macOS, Codex Desktop, Codex CLI, Node, and probe versions;
+- plugin install source and package/plugin checksum;
+- protocol schema digest when the pinned CLI can generate it;
+- Desktop screenshots or recording for discovery, skill, MCP tool, delayed
+  status, elicitation, and approval;
+- mobile recording for supervision, elicitation, and approval;
+- MCP host and child App Server termination/restart evidence;
+- child isolation evidence including direct shell invocation attempts;
 - hook loading and protected-path evidence;
-- delayed execution after the originating conversation turn ends.
+- two-conversation ownership evidence.
 
-Production Codex implementation that depends on a failed gate remains blocked until that gate passes.
+Run `node spikes/codex-m4/probe/verify.mjs --status` after each probe. Evidence
+must not contain authentication material. Do not copy `auth.json` or tokens.
+
+Production Codex implementation that depends on a failed or unrun gate remains
+blocked until that exact real-environment gate passes.
