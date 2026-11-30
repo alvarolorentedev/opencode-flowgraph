@@ -5,7 +5,7 @@ import { errorMessage, errorType } from "../util/redact.js"
 import { newMessageID, newStepID } from "../util/ids.js"
 import { buildGraph, resolveTransition, validOutcomes } from "../workflow/graph.js"
 import { buildNodePrompt, buildReportCorrectionPrompt } from "./prompts.js"
-import { mergeUsage, zeroUsage } from "./results.js"
+import { incompleteUsage, mergeAudit, mergeTurnAccounting, mergeUsage, zeroUsage } from "./results.js"
 import { RevisionConflictError, type WorkflowStore } from "../state/store.js"
 import type { ActiveStep, Blocker, Branch, FailureInfo, PermissionSummary, RunRecord, RunStatus, StepRecord, StepSummary } from "../state/types.js"
 import { RunOwnershipError, type RunLock, type RunLockManager } from "../state/concurrency.js"
@@ -94,14 +94,16 @@ type OwnedRun = {
   promise?: Promise<void>
 }
 
+type NativeObservation = Pick<ExecutionSnapshot, "usage" | "audit" | "turnAccounting">
+
 type Observation =
   | { type: "permissions"; permissions: PermissionSummary[] }
   | { type: "admitted"; at: number }
   | { type: "unadmitted" }
   | { type: "correction" }
   | { type: "completed"; step: StepRecord & { result: NonNullable<StepRecord["result"]> } }
-  | { type: "failed"; failure: FailureInfo }
-  | { type: "blocked"; blocker: Blocker }
+  | { type: "failed"; failure: FailureInfo; observation?: NativeObservation }
+  | { type: "blocked"; blocker: Blocker; observation?: NativeObservation }
 
 const TERMINAL = new Set<RunStatus>(["completed", "failed", "cancelled"])
 const owners = new Map<string, OwnedRun>()
@@ -124,14 +126,20 @@ function recordStep(run: RunRecord, step: StepRecord): void {
   run.lastStep = summary
 }
 
-function stepRecord(run: RunRecord, active: ActiveStep): StepRecord {
+function stepRecord(run: RunRecord, active: ActiveStep, observation?: NativeObservation, terminal = false): StepRecord {
   const { stepID, stepIndex, nodeID, workflowID, callPath, agentID, sessionID, promptMessageID, attempt, startedAt } = active
+  const audit = observation?.audit
   return {
     schemaVersion: 1, runID: run.runID, stepID, seq: stepIndex, nodeID, workflowID, callPath,
     agentID, sessionID, promptMessageID, attempt, startedAt, status: "running",
-    audit: { toolCalls: [], mutatingToolCalls: 0 }, usage: zeroUsage(),
+    audit: audit === undefined
+      ? { toolCalls: [], mutatingToolCalls: 0 }
+      : { toolCalls: audit.toolCalls.slice(-200), mutatingToolCalls: audit.mutatingToolCalls },
+    usage: observation?.usage ?? (terminal ? incompleteUsage() : zeroUsage()),
+    ...(observation?.turnAccounting === undefined ? {} : { turnAccounting: mergeTurnAccounting([], observation.turnAccounting) }),
   }
 }
+
 
 export class WorkflowRunner {
   private readonly store: WorkflowStore
@@ -157,6 +165,29 @@ export class WorkflowRunner {
     const run = await this.store.getRun(projectID, runID)
     if (!run) throw new RunNotFoundError(runID)
     return run
+  }
+
+  private async accountingForSteps(run: RunRecord, steps: StepRecord[]): Promise<{ usage: RunRecord["usage"]; audit: RunRecord["audit"] }> {
+    if (!steps.some((step) => run.steps.some((item) => item.stepID === step.stepID))) {
+      return steps.reduce((current, step) => ({
+        usage: mergeUsage(current.usage, step.usage),
+        audit: mergeAudit(current.audit, step.audit),
+      }), { usage: run.usage, audit: run.audit })
+    }
+
+    const replacements = new Map(steps.map((step) => [step.stepID, step]))
+    const ids = [...new Set([...run.steps.map((step) => step.stepID), ...steps.map((step) => step.stepID)])]
+    const records = await Promise.all(ids.map(async (stepID) => replacements.get(stepID) ??
+      this.store.getStep(run.project.id, run.runID, stepID)))
+    if (records.some((record) => record === undefined)) {
+      // Legacy or partially persisted history cannot be rebuilt safely. Keep the
+      // observed aggregate, but never claim that it is complete.
+      return { usage: { ...run.usage, complete: false }, audit: run.audit }
+    }
+    return (records as StepRecord[]).reduce((current, step) => ({
+      usage: mergeUsage(current.usage, step.usage),
+      audit: mergeAudit(current.audit, step.audit),
+    }), { usage: zeroUsage(), audit: { toolCalls: [] as RunRecord["audit"]["toolCalls"], mutatingToolCalls: 0 } })
   }
 
   private async ownsHarness(run: RunRecord): Promise<boolean> {
@@ -251,6 +282,7 @@ export class WorkflowRunner {
     const { signal } = owner.controller
     const recoveredAt = Date.now()
     const recovering = new Set(recovery ? activeSteps(initial).map((step) => step.stepID) : [])
+    const recoveryObserved = new Set<string>()
 
     await gate.run(key, async () => {
       if (signal.aborted) return
@@ -339,9 +371,13 @@ export class WorkflowRunner {
       let changed = false
       await Promise.all(run.execution!.branches.map(async (branch) => {
         const active = branch.active
-        if (!active || active.phase === "ambiguous") return
-        const observation = await this.observe(run, branch, active, recovering.has(active.stepID), recoveredAt)
+        const isRecovering = recovering.has(active?.stepID ?? "")
+        if (!active || (active.phase === "ambiguous" && !isRecovering) || recoveryObserved.has(active.stepID)) return
+        const observation = await this.observe(run, branch, active, isRecovering, recoveredAt)
         if (!observation || signal.aborted) return
+        if (isRecovering && (observation.type === "blocked" || observation.type === "failed" || observation.type === "completed")) {
+          recoveryObserved.add(active.stepID)
+        }
         await gate.run(key, async () => {
           const current = await this.requireRun(projectID, runID)
           if (signal.aborted || TERMINAL.has(current.status) || current.status === "paused") return
@@ -472,8 +508,8 @@ export class WorkflowRunner {
 
   private async observe(run: RunRecord, branch: Branch, active: ActiveStep, recovering: boolean, recoveredAt: number): Promise<Observation | undefined> {
     const { nodeID, stepID, sessionID } = active
-    const blocked = (type: Blocker["type"], message: string): Observation =>
-      ({ type: "blocked", blocker: { type, message, since: this.now(), nodeID, stepID } })
+    const blocked = (type: Blocker["type"], message: string, observation?: NativeObservation): Observation =>
+      ({ type: "blocked", blocker: { type, message, since: this.now(), nodeID, stepID }, ...(observation === undefined ? {} : { observation }) })
 
     if (recovering) {
       const saved = await this.store.getStep(run.project.id, run.runID, stepID)
@@ -519,19 +555,26 @@ export class WorkflowRunner {
       return { type: "failed", failure: { code: "session_unavailable", message: errorMessage(error), nodeID, stepID, nativeErrorType: errorType(error) } }
     }
 
+    if (snapshot.backgroundWork?.state === "pending" && !snapshot.backgroundWork.cleanupConfirmed) {
+      return blocked(
+        "ambiguous_node",
+        `node "${nodeID}" left ${snapshot.backgroundWork.count} background terminal(s) running and cleanup could not be confirmed`,
+        snapshot,
+      )
+    }
     if (snapshot.finishedAt !== undefined && snapshot.finishedAt < (active.promptedAt ?? active.startedAt)) {
       // A terminal snapshot from before this prompt is stale.
       return
     }
     if (snapshot.state === "running" || snapshot.state === "starting") {
       if (recovering && Date.now() - recoveredAt >= this.options.recoveryGraceMs) {
-        return blocked("ambiguous_node", `node "${nodeID}" did not report a terminal outcome after restart`)
+        return blocked("ambiguous_node", `node "${nodeID}" did not report a terminal outcome after restart`, snapshot)
       }
       return
     }
     if (snapshot.state === "unknown") {
       if (recovering && Date.now() - recoveredAt < this.options.recoveryGraceMs) return
-      return blocked("ambiguous_node", `node "${nodeID}" is idle without a terminal outcome`)
+      return blocked("ambiguous_node", `node "${nodeID}" is idle without a terminal outcome`, snapshot)
     }
 
     switch (snapshot.state) {
@@ -539,37 +582,37 @@ export class WorkflowRunner {
         const report = await this.store.getReport(run.project.id, run.runID, stepID)
         if (report?.sessionID === sessionID) {
           const audit = snapshot.audit ?? { toolCalls: [], mutatingToolCalls: 0 }
-          audit.toolCalls = audit.toolCalls.slice(-200)
           return { type: "completed", step: {
-            ...stepRecord(run, active), status: "completed", result: report.result, nativeOutcome: "succeeded",
-            usage: snapshot.usage ?? zeroUsage(), audit, completedAt: snapshot.finishedAt ?? this.now(),
+            ...stepRecord(run, active, snapshot), status: "completed", result: report.result, nativeOutcome: "succeeded",
+            audit: { toolCalls: audit.toolCalls.slice(-200), mutatingToolCalls: audit.mutatingToolCalls },
+            usage: snapshot.usage ?? incompleteUsage(), completedAt: snapshot.finishedAt ?? this.now(),
           } }
         }
-        if (recovering) return blocked("missing_report", `node "${nodeID}" finished after restart without a structured report`)
+        if (recovering) return blocked("missing_report", `node "${nodeID}" finished after restart without a structured report`, snapshot)
         if (!this.harness.capabilities.results.corrections) {
-          return { type: "failed", failure: {
+          return { type: "failed", observation: snapshot, failure: {
             code: "missing_structured_result",
             message: `node "${nodeID}" finished without a structured result and the harness does not support corrections`,
             nodeID, stepID,
           } }
         }
         if (active.resultAttempts < limits.max_result_retries) return { type: "correction" }
-        return { type: "failed", failure: {
+        return { type: "failed", observation: snapshot, failure: {
           code: "missing_structured_result",
           message: `node "${nodeID}" finished without a structured result after ${active.resultAttempts} correction attempt(s)`,
           nodeID, stepID,
         } }
       }
       case "failed":
-        return { type: "failed", failure: {
+        return { type: "failed", observation: snapshot, failure: {
           code: "native_failure", message: errorMessage(snapshot.error?.message, "native agent execution failed"),
           nodeID, stepID, nativeErrorType: snapshot.error?.type,
         } }
       case "interrupted":
       case "cancelled":
-        return blocked("node_interrupted", `node "${nodeID}" was interrupted; resume with explicit confirmation to retry it`)
+        return blocked("node_interrupted", `node "${nodeID}" was interrupted; resume with explicit confirmation to retry it`, snapshot)
       default:
-        return blocked("ambiguous_node", `node "${nodeID}" is idle without a terminal outcome`)
+        return blocked("ambiguous_node", `node "${nodeID}" is idle without a terminal outcome`, snapshot)
     }
   }
 
@@ -624,20 +667,34 @@ export class WorkflowRunner {
       case "completed":
         await this.complete(run, branch, active, observation)
         return
-      case "failed":
+      case "failed": {
+        if (observation.observation !== undefined) {
+          const step: StepRecord = {
+            ...stepRecord(run, active, observation.observation, true),
+            status: "failed",
+            error: observation.failure,
+            completedAt: this.now(),
+          }
+          await this.store.putStep(projectID, step)
+          this.invocations.unregister(active.sessionID)
+        }
         await this.fail(run, observation.failure)
         return
+      }
       case "blocked": {
-        const step: StepRecord = { ...stepRecord(run, active), completedAt: this.now(),
+        const step: StepRecord = { ...stepRecord(run, active, observation.observation, true), completedAt: this.now(),
           status: observation.blocker.type === "node_interrupted" ? "interrupted" : "ambiguous" }
         await this.store.putStep(projectID, step)
         this.invocations.unregister(active.sessionID)
+        const accounting = await this.accountingForSteps(run, [step])
         await this.update(run, (draft) => {
           const current = draft.execution!.branches.find((item) => item.id === branch.id)!
           if (active.phase !== "prompted" && active.resultAttempts === 0) draft.stepCount += 1
           current.active!.phase = "ambiguous"
           current.blocker = observation.blocker
           delete current.permissions
+          draft.usage = accounting.usage
+          draft.audit = accounting.audit
           recordStep(draft, step)
           projectCheckpoint(draft, this.now())
         })
@@ -647,7 +704,7 @@ export class WorkflowRunner {
 
   private async complete(run: RunRecord, branch: Branch, active: ActiveStep, observation: Extract<Observation, { type: "completed" }>): Promise<void> {
     const { step } = observation
-    const { result, audit } = step
+    const { result } = step
     const workflow = definitionOf(run, branch.workflowID)
     let target: string
     try {
@@ -658,6 +715,7 @@ export class WorkflowRunner {
     }
     await this.store.putStep(run.project.id, step)
     this.invocations.unregister(active.sessionID)
+    const accounting = await this.accountingForSteps(run, [step])
     const updated = await this.update(run, (draft) => {
       const current = draft.execution!.branches.find((item) => item.id === branch.id)!
       delete current.active
@@ -666,12 +724,9 @@ export class WorkflowRunner {
       delete current.joined
       current.nodeID = target
       current.previous = [...current.previous.slice(-2), active.stepID]
+      draft.usage = accounting.usage
+      draft.audit = accounting.audit
       recordStep(draft, step)
-      draft.usage = mergeUsage(draft.usage, step.usage)
-      draft.audit = {
-        toolCalls: [...draft.audit.toolCalls, ...audit.toolCalls].slice(-200),
-        mutatingToolCalls: draft.audit.mutatingToolCalls + audit.mutatingToolCalls,
-      }
       const count = trackTransition(current, active.nodeID, result.outcome, target)
       try {
         if (count > workflow.limits.max_repeat_transitions) throw new RepeatedTransitionError(active.nodeID)
@@ -699,23 +754,39 @@ export class WorkflowRunner {
   private async cleanup(run: RunRecord): Promise<RunRecord> {
     const active = activeSteps(run)
     if (active.length === 0 && !run.execution?.branches.length) return run
-    const interrupted = await Promise.all(active.map(async (step) => {
+    const stopped = await Promise.all(active.map(async (step) => {
+      const before = await this.harness.inspect(step.sessionID).catch(() => undefined)
       const accepted = await this.harness.cancel(step.sessionID).catch(() => false)
+      const after = await this.harness.inspect(step.sessionID).catch(() => undefined)
       this.invocations.unregister(step.sessionID)
-      return accepted
+      return { accepted, observation: after ?? before }
     }))
-    const records = await Promise.all(active.map(async (active) => {
+    const interrupted = stopped.map((item) => item.accepted)
+    const records = await Promise.all(active.map(async (active, index) => {
       const existing = await this.store.getStep(run.project.id, run.runID, active.stepID)
       if (existing && existing.status !== "running") return existing
       const failure = run.failure?.stepID === active.stepID ? run.failure : undefined
+      const uncontrolled = stopped[index]?.observation?.backgroundWork?.state === "pending" &&
+        stopped[index]?.observation?.backgroundWork.cleanupConfirmed === false
+      const error = uncontrolled
+        ? { code: "background_work_uncontrolled", message: "background terminals remain running and cleanup could not be confirmed", nodeID: active.nodeID, stepID: active.stepID }
+        : failure
       return this.store.putStep(run.project.id, {
-        ...stepRecord(run, active), status: failure ? "failed" : "interrupted", error: failure, completedAt: this.now(),
+        ...stepRecord(run, active, stopped[index]?.observation, true),
+        status: uncontrolled ? "ambiguous" : failure ? "failed" : "interrupted",
+        ...(error === undefined ? {} : { error }),
+        completedAt: this.now(),
       })
     }))
+    const accounting = await this.accountingForSteps(run, records)
     return this.update(run, (draft) => {
+      draft.usage = accounting.usage
+      draft.audit = accounting.audit
       for (const step of records) {
         // A prepared step may have been interrupted before it consumed a budget slot.
-        if (draft.steps.length < draft.maxSteps || draft.steps.some((item) => item.stepID === step.stepID)) recordStep(draft, step)
+        if (draft.steps.length < draft.maxSteps || draft.steps.some((item) => item.stepID === step.stepID)) {
+          recordStep(draft, step)
+        }
       }
       if (draft.cancel) draft.cancel.interruptAccepted ||= interrupted.some(Boolean)
       if (draft.execution) {
@@ -788,16 +859,20 @@ export class WorkflowRunner {
       if (TERMINAL.has(run.status) || run.pause?.reason === "route") {
         throw new NotResumableError(`a ${run.status} run cannot be resumed`)
       }
-      const permissionStates = await Promise.all(activeSteps(run).map((step) =>
+      const active = activeSteps(run)
+      const permissionStates = await Promise.all(active.map((step) =>
         runner.harness.pendingPermissions(step.sessionID).catch(() => ({ state: "unknown" as const }))))
-      if (permissionStates.some((state) => state.state === "unknown")) {
-        throw new NotResumableError("cannot confirm whether a permission request is pending; refusing to retry")
-      }
       const permissions = Array.from(new Map(
         permissionStates.flatMap((state) => state.state === "pending" ? state.items : [])
           .map((item) => [item.requestID, item] as const),
       ).values())
       if (permissions.length > 0) throw new PermissionPendingError(permissions)
+      const unknownPermissionSteps = new Set(active
+        .filter((_step, index) => permissionStates[index]?.state === "unknown")
+        .map((step) => step.stepID))
+      if (unknownPermissionSteps.size > 0 && !confirmRetry) {
+        throw new NotResumableError("cannot confirm whether a permission request is pending; refusing to retry")
+      }
 
       const execution = initialize(run)
       const human = execution.branches.filter((branch) => branch.blocker?.type === "human_input")
@@ -806,14 +881,16 @@ export class WorkflowRunner {
         throw new NotResumableError("the run is waiting for a human decision; answer the human step instead")
       }
       const ambiguous = execution.branches.filter((branch) => branch.active &&
-        (branch.active.phase === "ambiguous" || (branch.blocker && branch.blocker.type !== "permission")))
+        (branch.active.phase === "ambiguous" ||
+          (branch.blocker && branch.blocker.type !== "permission") ||
+          unknownPermissionSteps.has(branch.active.stepID)))
       if (ambiguous.length > 0 && !confirmRetry) throw new AmbiguousResumeError()
       const stopped = (snapshot: ExecutionSnapshot | undefined): boolean =>
         snapshot !== undefined &&
         snapshot.state !== "running" &&
         snapshot.state !== "starting" &&
         snapshot.state !== "unknown"
-      const records = await Promise.all(ambiguous.map(async (branch) => {
+      const outcomes = await Promise.all(ambiguous.map(async (branch) => {
         const active = branch.active!
         let snapshot = await runner.harness.inspect(active.sessionID).catch(() => undefined)
         if (!stopped(snapshot)) {
@@ -823,23 +900,47 @@ export class WorkflowRunner {
             throw new NotResumableError(`could not confirm node "${active.nodeID}" stopped`)
           }
         }
-        return { ...stepRecord(run, active), status: "abandoned" as const, completedAt: runner.now() }
+        const saved = await runner.store.getStep(projectID, run.runID, active.stepID)
+        const report = await runner.store.getReport(projectID, run.runID, active.stepID)
+        const completed = (saved?.status === "completed" && saved.result !== undefined) ||
+          (snapshot?.state === "succeeded" && report?.sessionID === active.sessionID)
+        if (completed || snapshot?.state === "succeeded") {
+          // Completion may race cancellation. Leave the step active for recovery to
+          // reconcile its canonical report; never replace it with a retry.
+          return { branch, reconcile: true as const, snapshot }
+        }
+        return {
+          branch,
+          reconcile: false as const,
+          snapshot,
+          record: { ...stepRecord(run, active, snapshot, true), status: "abandoned" as const, completedAt: runner.now() },
+        }
       }))
+      const records = outcomes.filter((outcome) => !outcome.reconcile).map((outcome) => outcome.record)
+      const reconciled = new Set(outcomes.filter((outcome) => outcome.reconcile).map((outcome) => outcome.branch.id))
       for (const record of records) {
         await runner.store.putStep(projectID, record)
         runner.invocations.unregister(record.sessionID)
       }
+      const accounting = await runner.accountingForSteps(run, records)
       const updated = await runner.update(run, (draft) => {
         draft.recentControlRequests[requestID] = { operation: "resume", at: runner.now(), revision: draft.revision + 1 }
         const branches = initialize(draft).branches
         for (const branch of branches) {
-          if (branch.blocker?.type === "permission") delete branch.blocker
-          delete branch.permissions
+          if (reconciled.has(branch.id)) {
+            if (branch.active) branch.active.phase = "prompted"
+            delete branch.blocker
+            delete branch.permissions
+            continue
+          }
           if (ambiguous.some((candidate) => candidate.id === branch.id)) {
             delete branch.active
             delete branch.blocker
+            delete branch.permissions
           }
         }
+        draft.usage = accounting.usage
+        draft.audit = accounting.audit
         for (const record of records) recordStep(draft, record)
         draft.status = "running"
         draft.pause = null
@@ -914,6 +1015,7 @@ export class WorkflowRunner {
         completedAt: at,
       }
       await runner.store.putStep(run.project.id, step)
+      const accounting = await runner.accountingForSteps(run, [step])
 
       const updated = await runner.update(run, (draft) => {
         draft.recentControlRequests[requestID] = { operation: "respond", at: runner.now(), revision: draft.revision + 1 }
@@ -924,6 +1026,8 @@ export class WorkflowRunner {
         delete current.joined
         current.nodeID = target
         current.previous = [...current.previous.slice(-2), stepID]
+        draft.usage = accounting.usage
+        draft.audit = accounting.audit
         recordStep(draft, step)
         draft.stepCount += 1
         draft.execution!.nextStep += 1

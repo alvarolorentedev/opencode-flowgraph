@@ -57,7 +57,7 @@ export interface HarnessAdapter {
 - `createRunScope` is optional. Use it only if the harness has a real grouping session. Otherwise leave `runSessionID` null; the engine supports that.
 - `createSession` must not prompt. Parent is optional and may be ignored.
 - `submit` resolves after admission proof, not completion. If the harness cannot prove admission after a crash, return `unknown` from `submissionState`.
-- `inspect` must be cheap. Fetch messages/audit only when the native work is terminal. Use `finishedAt` when the harness exposes an idle/completion timestamp. It may lazily reattach/read a native session after a restart, but must never submit work.
+- `inspect` must be cheap. Fetch messages/audit only when the native work is terminal. Use `finishedAt` when the harness exposes an idle/completion timestamp. It may lazily reattach/read a native session after a restart, but must never submit work. It may return per-turn `turnAccounting`, cumulative `usage`/`audit`, and a `backgroundWork` observation.
 - `pendingPermissions` must return `unknown` if absence cannot be proven. Never return `none` by default after a restart.
 - `cancel` returns `true` only when the harness confirmed the stop.
 - `completionInstruction` must tell the agent exactly how to return the structured result. It is static adapter text, never derived from agent output.
@@ -164,7 +164,13 @@ resumable.
 | `usage.tokens` / `usage.cost` | What the adapter can actually report. |
 | `audit` | The adapter can produce tool-call audit entries. |
 
-Do not set `protectedPaths: "tool_hook"` unless every file-write and shell tool is intercepted. Use `"best_effort"` when known file tools are blocked and shell protection is heuristic; it warns users that the check is not a sandbox. The OpenCode adapter reports `"best_effort"`. Do not set `backgroundWork: "blocked"` unless background work is actually rejected.
+Do not set `protectedPaths: "tool_hook"` unless every file-write and shell tool is intercepted. Use `"best_effort"` when known file tools are blocked and shell protection is heuristic; it warns users that the check is not a sandbox. The OpenCode adapter reports `"best_effort"`. Do not set `backgroundWork: "blocked"` unless background work is actually rejected. If the adapter detects background terminals and reports `cleanupConfirmed: false`, the core marks the node ambiguous and does not advance it. Confirmed cleanup allows normal continuation.
+
+## Usage and audit accounting
+
+`ExecutionSnapshot.usage` and `audit` are retained for every terminal step, not only success. `usage.complete: false` means the numeric fields are partial; an absent `complete` on a legacy record is unknown. Run aggregation is idempotent by persisted `stepID`, so a crash between step persistence and run aggregation neither loses nor duplicates accounting.
+
+Transports that use multiple native turns for one logical step, such as same-thread result correction, may return `turnAccounting` with one entry per native turn. The core persists those entries separately while aggregating their contribution into the logical step. Audit entries can carry `nativeID`; duplicate native item/turn events are deduplicated by that identity.
 
 ## Structured results
 
@@ -259,7 +265,7 @@ The core does not approve permissions. The adapter must either:
 - implement a host approval surface (future, for Codex/Claude/ACP), or
 - run with a static allow/deny policy.
 
-Do not auto-approve to make a workflow pass. Do not claim a protection the adapter cannot enforce.
+Do not auto-approve to make a workflow pass. Do not claim a protection the adapter cannot enforce. A known pending approval always waits for an explicit decision; `confirmRetry` never bypasses it. Unknown approval state may be retried only after explicit confirmation, cancellation, and a verified terminal state.
 
 ## Recovery matrix
 
@@ -271,7 +277,7 @@ completion state cannot be proven.
 | Durable report, terminal success | `inspect` returns `succeeded` and a stored report matches the session | Complete the step, persist it, route — only when the terminal state is proven; a report alone never completes it | Re-prompt |
 | Succeeded, no report | `inspect` returns `succeeded` | Block `missing_report` after restart (or fail conservatively when the terminal state is unprovable); otherwise correct within the retry limit | Re-prompt automatically |
 | Prompt admission unknown | `submissionState` returns `unknown` or throws | Block `ambiguous_node` | Guess admitted or re-prompt |
-| Permission state unknown | `pendingPermissions` returns `unknown` or throws | Block `ambiguous_node`; `resumeRun` refuses | Assume none; auto-approve |
+| Permission state unknown | `pendingPermissions` returns `unknown` or throws | Block `ambiguous_node`; `resumeRun` refuses without confirmation. Confirmed retry must cancel and verify stopped first | Assume none; auto-approve; retry before stop is proven |
 | Permission pending | `pendingPermissions` returns items | Block with `permission`; wait for the harness UI | Auto-approve |
 | Native terminal state unknown | `inspect` returns `unknown` or idle without an outcome | Block `ambiguous_node` after the recovery grace | Retry the node |
 | Native failure | `inspect` returns `failed` | Fail with `native_failure` | Retry automatically |

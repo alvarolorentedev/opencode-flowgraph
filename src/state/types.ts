@@ -70,6 +70,8 @@ export const UsageEstimateSchema = z
     estimated: z.literal(true).default(true),
     enforced: z.literal(false).default(false),
     source: z.literal("provider_reported").default("provider_reported"),
+    /** False means the numeric fields are only a partial observation. Absent is legacy/unknown. */
+    complete: z.boolean().optional(),
   })
   .strict()
 export type UsageEstimate = z.infer<typeof UsageEstimateSchema>
@@ -80,6 +82,8 @@ export const ToolAuditEntrySchema = z
     status: z.enum(["completed", "error", "running"]),
     at: z.number().int().nonnegative(),
     mutating: z.boolean().default(false),
+    /** Native tool/item identity when the harness exposes one; used for idempotent audit merge. */
+    nativeID: z.string().min(1).max(128).optional(),
   })
   .strict()
 export type ToolAuditEntry = z.infer<typeof ToolAuditEntrySchema>
@@ -91,6 +95,15 @@ export const ToolAuditSchema = z
   })
   .strict()
 export type ToolAudit = z.infer<typeof ToolAuditSchema>
+
+export const TurnAccountingSchema = z
+  .object({
+    turnID: z.string().min(1).max(128),
+    usage: UsageEstimateSchema,
+    audit: ToolAuditSchema,
+  })
+  .strict()
+export type TurnAccounting = z.infer<typeof TurnAccountingSchema>
 
 export const EvidenceReportSchema = z
   .object({
@@ -298,6 +311,8 @@ export const StepRecordSchema = z
     result: NodeResultSchema.optional(),
     audit: ToolAuditSchema,
     usage: UsageEstimateSchema,
+    /** Per-native-turn accounting for transports such as same-thread result correction. */
+    turnAccounting: z.array(TurnAccountingSchema).max(8).optional(),
     error: FailureInfoSchema.optional(),
     startedAt: z.number().int().nonnegative(),
     completedAt: z.number().int().nonnegative().optional(),

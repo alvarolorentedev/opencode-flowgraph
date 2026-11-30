@@ -2,11 +2,17 @@ import { afterEach, describe, expect, it } from "vitest"
 import { WorkflowStore } from "../../src/state/store.js"
 import { RunLockManager } from "../../src/state/concurrency.js"
 import { createInvocationRegistry, ReportIntake } from "../../src/execution/report-intake.js"
-import { WorkflowRunner, type RunUpdatedPayload } from "../../src/execution/runner.js"
-import { FakeHarness, type Behavior } from "../fixtures/fake-harness.js"
+import {
+  AmbiguousResumeError,
+  NotResumableError,
+  PermissionPendingError,
+  WorkflowRunner,
+  type RunUpdatedPayload,
+} from "../../src/execution/runner.js"
+import { FakeHarness, type Behavior, type FakeHarnessOptions } from "../fixtures/fake-harness.js"
 import { MemoryStorage, makeRunRecord, source, waitForRun } from "../fixtures/memory.js"
 import { parseWorkflowSource } from "../../src/workflow/loader.js"
-import { RunRecordSchema, type RunRecord } from "../../src/state/types.js"
+import { RunRecordSchema, type RunRecord, type StepRecord } from "../../src/state/types.js"
 import { activeSteps } from "../../src/execution/checkpoint.js"
 import { buildRunGraph } from "../../src/execution/run-graph.js"
 import { zeroUsage } from "../../src/execution/results.js"
@@ -16,12 +22,15 @@ afterEach(async () => {
   await Promise.all(runners.splice(0).map((runner) => runner.shutdown()))
 })
 
-function setup(scenario: (input: { nodeID: string; agent: string }, callIndex: number) => Behavior) {
+function setup(
+  scenario: (input: { nodeID: string; agent: string }, callIndex: number) => Behavior,
+  options: FakeHarnessOptions = {},
+) {
   const storage = new MemoryStorage()
   const store = new WorkflowStore(storage)
   const invocations = createInvocationRegistry()
   const intake = new ReportIntake(store, invocations)
-  const native = new FakeHarness(intake, (log, index) => scenario(log, index))
+  const native = new FakeHarness(intake, (log, index) => scenario(log, index), options)
   const locks = new RunLockManager()
   const events: RunUpdatedPayload[] = []
   const newRunner = () => {
@@ -446,6 +455,351 @@ nodes:
     await runner.recoverProject("prj_1")
     const final = await waitForRun(store, "prj_1", run.runID, (item) => item.status === "blocked")
     expect(final.blocker?.type).toBe("ambiguous_node")
+  })
+})
+
+describe("terminal accounting and recovery races", () => {
+  const single = `version: 1
+name: sample
+entry: developer
+limits: { max_steps: 3, timeout_seconds: 60, node_timeout_seconds: 30 }
+nodes:
+  developer: { agent: developer, next: complete }
+`
+  const report = { outcome: "done", summary: "implemented", feedback: "", evidence: [] }
+  const usage = { ...zeroUsage(), input: 11, output: 7, reasoning: 2, complete: true }
+  const audit = {
+    toolCalls: [{ name: "shell", status: "completed" as const, at: 1_500, mutating: true, nativeID: "item_shell_1" }],
+    mutatingToolCalls: 1,
+  }
+
+  it("persists separate turn accounting while aggregating the logical step", async () => {
+    const turnAccounting = [
+      { turnID: "turn_1", usage: { ...zeroUsage(), input: 4, complete: true }, audit: { toolCalls: [], mutatingToolCalls: 0 } },
+      { turnID: "turn_2", usage: { ...zeroUsage(), input: 7, complete: true }, audit },
+    ]
+    const { store, runner } = setup(() => ({ report, usage, audit, turnAccounting: [...turnAccounting, turnAccounting[1]!] }))
+    const run = await createRun(store, {}, single)
+    await runner.start("prj_1", run.runID)
+    const completed = await waitForRun(store, "prj_1", run.runID, (item) => item.status === "completed")
+    const step = await store.getStep("prj_1", run.runID, completed.steps[0]!.stepID)
+    expect(step?.turnAccounting).toEqual(turnAccounting)
+    expect(completed.usage).toEqual(usage)
+    expect(completed.audit).toEqual(audit)
+  })
+
+  it("reconciles improved accounting for an existing ambiguous step without double counting", async () => {
+    const partial = { ...zeroUsage(), input: 5, complete: false }
+    const { store, native, runner, newRunner } = setup(() => ({ unknownTerminal: true, usage: partial, audit }))
+    const run = await createRun(store, {}, single)
+    await runner.start("prj_1", run.runID)
+    const blocked = await waitForRun(store, "prj_1", run.runID, (item) => item.status === "blocked")
+    expect(blocked.usage).toMatchObject({ input: 5, complete: false })
+    const sessionID = blocked.activeStep!.sessionID
+    native.sessions.get(sessionID)!.behavior = { unknownTerminal: true, usage, audit }
+    await runner.shutdown()
+    await newRunner().recoverProject("prj_1")
+    await new Promise((resolve) => setTimeout(resolve, 200))
+    const reconciled = await store.getRun("prj_1", run.runID)
+    expect(reconciled?.recovery.attempts).toBe(1)
+    expect(reconciled?.usage).toEqual(usage)
+    expect(reconciled!.audit).toEqual(audit)
+  })
+
+  it("preserves usage and audit on native failure", async () => {
+    const { store, runner } = setup(() => ({ outcome: "failed", usage, audit }))
+    const run = await createRun(store, {}, single)
+    await runner.start("prj_1", run.runID)
+    const failed = await waitForRun(store, "prj_1", run.runID, (item) => item.status === "failed")
+    const step = await store.getStep("prj_1", run.runID, failed.steps[0]!.stepID)
+    expect(step).toMatchObject({ status: "failed", usage, audit })
+    expect(failed.usage).toEqual(usage)
+    expect(failed.audit).toEqual(audit)
+  })
+
+  it("preserves usage and audit on interruption and ambiguity", async () => {
+    for (const behavior of [{ outcome: "interrupted" as const }, { unknownTerminal: true }]) {
+      const { store, runner } = setup(() => ({ ...behavior, usage, audit }))
+      const run = await createRun(store, {}, single)
+      await runner.start("prj_1", run.runID)
+      const blocked = await waitForRun(store, "prj_1", run.runID, (item) => item.status === "blocked")
+      const step = await store.getStep("prj_1", run.runID, blocked.steps[0]!.stepID)
+      expect(step?.usage).toEqual(usage)
+      expect(step?.audit).toEqual(audit)
+      expect(blocked.usage).toEqual(usage)
+      expect(blocked.audit).toEqual(audit)
+      await runner.shutdown()
+    }
+  })
+
+  it("preserves usage and audit when an active run is cancelled", async () => {
+    const { store, runner } = setup(() => ({ delayMs: 10_000, usage, audit }))
+    const run = await createRun(store, {}, single)
+    await runner.start("prj_1", run.runID)
+    const active = await waitForRun(store, "prj_1", run.runID, (item) => item.activeStep !== null)
+    await runner.cancel("prj_1", run.runID, active.revision, "cancel")
+    const cancelled = await store.getRun("prj_1", run.runID)
+    const step = await store.getStep("prj_1", run.runID, active.activeStep!.stepID)
+    expect(step).toMatchObject({ status: "interrupted", usage, audit })
+    expect(cancelled?.usage).toEqual(usage)
+    expect(cancelled?.audit).toEqual(audit)
+  })
+
+  it("aggregates a persisted step once when a crash happened before run aggregation", async () => {
+    const { store, native, invocations, runner } = setup(() => ({ report, usage, audit }))
+    const run = await createRun(store, {}, single)
+    const session = await native.createSession({ agentRef: "developer", title: "developer", metadata: {} })
+    const stepID = "step_000001_a001"
+    invocations.register({
+      runID: run.runID,
+      projectID: "prj_1",
+      stepID,
+      sessionID: session.ref,
+      nodeID: "developer",
+      allowedOutcomes: [],
+      attempt: 1,
+      reported: 0,
+    })
+    await native.submit({ session: session.ref, submission: "msg_crash", text: "work", metadata: {} })
+    for (let attempt = 0; attempt < 100 && native.sessions.get(session.ref)?.outcome === undefined; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 5))
+    }
+    const storedReport = await store.getReport("prj_1", run.runID, stepID)
+    expect(storedReport).toBeDefined()
+    const active = {
+      stepID,
+      stepIndex: 1,
+      attempt: 1,
+      nodeID: "developer",
+      agentID: "developer",
+      sessionID: session.ref,
+      promptMessageID: "msg_crash",
+      phase: "prompted" as const,
+      startedAt: 1_000,
+      promptedAt: 1_000,
+      resultAttempts: 0,
+    }
+    const completed: StepRecord = {
+      schemaVersion: 1,
+      runID: run.runID,
+      stepID,
+      seq: 1,
+      nodeID: "developer",
+      agentID: "developer",
+      sessionID: session.ref,
+      promptMessageID: "msg_crash",
+      attempt: 1,
+      status: "completed",
+      result: storedReport!.result,
+      usage,
+      audit,
+      startedAt: 1_000,
+      completedAt: 1_500,
+    }
+    await store.putStep("prj_1", completed)
+    await store.mutateRun("prj_1", run.runID, run.revision, (draft) => {
+      draft.stepCount = 1
+      draft.currentNode = "developer"
+      draft.activeStep = active
+      draft.execution = {
+        branches: [{ id: "root", workflowID: "sample", nodeID: "developer", calls: [], previous: [], active }],
+        joins: {},
+        enteredForks: [],
+        nextFork: 1,
+        nextStep: 2,
+      }
+    })
+    await runner.recoverProject("prj_1")
+    const recovered = await waitForRun(store, "prj_1", run.runID, (item) => item.status === "completed")
+    expect(recovered.usage).toEqual(usage)
+    expect(recovered.audit).toEqual(audit)
+    await runner.recoverProject("prj_1")
+    const again = await store.getRun("prj_1", run.runID)
+    expect(again?.usage).toEqual(usage)
+    expect(again?.audit).toEqual(audit)
+  })
+
+  it("reconciles a step that completes during cancellation instead of retrying it", async () => {
+    const { store, native, runner } = setup(() => ({ delayMs: 10_000, completeOnCancel: report, usage, audit }))
+    const run = await createRun(store, {}, single)
+    await runner.start("prj_1", run.runID)
+    const active = await waitForRun(store, "prj_1", run.runID, (item) => item.activeStep !== null)
+    const sessionID = active.activeStep!.sessionID
+    await store.mutateRun("prj_1", run.runID, active.revision, (draft) => {
+      const branch = draft.execution!.branches[0]!
+      branch.active!.phase = "ambiguous"
+      branch.blocker = { type: "node_interrupted", message: "uncertain", since: 2_000, nodeID: "developer", stepID: branch.active!.stepID }
+      draft.status = "blocked"
+    })
+    const blocked = await store.getRun("prj_1", run.runID)
+    await runner.resume("prj_1", run.runID, blocked!.revision, "resume-race", true)
+    const completed = await waitForRun(store, "prj_1", run.runID, (item) => item.status === "completed")
+    expect(native.prompts).toHaveLength(1)
+    expect(completed.steps.map((step) => step.status)).toEqual(["completed"])
+    expect(completed.usage).toEqual(usage)
+    expect(native.sessions.get(sessionID)?.outcome).toBe("succeeded")
+  })
+
+  it("refuses a confirmed retry when cancellation cannot be verified", async () => {
+    const { store, native, runner } = setup(() => ({ delayMs: 10_000, usage, audit }), { cancelFails: true })
+    const run = await createRun(store, {}, single)
+    await runner.start("prj_1", run.runID)
+    const active = await waitForRun(store, "prj_1", run.runID, (item) => item.activeStep !== null)
+    await store.mutateRun("prj_1", run.runID, active.revision, (draft) => {
+      const branch = draft.execution!.branches[0]!
+      branch.active!.phase = "ambiguous"
+      branch.blocker = { type: "node_interrupted", message: "uncertain", since: 2_000, nodeID: "developer", stepID: branch.active!.stepID }
+      draft.status = "blocked"
+    })
+    const blocked = await store.getRun("prj_1", run.runID)
+    await expect(runner.resume("prj_1", run.runID, blocked!.revision, "resume-failed-cancel", true))
+      .rejects.toBeInstanceOf(NotResumableError)
+    expect(native.prompts).toHaveLength(1)
+    expect((await store.getRun("prj_1", run.runID))?.execution?.branches[0]?.active).toBeDefined()
+  })
+
+  it("enforces the run timeout and preserves accounting for the interrupted step", async () => {
+    const { store, native, runner } = setup(() => ({ delayMs: 10_000, usage, audit }))
+    const run = await createRun(store, {}, single)
+    await runner.start("prj_1", run.runID)
+    const active = await waitForRun(store, "prj_1", run.runID, (item) => item.activeStep !== null)
+    await store.mutateRun("prj_1", run.runID, active.revision, (draft) => { draft.deadlineAt = 0 })
+    const failed = await waitForRun(store, "prj_1", run.runID, (item) => item.status === "failed")
+    expect(failed.failure?.code).toBe("run_timeout")
+    expect(native.prompts).toHaveLength(1)
+    expect(failed.usage).toEqual(usage)
+    expect(failed.audit).toEqual(audit)
+  })
+
+  it("fails closed when repeated recovery exceeds max_recovery_attempts", async () => {
+    const limited = single.replace("node_timeout_seconds: 30", "node_timeout_seconds: 30, max_recovery_attempts: 0")
+    const { store, native, runner, newRunner } = setup(() => ({ unknownTerminal: true, usage, audit }))
+    const run = await createRun(store, {}, limited)
+    await runner.start("prj_1", run.runID)
+    await waitForRun(store, "prj_1", run.runID, (item) => item.status === "blocked")
+    await runner.shutdown()
+    await newRunner().recoverProject("prj_1")
+    const failed = await waitForRun(store, "prj_1", run.runID, (item) => item.status === "failed")
+    expect(failed.failure?.code).toBe("recovery_exhausted")
+    expect(native.prompts).toHaveLength(1)
+  })
+
+  it("requires confirmation for unknown permission state and never bypasses a known pending approval", async () => {
+    const unknown = setup(() => ({ delayMs: 10_000, usage, audit }), { permissions: "unknown" })
+    const unknownRun = await createRun(unknown.store, {}, single)
+    await unknown.runner.start("prj_1", unknownRun.runID)
+    const unknownActive = await waitForRun(unknown.store, "prj_1", unknownRun.runID, (item) => item.status === "blocked")
+    await expect(unknown.runner.resume("prj_1", unknownRun.runID, unknownActive.revision, "unknown-no-confirm", false))
+      .rejects.toBeInstanceOf(NotResumableError)
+    await unknown.runner.resume("prj_1", unknownRun.runID, unknownActive.revision, "unknown-confirm", true)
+    await waitForRun(unknown.store, "prj_1", unknownRun.runID, (item) => item.status === "blocked" && unknown.native.prompts.length === 2)
+    expect(unknown.native.prompts).toHaveLength(2)
+    await unknown.runner.shutdown()
+
+    const pending = setup(() => ({ pendingPermission: true, report, usage, audit }))
+    const pendingRun = await createRun(pending.store, {}, single)
+    await pending.runner.start("prj_1", pendingRun.runID)
+    const waiting = await waitForRun(pending.store, "prj_1", pendingRun.runID, (item) => item.blocker?.type === "permission")
+    await expect(pending.runner.resume("prj_1", pendingRun.runID, waiting.revision, "pending-confirm", true))
+      .rejects.toBeInstanceOf(PermissionPendingError)
+    expect(pending.native.prompts).toHaveLength(1)
+  })
+
+  it("blocks completion when detected background work cannot be cleaned up", async () => {
+    const { store, native, runner } = setup(() => ({
+      report,
+      usage,
+      audit,
+      backgroundWork: { state: "pending", count: 1, cleanupConfirmed: false },
+    }))
+    const run = await createRun(store, {}, single)
+    await runner.start("prj_1", run.runID)
+    const blocked = await waitForRun(store, "prj_1", run.runID, (item) => item.status === "blocked")
+    expect(blocked.blocker?.type).toBe("ambiguous_node")
+    expect(blocked.blocker?.message).toMatch(/background terminal/)
+    expect(blocked.steps[0]?.status).toBe("ambiguous")
+    expect(native.prompts).toHaveLength(1)
+  })
+
+  it("continues when detected background work cleanup is confirmed", async () => {
+    const { store, runner } = setup(() => ({
+      report,
+      usage,
+      audit,
+      backgroundWork: { state: "pending", count: 1, cleanupConfirmed: true },
+    }))
+    const run = await createRun(store, {}, single)
+    await runner.start("prj_1", run.runID)
+    const completed = await waitForRun(store, "prj_1", run.runID, (item) => item.status === "completed")
+    expect(completed.steps[0]?.status).toBe("completed")
+  })
+
+  it("continues with an honest unobservable capability when background activity cannot be determined", async () => {
+    const { store, native, runner } = setup(() => ({
+      report,
+      usage,
+      audit,
+      backgroundWork: { state: "unknown" },
+    }))
+    expect(native.capabilities.security.backgroundWork).toBe("unobservable")
+    const run = await createRun(store, {}, single)
+    await runner.start("prj_1", run.runID)
+    const completed = await waitForRun(store, "prj_1", run.runID, (item) => item.status === "completed")
+    expect(completed.steps[0]?.status).toBe("completed")
+  })
+
+  it("marks a timed-out node ambiguous when background cleanup fails", async () => {
+    const timed = single.replace("node_timeout_seconds: 30", "node_timeout_seconds: 1")
+    const { store, runner } = setup(() => ({
+      delayMs: 10_000,
+      usage,
+      audit,
+      backgroundWorkOnCancel: { state: "pending", count: 1, cleanupConfirmed: false },
+    }))
+    const run = await createRun(store, {}, timed)
+    await runner.start("prj_1", run.runID)
+    const active = await waitForRun(store, "prj_1", run.runID, (item) => item.activeStep !== null)
+    await store.mutateRun("prj_1", run.runID, active.revision, (draft) => {
+      draft.execution!.branches[0]!.active!.startedAt = 0
+    })
+    const failed = await waitForRun(store, "prj_1", run.runID, (item) => item.status === "failed")
+    const step = await store.getStep("prj_1", run.runID, failed.steps[0]!.stepID)
+    expect(failed.failure?.code).toBe("node_timeout")
+    expect(step).toMatchObject({ status: "ambiguous", error: { code: "background_work_uncontrolled" }, usage, audit })
+  })
+
+  it("marks a cancelled node ambiguous when background cleanup fails", async () => {
+    const { store, runner } = setup(() => ({
+      delayMs: 10_000,
+      usage,
+      audit,
+      backgroundWorkOnCancel: { state: "pending", count: 1, cleanupConfirmed: false },
+    }))
+    const run = await createRun(store, {}, single)
+    await runner.start("prj_1", run.runID)
+    const active = await waitForRun(store, "prj_1", run.runID, (item) => item.activeStep !== null)
+    await runner.cancel("prj_1", run.runID, active.revision, "cancel-background")
+    const cancelled = await store.getRun("prj_1", run.runID)
+    const step = await store.getStep("prj_1", run.runID, active.activeStep!.stepID)
+    expect(cancelled?.status).toBe("cancelled")
+    expect(step).toMatchObject({ status: "ambiguous", error: { code: "background_work_uncontrolled" }, usage, audit })
+  })
+
+  it("does not advance after restart while detected background work remains uncontrolled", async () => {
+    const { store, runner, newRunner } = setup(() => ({
+      report,
+      usage,
+      audit,
+      backgroundWork: { state: "pending", count: 1, cleanupConfirmed: false },
+    }))
+    const run = await createRun(store, {}, single)
+    await runner.start("prj_1", run.runID)
+    await waitForRun(store, "prj_1", run.runID, (item) => item.status === "blocked")
+    await runner.shutdown()
+    await newRunner().recoverProject("prj_1")
+    const blocked = await waitForRun(store, "prj_1", run.runID, (item) => item.status === "blocked")
+    expect(blocked.blocker?.message).toMatch(/background terminal/)
+    expect(blocked.steps[0]?.status).toBe("ambiguous")
   })
 })
 

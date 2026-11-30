@@ -1,4 +1,5 @@
 export type SessionContentPart = {
+  id?: string
   type: string
   text?: string
   name?: string

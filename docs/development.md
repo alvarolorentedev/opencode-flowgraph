@@ -156,6 +156,8 @@ the result.
 See [`operations.md`](operations.md) and [`interfaces.md`](interfaces.md) for
 the run and UI contracts.
 
+**M4 core stabilization (2026-11-30):** terminal-step usage/audit preservation, crash-idempotent aggregation by `stepID`, native audit identity dedupe, per-turn correction accounting, race-safe `confirmRetry`, and detected-background-work blocking are implemented with focused tests. `bun run check` → typecheck plus 304 passed / 6 skipped; `bun run build` → pass; `bun run verify:pack` → pass with Bun fallback. Codex Desktop/mobile M4.0 gates remain outstanding because this environment is Linux without Codex Desktop, mobile Remote, or a Codex binary.
+
 **1.0.2 stabilization verification (2026-11-29):** `bun run check` → typecheck
 plus 29 files passed, 2 skipped; 283 tests passed, 6 skipped. The skipped files
 are the opt-in OpenCode smoke and model-integration suites when their flags are

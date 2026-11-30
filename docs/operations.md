@@ -11,7 +11,8 @@ Statuses: `running`, `pausing`, `paused`, `blocked`, `completed`, `failed`, `can
 - The root workflow and all referenced definitions and hashes are snapshotted at start. Native agents are resolved when each session starts, so changes to agent definitions affect later steps.
 - A user pause drains admitted steps and preserves pending branches. A run blocked on a native permission or human decision is not paused; resolve the permission or answer the human step. The CLI starts the drain loop for a run whose previous process exited, so an interrupted active step becomes an explicit blocker and then pauses. A root terminal `pause` ends the run in a non-resumable state. A child's `pause` follows the caller's declared route.
 - A waiting human step checkpoints as a branch blocker. It never prompts, never times out as a node, and survives restart until `respondRun` records the decision.
-- Cost and token usage are provider-reported estimates. Restart reconciliation protects workflow state, while external tool effects can still repeat after a confirmed retry.
+- Cost and token usage are provider-reported estimates. `usage.complete: false` means the numeric usage is only a partial observation; a missing `complete` field on a legacy record is also treated as unknown, never as confirmed zero. Observed usage and tool audit are retained for successful, failed, interrupted, cancelled, and ambiguous steps. Audit entries may carry `nativeID` so repeated native item events are idempotent.
+- Restart reconciliation protects workflow state, while external tool effects can still repeat after a confirmed retry.
 
 ## Execution model
 
@@ -89,14 +90,15 @@ records, objectives, and native session references and must not be committed.
 | No terminal idle outcome | Block with `ambiguous_node` |
 | Branch waiting at a human step | Preserve the `human_input` blocker; do not prompt |
 | Branch arrived at a join | Preserve the arrival and reconcile outstanding branches |
-| Permission state cannot be proven | Block; `resume` refuses |
+| Known permission pending | Wait for explicit approval/denial; `confirmRetry` cannot bypass it |
+| Permission state cannot be proven | Block; `resume` refuses without confirmation. A confirmed retry cancels the affected execution, verifies it stopped, and only then retries |
 | Run belongs to another harness | Read-only; `resume` and control refuse |
 | Recovery attempts exhausted | Fail with `recovery_exhausted` |
 | Run deadline expired | Fail with `run_timeout` |
 
 Recovery preserves completed steps and join arrivals. A step that finished before the last checkpoint is reconciled from its saved result or native session and report. Existing sequential records are read in place and resume with one branch. A user `pause` drain is not restart reconciliation and does not consume `max_recovery_attempts`; an interrupted or retried pause stays `pausing` and remains resumable. If a native permission appears while the drain waits, the CLI stops with exit `1`, leaves the run `pausing`, and prints the resume command; resolve the permission before resuming.
 
-`resumeRun` with `confirmRetry: true` retries ambiguous steps in new sessions after their prior sessions are confirmed stopped. Resolve any pending native permissions before resuming.
+`resumeRun` with `confirmRetry: true` retries ambiguous steps in new sessions after their prior sessions are confirmed stopped. It rechecks native state and canonical reports after cancellation; if the old step completed successfully during cancellation, FlowGraph reconciles that completion instead of retrying it. Resolve any known pending native permissions before resuming. A confirmed retry may repeat external side effects; exactly-once external side effects are not guaranteed.
 
 Node sessions are child sessions of the workflow-run session. OpenCode's native restart sweep resumes top-level orphaned claims and releases orphaned child claims, so the OpenCode adapter owns node-session reconciliation.
 
@@ -118,6 +120,7 @@ Node sessions are child sessions of the workflow-run session. OpenCode's native 
 - The plugin adds no Git side effects: no branches, commits, pushes, pull requests, worktrees, or release process.
 - Agents may use Git under their own native permissions and project policy.
 - Background `subagent` and `shell` calls are rejected inside workflow sessions by default because they would outlive the agent step. Set the plugin option `allowBackgroundWork: true` to opt out; the reported `security.backgroundWork` then becomes `unobservable` and the TUI/GUI show the background-work warning.
+- If an adapter detects background terminals but cannot confirm cleanup, the affected node is marked ambiguous and the workflow does not advance. Confirmed cleanup allows normal continuation. Incomplete detection remains covered by the honest `unobservable` capability.
 - Workflow nodes cannot modify protected configuration paths: `.opencode`, `.flowgraph`, `opencode.json`, `opencode.jsonc`, `AGENTS.md`, `.git`, and `.github`. This covers workflow definitions and CLI state. Known file tools (`edit`, `write`, `patch`, `apply_patch`) are blocked directly; shell commands are matched by a best-effort command-text guard. Reads remain allowed.
 - Add project-specific protected paths with the plugin option `protectedPaths: ["infra", ".env"]`. The reported capability is `security.protectedPaths: "best_effort"`, not `"tool_hook"`.
 - The shell guard is heuristic, not a sandbox. It can miss interpreters and scripts (`python -c`, `node -e`, a checked-in script), commands it cannot classify, tools other than the named file tools, and symlinked paths; it can also reject a harmless command that reads a protected path next to a redirect. Native OpenCode permissions remain the security boundary. A full filesystem sandbox or native restriction would be a separate architectural change.

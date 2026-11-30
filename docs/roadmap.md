@@ -14,7 +14,9 @@ old keys.
 | M1 — Contract suite, transports, recovery parity | **Implemented and tested.** `describeHarnessContract` runs every documented scenario on two capability variants, a deliberate capability lie fails, `NodeResultJsonSchema` is generated from `NodeResultSchema`, synthesized report refs are canonical, and the recovery matrix matches the tests. |
 | M2 — Capability exposure and harness-aware views | **Implemented and tested at the RPC/service/presentation level.** `harnessCapabilities`, foreign-run identity, ownership-aware controls, read-only TUI/GUI/server rendering, Desktop read-only foreign and legacy graph navigation, and fixtures are covered by tests. The manual TUI/GUI check remains pending (the verification environment has no interactive TUI/Desktop session) and real foreign-harness visuals stay fixture-only until an M4 adapter exists. |
 | Portable runtime + standalone CLI | **Implemented and tested.** `createFlowgraphRuntime`, `FileSystemStoragePort`, shared workflow-root resolution, portable package exports, and the `flowgraph` CLI are covered by unit tests, architecture checks, and packed-install verification. Execution from the CLI still requires an explicitly supplied trusted adapter module; no second execution adapter ships. |
-| M3/M4/M5 | **Not implemented.** Future milestones; no second adapter exists. |
+| M3 | **Spike complete.** Codex App Server evidence is recorded under `spikes/codex-m3/`; no production adapter exists. |
+| M4 | **Core stabilization corrections implemented; Codex production work blocked on M4.0 Desktop/mobile gates.** See `docs/verification/m4-0-gate-status.md`. |
+| M5 | **Not implemented.** Future milestone. |
 
 "Implemented and tested" means the default `bun run check` suite exercises the
 behavior. "Pending" means the test exists but the required real binary, model, or
@@ -448,76 +450,106 @@ claim.
 
 ## M4 — Second-adapter beta
 
-Ship one experimental adapter, headless, with honest capabilities.
+Ship one experimental Codex App Server adapter with Desktop as the primary host,
+mobile Remote as a required supervision experience, and CLI as secondary. The
+Codex integration remains an opt-in experimental beta even if the package later
+ships as a stable release.
 
 ### Work
 
-- Implement the selected adapter behind an opt-in option. One active harness owns
-  a store at a time; a run written by another harness is readable and read-only.
-- Add a minimal headless composition root (CLI or local server) only if the
-  adapter cannot run under the OpenCode plugin. Reuse `WorkflowService`,
-  `WorkflowRunner`, the store, and `ReportIntake`; do not add a second UI.
-- Use a host-supplied static allow/deny permission policy. No auto-approve. If a
-  pending permission has no surface, block and document the deadlock. Do not add
-  an RPC approval method yet.
-- Report `backgroundWork: "unobservable"` unless background work is actually
-  rejected, and `protectedPaths` only at the level actually enforced.
-- Add a packed-install test: build the tarball, install it in a temp project
-  without OpenCode peers, and import the core entry points plus
-  `NodeResultSchema`. If installation fails only because OpenCode peers are
-  required, add a `./core` subpath and mark the OpenCode peers optional. Keep one
-  package; do not split.
-- Keep the `v1` storage keys and the `run-harness` sidecar. Do not namespace by
-  harness yet. A run without a sidecar is adopted only by OpenCode.
-- Add a security parity matrix to `docs/adapters.md`: one row per claim, the
-  enforcing layer, a test or manual evidence link, and a status of verified,
-  POC, or unverified. Unverified claims are removed from user-facing docs.
-- Update `README.md`, `docs/adapters.md`, `docs/operations.md`, and
-  `docs/interfaces.md` only to the extent the adapter actually supports. Keep
-  "experimental" and "headless" visible.
+- **M4.0 — Desktop/mobile feasibility:** prove plugin/MCP startup, delayed execution
+  after the main turn ends, MCP host and child App Server restart, delayed approval,
+  child isolation, hooks, and mobile Remote. A blocked gate is not a pass.
+- **M4.1 — Packaging, adapter, host tools, child isolation:** portable `plugin.json`
+  and `mcp.json`, installed MCP bin, persistent native threads, `flowgraph_list`,
+  run/status/respond/permission/control tools, and `disabledPluginIds` on every
+  child and correction turn. Restrict controls to the authorized live host; test
+  indirect shell invocation.
+- **M4.2 — Recovery, persistence, correction:** reattach by native thread and
+  `userMessage.clientId`, reconcile completed work, preserve conservative blocks,
+  and use same-thread bounded correction. `confirmRetry` rechecks reports and
+  native state after cancellation and never bypasses a known pending approval.
+- **M4.3 — Human nodes and permissions:** `flowgraph_respond`; command, file-change,
+  and permissions approvals with full native details, turn-scoped defaults, and
+  explicit separate session grants. No auto-approval; pending approvals do not
+  survive restart.
+- **M4.4 — Usage, audit, security:** preserve terminal-state accounting,
+  `usage.complete`, per-turn correction accounting, native audit dedupe,
+  best-effort protected paths, and honest `backgroundWork: "unobservable"`.
+  Detected background work with unconfirmed cleanup blocks advancement.
+- **M4.5 — Functional acceptance and regression:** run the full OpenCode baseline
+  and Codex mock/real/manual matrices, including two MCP host conversations,
+  recovery races, all six limits, and Desktop/mobile interaction.
+- **M4.6 — Release stabilization and packaging:** clean checkout, `bun run check`,
+  `bun run build`, packed-artifact install, fresh macOS install, shutdown/child
+  cleanup, pinned protocol schema, docs/capability review, and P0/P1 closure.
+- **M4.7 — Release Candidate validation:** validate one versioned RC artifact,
+  record its checksum and complete evidence, and authorize stable release only
+  after every mandatory gate passes.
 
 ### Acceptance
 
-- The new adapter passes the full contract suite.
-- A packed tarball imports the core in a temp project without OpenCode peers, or
-  the documented `./core` plus optional-peer change is in place and tested.
-- `bun run check` and `bun run build:gui` pass.
-- OpenCode output snapshots remain unchanged, and the opt-in flag off leaves
-  behavior identical.
-- The security matrix has evidence for every claim; POC-only claims are labeled.
-- Disabling the adapter leaves foreign runs readable and read-only; no OpenCode
-  data is touched.
+- Every mandatory M4.0 gate passes with real evidence.
+- The Codex adapter passes the full contract suite and the expanded acceptance
+  matrix; mock, real-auth, and manual results are distinguished.
+- OpenCode behavior and snapshots remain unchanged.
+- No automatic approval or child self-approval path exists.
+- Recovery and accounting are crash-idempotent; ambiguous work is never retried
+  without explicit confirmation and verified cancellation.
+- The packed artifact installs cleanly without OpenCode peers where required.
+- Documentation and capability declarations match demonstrated behavior.
+- No unresolved P0/P1 defects remain at RC.
 
 ### Tests
 
-- The new adapter's contract suite (opt-in for the real SDK, fixture for CI).
-- Packed-install smoke in a temp directory.
-- Existing RPC/UI snapshots.
-- Runs with and without a sidecar: OpenCode adopts a legacy run; the second
-  adapter refuses it and leaves it read-only.
-- One manual real-harness run covering report transport, cancel, restart, and
-  permission blocking.
-- Security matrix evidence links.
+- Codex mock App Server contract and lifecycle tests in default CI.
+- Opt-in real-auth tests for native resume, approvals, correction, and accounting.
+- Manual macOS Desktop and mobile Remote acceptance records.
+- Existing OpenCode unit, RPC/UI, CLI, smoke, and model-integration suites.
+- Packed-install and fresh-macOS installation checks.
+- Failure injection for admission, cancellation, late reports, duplicate terminal
+  events, background terminals, and repeated recovery.
 
 ### Risks
 
-- Optional peers or a new export can break existing installs.
-- A capability lie is a security defect; the matrix and contract suite gate it.
-- Background work can outlive a node; the UI warning is not an enforcement.
-- Two harnesses in one store could allow cross-harness control; refuse foreign
-  control and defer namespacing.
-- Maintenance cost grows with every adapter.
+- App Server protocol and Desktop/mobile behavior are version-sensitive.
+- Approval elicitation may not render on every client; an unproven surface blocks
+  the approval gate rather than falling back to auto-approval.
+- Multiple MCP processes rely on the existing run lock and live-controller
+  approval ownership; a separate daemon requires explicit architectural approval.
+- Credential/read isolation and exactly-once external side effects remain accepted
+  beta restrictions.
 
 ### Rollback
 
-Disable the opt-in flag; foreign runs remain readable and read-only. Revert
-`package.json` exports and peer metadata, publish a fixed patch, and deprecate the
-bad version. No tags are rewritten and no stored run is migrated.
+Keep Codex opt-in and off by default. Foreign runs remain readable and read-only.
+Do not rewrite tags or migrate stored runs. Publish fixes as new versions.
 
 ### Non-goals
 
-No full second-host RPC/TUI, interactive approval, shared-store namespacing,
-package split, hosted service, marketplace, visual editor, or browser UI.
+No host-driven subagent runtime, second scheduler, graph-model change, Codex
+`/agents` requirement, monetary Codex cost reporting, Windows support claim,
+shared-store namespacing, package split, hosted service, or proactive approval
+notifications.
+
+## M4.6 — Release stabilization and packaging
+
+Run the full suite from a clean checkout, `bun run check`, `bun run build`, and
+packed-artifact verification. Install the exact tarball on a clean macOS host,
+verify plugin discovery/MCP startup, persistent storage, restart, shutdown, and
+child-process cleanup. Record the pinned Codex version/schema, review docs against
+capabilities, resolve P0/P1 defects, and prepare versioned release notes. No
+feature work or unrelated refactoring is allowed in this phase.
+
+## M4.7 — Release Candidate validation
+
+Produce a versioned RC artifact and run the complete acceptance matrix against
+that exact artifact: fresh install, Desktop, mobile Remote, human interaction,
+all approval types, child isolation, long-running execution, both restart
+boundaries, recovery/retry, usage/audit, OpenCode regression, packaging, and docs.
+Record the RC version, source commit, artifact checksum, environment, and test
+report. Any failure creates a new RC iteration. Stable release is not authorized
+by this milestone.
 
 ## M5 — Full parity (not committed)
 
@@ -526,8 +558,6 @@ passes.
 
 ### Work
 
-- Add an interactive approval contract with pending, approved, denied, and
-  timeout states, owned by the host or a new RPC method. Never auto-approve.
 - Add full second-host RPC, TUI, and Desktop surfaces with the same
   read-only/ownership rules. M2's capability lines, warnings, foreign badges, and
   accessibility rules apply unchanged; they are inherited, not re-specified.

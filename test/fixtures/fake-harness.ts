@@ -9,7 +9,8 @@ import type {
 import type { ReportIntake } from "../../src/execution/report-intake.js"
 import type { AgentDescriptor } from "../../src/workflow/validator.js"
 import type { NodeResult } from "../../src/workflow/schema.js"
-import type { PermissionSummary, UsageEstimate } from "../../src/state/types.js"
+import type { PermissionSummary, ToolAudit, TurnAccounting, UsageEstimate } from "../../src/state/types.js"
+import type { BackgroundWorkObservation } from "../../src/execution/harness.js"
 import { zeroUsage } from "../../src/execution/results.js"
 
 export type Behavior = {
@@ -17,6 +18,12 @@ export type Behavior = {
   outcome?: "succeeded" | "failed" | "interrupted"
   pendingPermission?: boolean
   delayMs?: number
+  usage?: UsageEstimate
+  audit?: ToolAudit
+  turnAccounting?: TurnAccounting[]
+  backgroundWork?: BackgroundWorkObservation
+  backgroundWorkOnCancel?: BackgroundWorkObservation
+  completeOnCancel?: NodeResult
   /** Finish the session without a terminal outcome. */
   unknownTerminal?: boolean
 }
@@ -42,6 +49,7 @@ export type FakeHarnessOptions = {
   corrections?: boolean
   usage?: UsageEstimate
   security?: Partial<HarnessCapabilities["security"]>
+  cancelFails?: boolean
 }
 
 type SessionState = {
@@ -56,6 +64,7 @@ type SessionState = {
   messages: { id: string; type: string; time: { created: number }; outcome?: "succeeded" | "failed" | "interrupted" }[]
   timer?: ReturnType<typeof setTimeout>
   behavior?: Behavior
+  cancelBackgroundWork?: BackgroundWorkObservation
   metadata?: Record<string, string>
 }
 
@@ -244,8 +253,12 @@ export class FakeHarness implements HarnessAdapter {
       sessionRef: sessionID,
       state,
       ...(session.idle === undefined ? {} : { finishedAt: session.idle }),
-      usage: this.options.usage ?? { ...zeroUsage(), costUSD: 0.01, input: 10, output: 5 },
-      audit: { toolCalls: [], mutatingToolCalls: 0 },
+      usage: this.options.usage ?? session.behavior?.usage ?? { ...zeroUsage(), costUSD: 0.01, input: 10, output: 5 },
+      audit: session.behavior?.audit ?? { toolCalls: [], mutatingToolCalls: 0 },
+      ...(session.behavior?.turnAccounting === undefined ? {} : { turnAccounting: session.behavior.turnAccounting }),
+      ...((session.cancelBackgroundWork ?? session.behavior?.backgroundWork) === undefined
+        ? {}
+        : { backgroundWork: session.cancelBackgroundWork ?? session.behavior?.backgroundWork }),
     }
   }
 
@@ -257,16 +270,29 @@ export class FakeHarness implements HarnessAdapter {
 
   async cancel(sessionID: SessionRef): Promise<boolean> {
     const session = this.sessions.get(sessionID)
-    if (!session || session.idle !== undefined) return false
+    if (!session || session.idle !== undefined || this.options.cancelFails === true) return false
     clearTimeout(session.timer)
-    session.outcome = "interrupted"
+    session.cancelBackgroundWork = session.behavior?.backgroundWorkOnCancel
+    const completed = session.behavior?.completeOnCancel
+    if (completed !== undefined) {
+      await this.intake.submit({
+        session: sessionID,
+        messageRef: session.messages[0]?.id ?? "msg",
+        toolCallRef: `call_cancel_${this.tick()}`,
+        result: completed,
+        reportedAt: this.now,
+      })
+      session.outcome = "succeeded"
+    } else {
+      session.outcome = "interrupted"
+    }
     session.idle = this.tick()
     this.permissions.delete(sessionID)
     session.messages.push({
       id: `msg_idle_${this.counter}`,
       type: "idle",
       time: { created: session.idle },
-      outcome: "interrupted",
+      outcome: session.outcome,
     })
     return true
   }

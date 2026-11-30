@@ -212,6 +212,8 @@ Adapters transport reports using their native mechanism:
 | Codex app-server | Per-turn `outputSchema`, then JSON parse + Zod validation |
 | ACP | Client-provided stdio MCP server exposing `flowgraph_report` |
 
+Usage and audit are terminal-step observations, not success-only metadata. The runner persists them for failed, interrupted, cancelled, and ambiguous steps and aggregates them idempotently by `stepID`. `UsageEstimate.complete: false` marks partial accounting; legacy records without the field are unknown. Multi-turn transports can persist `turnAccounting` per native turn while the run aggregate combines the logical step.
+
 Free-form completion markers such as `DONE` or `LGTM` are never parsed.
 `NodeResultJsonSchema` (generated from `NodeResultSchema`) is exported for
 adapters that use native structured output. Transports without a native
@@ -235,7 +237,7 @@ This keeps `RunRecord` unchanged, so old binaries can still read new runs. A run
 Portable recovery remains conservative:
 - A succeeded node without a report blocks with `missing_report`; it is never re-prompted automatically.
 - An unknown admission, permission, or terminal state blocks.
-- `resume` refuses when permission state cannot be confirmed.
+- `resume` refuses when permission state cannot be confirmed unless the user explicitly confirms a retry; confirmed retry cancels and verifies the affected execution stopped before abandoning it.
 - A foreign harness’s run is read-only and cannot be resumed or controlled.
 - A user pause drain is not restart reconciliation and does not consume `max_recovery_attempts`; an interrupted or retried pause stays `pausing`.
 - A legacy run with no harness sidecar is read-only unless the active adapter sets `sessions.adoptLegacyRuns`.
@@ -281,7 +283,7 @@ Protected configuration paths and background-work blocking are adapter-enforced.
 - `"best_effort"` — known file-edit tools are intercepted directly and shell commands are inspected heuristically. Useful protection, not a sandbox or a guarantee against scripts, interpreters, symlinks, or unclassified tools. OpenCode reports this value.
 - `"none"` — no enforcement.
 
-`backgroundWork: "blocked"` means the adapter actually rejects background work. `"unobservable"` means it may outlive the node; the host must not claim otherwise.
+`backgroundWork: "blocked"` means the adapter actually rejects background work. `"unobservable"` means it may outlive the node; the host must not claim otherwise. Detected background terminals with unconfirmed cleanup mark the node ambiguous and prevent workflow advancement.
 
 Permission approvals remain native/host concerns. The core only reads pending requests and never approves them. OpenCode has a native approval UI. Codex, Claude, and ACP adapters need a host approval surface or a static allow/deny policy.
 

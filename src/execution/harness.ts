@@ -1,5 +1,5 @@
 import { z } from "zod"
-import type { PermissionSummary, ToolAudit, UsageEstimate } from "../state/types.js"
+import type { PermissionSummary, ToolAudit, TurnAccounting, UsageEstimate } from "../state/types.js"
 import type { AgentDescriptor } from "../workflow/validator.js"
 
 export type SessionRef = string
@@ -14,6 +14,11 @@ export type ExecutionState =
   | "cancelled"
   | "unknown"
 
+export type BackgroundWorkObservation =
+  | { state: "none" }
+  | { state: "pending"; count: number; cleanupConfirmed: boolean }
+  | { state: "unknown" }
+
 export type ExecutionSnapshot = {
   sessionRef: SessionRef
   state: ExecutionState
@@ -21,6 +26,9 @@ export type ExecutionSnapshot = {
   finishedAt?: number
   usage?: UsageEstimate
   audit?: ToolAudit
+  /** Separate native-turn accounting when one logical step uses multiple turns. */
+  turnAccounting?: TurnAccounting[]
+  backgroundWork?: BackgroundWorkObservation
   error?: { message: string; type?: string }
 }
 

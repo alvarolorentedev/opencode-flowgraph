@@ -1,4 +1,5 @@
 import type { ToolAudit, UsageEstimate } from "../../state/types.js"
+import { mergeUsage } from "../../execution/results.js"
 import type { SessionMessage } from "./types.js"
 
 const MUTATING_TOOLS = new Set(["edit", "write", "patch", "shell"])
@@ -23,6 +24,7 @@ export function auditFromMessages(messages: readonly SessionMessage[]): ToolAudi
         status,
         at: message.time?.created ?? 0,
         mutating,
+        ...(typeof tool.id === "string" ? { nativeID: tool.id } : {}),
       })
     }
   }
@@ -43,20 +45,12 @@ export function usageFromSession(session: {
     estimated: true,
     enforced: false,
     source: "provider_reported",
+    complete: true,
   }
 }
 
 export function addUsage(base: UsageEstimate, session: Parameters<typeof usageFromSession>[0]): UsageEstimate {
-  const extra = usageFromSession(session)
-  return {
-    ...base,
-    input: base.input + extra.input,
-    output: base.output + extra.output,
-    reasoning: base.reasoning + extra.reasoning,
-    cacheRead: base.cacheRead + extra.cacheRead,
-    cacheWrite: base.cacheWrite + extra.cacheWrite,
-    costUSD: base.costUSD + extra.costUSD,
-  }
+  return mergeUsage(base, usageFromSession(session))
 }
 
 export function latestIdle(messages: readonly SessionMessage[]): SessionMessage | undefined {

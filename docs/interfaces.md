@@ -85,6 +85,8 @@ Event: `runUpdated` with project, run, workflow, status, current node, revision,
 
 Run details and graphs expose all active steps and blockers. The singular fields remain a primary view for existing callers. Step records from called workflows include `workflowID` and `callPath`.
 
+Usage is provider-reported. `usage.complete: false` means the values are partial; an absent `complete` on a legacy record is unknown. Step records preserve observed usage and audit for every terminal state and may include `turnAccounting` for transports that use multiple native turns in one logical step. Audit entries may include `nativeID` for idempotent native-event deduplication.
+
 A run owned by another harness is visible through `listRuns`, `getRun`, and
 `getRunGraph`, with additive `harness: { id, version? }` and `readOnly: true`
 fields on that run only. OpenCode-owned and adopted legacy runs omit both, so
