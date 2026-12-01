@@ -1,7 +1,15 @@
 {
   "date": "2026-12-01",
   "version": "1.2.0-alpha.1",
-  "releaseState": "staged-locally; not published",
+  "releaseState": "published",
+  "releaseCommit": "ecdf839f189acad2de79a80aa3a6f5da34be438f",
+  "releaseTag": "v1.2.0-alpha.1",
+  "releaseWorkflow": {
+    "runID": "46740151716",
+    "conclusion": "success",
+    "url": "https://github.com/alvarolorentedev/opencode-flowgraph/actions/runs/46740151716",
+    "initialRun": "46739459027 failed before publication because npm 12 disabled the pinned OpenCode install script; moving the npm upgrade after integration tests fixed the release run"
+  },
   "artifact": {
     "path": "/Users/alvarolorente/.local/share/flowgraph-codex/artifacts/1.2.0-alpha.1/final-2026-12-01-v4/alvarolorentedev-opencode-flowgraph-1.2.0-alpha.1.tgz",
     "sha512": "5b48314579900c305dfbadd7ffe898e5f646ac04635181b1816e0a2f0189d33e63036004d1ed1482a8ec9d25f532919dfc27353378abfd8c1326c75602297e6b",
@@ -11,11 +19,16 @@
   },
   "distribution": {
     "marketplace": "Git-backed FlowGraph Alpha catalog in .agents/plugins/marketplace.json; pinned to npm package version 1.2.0-alpha.1",
-    "alphaTag": "Configured as npm dist-tag alpha by the release workflow; not published",
+    "alphaTag": "npm dist-tag alpha points to 1.2.0-alpha.1; direct registry lookup confirmed the version",
+    "npmShasum": "aa6b792c6dabb662dbc54d59859fd84c0f0f0c8e",
     "stableTag": "npm latest remains 1.0.2",
-    "githubRelease": "Not created; no tag pushed",
-    "publicMarketplaceRegistration": "Not run; the versioned Git ref and npm package do not exist publicly yet",
-    "localMarketplaceRegistration": "A local catalog referencing an extracted tarball was accepted by Codex CLI; no plugin was installed from it"
+    "githubRelease": {
+      "url": "https://github.com/alvarolorentedev/opencode-flowgraph/releases/tag/v1.2.0-alpha.1",
+      "prerelease": true,
+      "tarballSha256": "f4465a76122b143b02569280874b32aa19093198f5353adeee4f98cace007a74"
+    },
+    "publicMarketplaceRegistration": "Registered via `codex plugin marketplace add alvarolorentedev/opencode-flowgraph --ref v1.2.0-alpha.1`; Codex lists FlowGraph as available, not installed",
+    "localMarketplaceRegistration": "Temporary local validation registration removed after the public Git-backed marketplace was registered"
   },
   "automatedValidation": {
     "installFrozenLockfile": "PASS",
@@ -23,7 +36,10 @@
     "guiBuild": "PASS: bun run build:gui",
     "packageArtifact": "PASS: bun run verify:pack packed and installed the npm artifact; checked the cache-style plugin files, manifest paths, bundled runtime, setup behavior, imports, and CLI",
     "exactArchiveInstall": "PASS: npm installed the final versioned tarball itself with scripts disabled; the installed bundle initialized over stdio and listed FlowGraph tools",
-    "openCodePinned": "PASS on rerun: OpenCode 2.3.2 integration, six tests, zero skipped; one immediately preceding run had a single plugin-loading smoke failure that was not reproduced",
+    "publishedNpmInstall": "PASS: a clean consumer installed @alvarolorentedev/opencode-flowgraph@1.2.0-alpha.1 from npm and initialized/listed the bundled Codex MCP tools",
+    "openCodePublishedPackage": "PASS: OpenCode 2.3.2 loaded the published npm version from a normal plugin package entry and exposed FlowGraph RPC",
+    "openCodePinned": "PASS in the successful release workflow: OpenCode 2.3.2 integration, six tests, zero skipped",
+    "npmPublish": "PASS: GitHub Actions trusted publisher published with provenance and the alpha dist-tag; registry visibility was confirmed after asynchronous processing",
     "diffCheck": "PASS: git diff --check"
   },
   "realAppServerIntegrationEvidence": {
@@ -39,5 +55,5 @@
     "reportedProtectedPathCapability": "best_effort until child tool/shell bypass is verified",
     "nativePermissionApproval": "Fail-closed behavior has separate App Server evidence; unsupported approval requests remained blocked"
   },
-  "publication": "No npm publish, GitHub push, tag, or release was performed."
+  "publication": "Published with GitHub Actions OIDC provenance; latest remained on the stable 1.0.2 release."
 }

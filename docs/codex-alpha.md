@@ -1,9 +1,9 @@
 # Install FlowGraph Alpha
 
 FlowGraph Alpha runs locally in Codex Desktop and uses the same versioned
-workflow runtime as the OpenCode npm plugin. Version `1.2.0-alpha.1` is staged
-for release; the npm package and GitHub marketplace become customer-installable
-after the release is published.
+workflow runtime as the OpenCode npm plugin. Version `1.2.0-alpha.1` is
+published on npm under the `alpha` tag and is listed by the Git-backed
+**FlowGraph Alpha** marketplace.
 
 ## Requirements
 
