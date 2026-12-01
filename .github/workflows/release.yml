@@ -43,12 +43,6 @@ jobs:
           registry-url: https://registry.npmjs.org
           package-manager-cache: false
 
-      - name: Ensure npm supports trusted publishing
-        run: |
-          npm install -g npm@latest
-          node --version
-          npm --version
-
       - name: Install
         run: bun install --frozen-lockfile
 
@@ -86,6 +80,14 @@ jobs:
           mkdir -p .release
           npm pack --ignore-scripts --pack-destination .release
           (cd .release && shasum -a 512 *.tgz > SHA512SUMS)
+
+      # Upgrade npm only after the pinned OpenCode test, which relies on the
+      # npm 10 CLI supplied by setup-node to install its pinned App Server binary.
+      - name: Ensure npm supports trusted publishing
+        run: |
+          npm install -g npm@latest
+          node --version
+          npm --version
 
       # No NODE_AUTH_TOKEN. npm exchanges the GitHub OIDC token for a
       # short-lived publish credential using the package's trusted publisher.
