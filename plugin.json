@@ -1,0 +1,34 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "flowgraph",
+  "version": "1.2.0-alpha.1",
+  "description": "Run and supervise multi-agent workflows in Codex Desktop.",
+  "author": {
+    "name": "Alvaro Lorente",
+    "url": "https://github.com/alvarolorentedev"
+  },
+  "homepage": "https://github.com/alvarolorentedev/opencode-flowgraph",
+  "repository": "https://github.com/alvarolorentedev/opencode-flowgraph",
+  "license": "Apache-2.0",
+  "keywords": ["workflow", "agents", "codex", "orchestration"],
+  "extensions": {
+    "com.openai": {
+      "onboardingSkill": "./skills/flowgraph-setup/SKILL.md",
+      "interface": {
+        "displayName": "FlowGraph",
+        "shortDescription": "Run and supervise multi-agent workflows in your project.",
+        "longDescription": "Define reusable YAML workflows, run them with your Codex agents, and review progress, blockers, and results in Desktop or Remote.",
+        "developerName": "Alvaro Lorente",
+        "category": "Productivity",
+        "defaultPrompt": [
+          "Use FlowGraph to show the workflows and agents in this project.",
+          "Set up a starter FlowGraph workflow in this project.",
+          "Run the FlowGraph workflow for my current objective and report its result."
+        ],
+        "brandColor": "#355CFF",
+        "composerIcon": "./assets/flowgraph-icon.png",
+        "logo": "./assets/flowgraph-icon.png"
+      }
+    }
+  }
+}

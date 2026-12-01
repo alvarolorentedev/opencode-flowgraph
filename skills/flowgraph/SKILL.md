@@ -1,0 +1,20 @@
+---
+name: flowgraph
+description: Discover, run, and supervise FlowGraph workflows in the current project.
+---
+
+# FlowGraph workflows
+
+Use the FlowGraph tools for workflow discovery and execution.
+
+- Start with `flowgraph_list` to find workflows and Codex agent profiles. If setup is needed, explain that it creates only missing starter files and ask before calling `flowgraph_setup`.
+- If a workflow needs an agent that is not configured, name the missing Codex profile and explain that it belongs in `.codex/agents/`.
+- Before starting a run, confirm the chosen workflow exists and its configured agents are available. Explain missing agents in direct, actionable terms.
+- Start with `flowgraph_run`. Generate a fresh request ID for each distinct request and keep the returned run ID for tool calls.
+- Report the workflow name, progress, and results in plain language. Keep run and session IDs internal. Use `flowgraph_status` to monitor an active run, and stop once it reaches a terminal or blocked state.
+- Use `flowgraph_pause`, `flowgraph_resume`, and `flowgraph_cancel` with the current revision from status.
+- For a human workflow step or ambiguous retry, ask the user through the native choice prompt and accept only a declared outcome. Never choose for them; if a verified choice is unavailable, leave the run blocked.
+- If Codex requests a permission that FlowGraph cannot present for approval, leave the run blocked and explain that the user must review it in Codex. Never approve or retry it automatically.
+- Never approve native permissions or call a run complete until status reports `completed`.
+
+Keep the user-facing explanation about workflows, agents, progress, and results. Do not expose native session identifiers or implementation details.

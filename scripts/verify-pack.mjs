@@ -74,7 +74,7 @@ try {
   const node = commandExists("node") ? "node" : undefined
   assert.ok(bun, "bun is required to build and pack the project")
   assert.ok(node, "node is required to run the installed package")
-  for (const artifact of ["dist/core.js", "dist/runtime.js", "dist/storage.js", "dist/cli.js", "dist/gui-experimental.cjs"]) {
+  for (const artifact of ["dist/core.js", "dist/runtime.js", "dist/storage.js", "dist/cli.js", "dist/codex-mcp.js", "dist/gui-experimental.cjs"]) {
     assert.ok(existsSync(path.join(root, artifact)), `${artifact} is missing; run bun run build first`)
   }
 
@@ -112,14 +112,29 @@ try {
   const installedDir = path.join(project, "node_modules", ...PACKAGE.split("/"))
   const installedPackage = JSON.parse(readFileSync(path.join(installedDir, "package.json"), "utf8"))
   assert.equal(installedPackage.version, VERSION, "installed package version differs from the source package")
+  assert.equal(installedPackage.engines?.bun, undefined, "end users must not need Bun to install the package")
 
-  for (const file of ["index.ts", "rpc.ts", "src/index.ts", "dist/core.js", "dist/runtime.js", "dist/storage.js", "dist/cli.js", "dist/gui-experimental.cjs"]) {
+  for (const file of ["index.ts", "rpc.ts", "src/index.ts", "dist/core.js", "dist/runtime.js", "dist/storage.js", "dist/cli.js", "dist/codex-mcp.js", "plugin.json", "mcp.json", "skills/flowgraph/SKILL.md", "skills/flowgraph-setup/SKILL.md", "assets/flowgraph-icon.png", "examples/codex/workflows/development.yaml", "examples/codex/agents/developer.toml", "examples/codex/agents/reviewer.toml", "dist/gui-experimental.cjs"]) {
     assert.ok(existsSync(path.join(installedDir, file)), `installed package is missing ${file}`)
   }
-  for (const forbidden of ["spikes", "spikes/codex-m3", "spikes/codex-m4"]) {
+  for (const forbidden of ["spikes", "spikes/codex-m3", "spikes/codex-m4", "codex-plugin", "scripts", "scripts/install-codex-plugin.mjs"]) {
     assert.equal(existsSync(path.join(installedDir, forbidden)), false, `experimental probe tooling must not be packed: ${forbidden}`)
   }
-  for (const entry of [".", "./rpc", "./contract", "./workflow", "./server", "./tui", "./gui-experimental", "./core", "./runtime", "./storage"]) {
+  assert.equal("flowgraph-codex" in installedPackage.bin, false, "development-oriented Codex installer must not be exposed as a bin")
+  const pluginManifest = JSON.parse(readFileSync(path.join(installedDir, "plugin.json"), "utf8"))
+  const mcpManifest = JSON.parse(readFileSync(path.join(installedDir, "mcp.json"), "utf8"))
+  assert.equal(pluginManifest.name, "flowgraph")
+  assert.equal(pluginManifest.version, VERSION)
+  assert.equal(pluginManifest.extensions["com.openai"].interface.displayName, "FlowGraph")
+  assert.equal(pluginManifest.extensions["com.openai"].interface.developerName, "Alvaro Lorente")
+  assert.equal(mcpManifest.mcpServers.flowgraph.command, "node")
+  assert.equal(mcpManifest.mcpServers.flowgraph.args[0], "${PLUGIN_ROOT}/dist/codex-mcp.js")
+  assert.equal(mcpManifest.mcpServers.flowgraph.cwd, "${PLUGIN_ROOT}")
+  assert.doesNotMatch(JSON.stringify(mcpManifest), /(?:\/Users\/|\/Volumes\/|[A-Z]:\\\\)/u, "MCP config must not contain a development-machine path")
+  const codexBundle = readFileSync(path.join(installedDir, "dist/codex-mcp.js"), "utf8")
+  assert.doesNotMatch(codexBundle, /(?:from\s*["']|import\s*\()["'](?:proper-lockfile|smol-toml|yaml|zod)(?:\/|["'])/u, "Codex runtime dependencies must be bundled")
+  assert.equal(existsSync(path.join(installedDir, "node_modules")), false, "the plugin bundle must not rely on an installed node_modules tree")
+  for (const entry of [".", "./rpc", "./contract", "./workflow", "./server", "./tui", "./gui-experimental", "./core", "./runtime", "./storage", "./codex"]) {
     assert.ok(entry in installedPackage.exports, `installed package lost export ${entry}`)
   }
 
@@ -146,6 +161,97 @@ console.log(JSON.stringify({ resolved }))
   const cli = (args) => run(node, [bin, ...args], { cwd: project })
   assert.match(cli(["--help"]), /Usage: flowgraph/u)
   assert.equal(cli(["--version"]), VERSION)
+  const pluginCache = path.join(staging, "codex-plugin-cache", "flowgraph-alpha", "flowgraph", VERSION)
+  mkdirSync(pluginCache, { recursive: true })
+  run("tar", ["-xzf", tarball, "-C", pluginCache, "--strip-components=1"], { cwd: project })
+  const cachedManifest = JSON.parse(readFileSync(path.join(pluginCache, "plugin.json"), "utf8"))
+  const cachedMCP = JSON.parse(readFileSync(path.join(pluginCache, "mcp.json"), "utf8"))
+  assert.equal(cachedManifest.name, "flowgraph", "installed plugin manifest has the wrong identity")
+  assert.equal(cachedManifest.version, VERSION)
+  assert.equal(cachedMCP.mcpServers.flowgraph.args[0], "${PLUGIN_ROOT}/dist/codex-mcp.js")
+  assert.equal(cachedMCP.mcpServers.flowgraph.env.FLOWGRAPH_PLUGIN_ID, "flowgraph@flowgraph-alpha")
+  assert.deepEqual(readFileSync(path.join(pluginCache, "dist", "codex-mcp.js")), readFileSync(path.join(installedDir, "dist", "codex-mcp.js")), "the native plugin cache must contain the same versioned runtime artifact")
+
+  const mcpProject = path.join(staging, "codex-mcp-project")
+  const codexHome = path.join(staging, "codex-home")
+  mkdirSync(codexHome, { recursive: true })
+  mkdirSync(path.join(mcpProject, ".flowgraph", "workflows"), { recursive: true })
+  mkdirSync(path.join(mcpProject, ".codex", "agents"), { recursive: true })
+  writeFileSync(path.join(mcpProject, ".flowgraph", "workflows", "sample.yaml"), `version: 1
+name: sample
+entry: developer
+limits: { max_steps: 1 }
+nodes:
+  developer: { agent: developer, routes: { done: complete } }
+`)
+  writeFileSync(path.join(mcpProject, ".codex", "agents", "developer.toml"), `name = "developer"
+description = "Fixture developer"
+developer_instructions = "Return a structured result."
+`)
+  const fakeCodex = path.join(staging, "codex-fixture")
+  writeFileSync(fakeCodex, `#!/usr/bin/env node
+import readline from "node:readline"
+const rl = readline.createInterface({ input: process.stdin })
+rl.on("line", (line) => {
+  const message = JSON.parse(line)
+  if (message.method === "initialize") process.stdout.write(JSON.stringify({ id: message.id, result: { serverInfo: { name: "pack-fixture", version: "1" } } }) + String.fromCharCode(10))
+})
+`)
+  run("chmod", ["+x", fakeCodex])
+  const mcpSmoke = path.join(staging, "mcp-smoke.mjs")
+  writeFileSync(mcpSmoke, `import assert from "node:assert/strict"
+import { spawn } from "node:child_process"
+import { existsSync, readFileSync } from "node:fs"
+import path from "node:path"
+import { createInterface } from "node:readline"
+const [server, codex, project, codexHome, pluginRoot] = process.argv.slice(2)
+const child = spawn(process.execPath, [server], { cwd: project, env: { ...process.env, CODEX_HOME: codexHome, FLOWGRAPH_PLUGIN_ID: "flowgraph@flowgraph-alpha", FLOWGRAPH_PLUGIN_ROOT: pluginRoot }, stdio: ["pipe", "pipe", "inherit"] })
+const reader = createInterface({ input: child.stdout })
+const pending = new Map()
+reader.on("line", (line) => { const message = JSON.parse(line); if (pending.has(message.id)) { pending.get(message.id)(message); pending.delete(message.id) } })
+let id = 0
+const request = (method, params = {}) => new Promise((resolve, reject) => {
+  const requestID = ++id
+  const timer = setTimeout(() => reject(new Error("MCP request timed out: " + method)), 15000)
+  pending.set(requestID, (message) => { clearTimeout(timer); message.error ? reject(new Error(message.error.message)) : resolve(message.result) })
+  child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: requestID, method, params }) + String.fromCharCode(10))
+})
+try {
+  const initialized = await request("initialize", { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "pack-smoke", version: "1" } })
+  assert.equal(initialized.serverInfo.name, "flowgraph")
+  child.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) + String.fromCharCode(10))
+  const listed = await request("tools/list")
+  assert.ok(listed.tools.some((tool) => tool.name === "flowgraph_run"))
+  assert.ok(initialized.capabilities.extensions["codex/sandbox-state"])
+  assert.ok(initialized.capabilities.extensions["codex/sandbox-launcher"])
+  const result = await request("tools/call", { name: "flowgraph_list", arguments: {}, _meta: {
+    "codex/sandbox-state": { sandboxCwd: project },
+    "codex/sandbox-launcher": { codexExecutable: codex },
+  } })
+  const value = JSON.parse(result.content[0].text)
+  assert.ok(value.workflows.some((workflow) => workflow.id === "sample"))
+  assert.ok(value.agents.some((agent) => agent.id === "developer"))
+  const setup = await request("tools/call", { name: "flowgraph_setup", arguments: {}, _meta: {
+    "codex/sandbox-state": { sandboxCwd: project },
+    "codex/sandbox-launcher": { codexExecutable: codex },
+  } })
+  const setupResult = JSON.parse(setup.content[0].text)
+  assert.ok(setupResult.created.includes(".flowgraph/workflows/development.yaml"))
+  assert.ok(setupResult.alreadyPresent.includes(".codex/agents/developer.toml"))
+  assert.match(readFileSync(path.join(project, ".codex/agents/developer.toml"), "utf8"), /Fixture developer/u)
+  assert.ok(existsSync(path.join(project, ".codex/agents/reviewer.toml")))
+  assert.ok(existsSync(path.join(project, ".flowgraph/workflows/development.yaml")))
+  const setupAgain = await request("tools/call", { name: "flowgraph_setup", arguments: {}, _meta: {
+    "codex/sandbox-state": { sandboxCwd: project },
+    "codex/sandbox-launcher": { codexExecutable: codex },
+  } })
+  assert.deepEqual(JSON.parse(setupAgain.content[0].text).created, [])
+} finally {
+  child.kill("SIGTERM")
+  await new Promise((resolve) => child.once("exit", resolve))
+}
+`)
+  run(node, [mcpSmoke, path.join(pluginCache, "dist", "codex-mcp.js"), fakeCodex, mcpProject, codexHome, pluginCache], { cwd: project, timeout: 30_000 })
 
   const workflowProject = path.join(project, "workflow-project")
   mkdirSync(path.join(workflowProject, ".flowgraph", "workflows"), { recursive: true })

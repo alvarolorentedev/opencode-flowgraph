@@ -1,0 +1,56 @@
+{
+  "date": "2026-12-01",
+  "version": "1.2.0-alpha.1",
+  "artifact": {
+    "path": "~/.local/share/flowgraph-codex/artifacts/1.2.0-alpha.1/alvarolorentedev-opencode-flowgraph-1.2.0-alpha.1.tgz",
+    "sha512": "9ba06f48f80c6c72d550f80ae136579b470c80d67e1e60f4436df98fb03d7fc3950c9683f02c96f3b37aa337e55f3084908bd707777c0947b2dc180cb09cdcdd",
+    "installedPrefix": "~/.local/share/flowgraph-codex/1.2.0-alpha.1"
+  },
+  "environment": {
+    "node": "22.23.3",
+    "codexCli": "codex-cli 0.172.0",
+    "pluginInstall": "Packed artifact installed into a local marketplace and accepted by `codex plugin add`. The Codex Desktop UI was not opened."
+  },
+  "automatedValidation": {
+    "check": "PASS: 33 test files passed, 2 skipped; 360 tests passed, 7 skipped.",
+    "build": "PASS: bun run build.",
+    "verifyPack": "PASS: npm packed, installed, and smoke-checked version 1.2.0-alpha.1.",
+    "openCodePinned": "PASS: OpenCode 2.3.2, six integration tests, zero skipped.",
+    "diffCheck": "PASS: git diff --check."
+  },
+  "realAppServerIntegration": {
+    "method": "Final installed npm tarball -> direct stdio MCP client -> packaged MCP host, shared FlowGraph runtime and filesystem persistence -> account-backed Codex App Server 0.172.0. This was not a Desktop UI run.",
+    "workflowID": "development",
+    "runID": "run_00mx4yzrpm_999e6e33c9ac",
+    "status": "completed",
+    "stepCount": 2,
+    "steps": [
+      {
+        "node": "developer",
+        "outcome": "done",
+        "summary": "Created alpha-proof.txt containing exactly FLOWGRAPH_CODEX_ALPHA_REVIEWED with no trailing newline."
+      },
+      {
+        "node": "reviewer",
+        "outcome": "approved",
+        "summary": "All 30 bytes of alpha-proof.txt match FLOWGRAPH_CODEX_ALPHA_REVIEWED exactly, with no trailing newline."
+      }
+    ],
+    "proof": {
+      "file": "alpha-proof.txt",
+      "contents": "FLOWGRAPH_CODEX_ALPHA_REVIEWED",
+      "bytes": 30,
+      "trailingNewline": false
+    },
+    "nativeToolAudit": "Persisted audit arrays were empty for both turns. Native tool audit completeness remains unverified."
+  },
+  "safety": {
+    "nativePermission": "A separate App Server run requesting approval for `bun run check` remained blocked; FlowGraph did not approve it.",
+    "childControlIsolation": "NOT VERIFIED; the M4 B6 child-control boundary remains a blocker. `disabledPluginIds` is configured on child thread and turn starts, but tool/shell bypass was not tested."
+  },
+  "manualGates": {
+    "codexDesktopUI": "NOT RUN; computer-use access to the Codex app was denied by the environment safety restriction.",
+    "mobileRemote": "NOT RUN."
+  },
+  "recommendation": "NO-GO for broader private alpha testing until Desktop invocation and child-control isolation are verified."
+}

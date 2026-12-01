@@ -1,0 +1,43 @@
+{
+  "date": "2026-12-01",
+  "version": "1.2.0-alpha.1",
+  "releaseState": "staged-locally; not published",
+  "artifact": {
+    "path": "/Users/alvarolorente/.local/share/flowgraph-codex/artifacts/1.2.0-alpha.1/final-2026-12-01-v4/alvarolorentedev-opencode-flowgraph-1.2.0-alpha.1.tgz",
+    "sha512": "5b48314579900c305dfbadd7ffe898e5f646ac04635181b1816e0a2f0189d33e63036004d1ed1482a8ec9d25f532919dfc27353378abfd8c1326c75602297e6b",
+    "packageSize": "1.4 MB",
+    "unpackedSize": "5.4 MB",
+    "files": 93
+  },
+  "distribution": {
+    "marketplace": "Git-backed FlowGraph Alpha catalog in .agents/plugins/marketplace.json; pinned to npm package version 1.2.0-alpha.1",
+    "alphaTag": "Configured as npm dist-tag alpha by the release workflow; not published",
+    "stableTag": "npm latest remains 1.0.2",
+    "githubRelease": "Not created; no tag pushed",
+    "publicMarketplaceRegistration": "Not run; the versioned Git ref and npm package do not exist publicly yet",
+    "localMarketplaceRegistration": "A local catalog referencing an extracted tarball was accepted by Codex CLI; no plugin was installed from it"
+  },
+  "automatedValidation": {
+    "installFrozenLockfile": "PASS",
+    "check": "PASS: 33 test files passed, 2 skipped; 361 tests passed, 7 skipped",
+    "guiBuild": "PASS: bun run build:gui",
+    "packageArtifact": "PASS: bun run verify:pack packed and installed the npm artifact; checked the cache-style plugin files, manifest paths, bundled runtime, setup behavior, imports, and CLI",
+    "exactArchiveInstall": "PASS: npm installed the final versioned tarball itself with scripts disabled; the installed bundle initialized over stdio and listed FlowGraph tools",
+    "openCodePinned": "PASS on rerun: OpenCode 2.3.2 integration, six tests, zero skipped; one immediately preceding run had a single plugin-loading smoke failure that was not reproduced",
+    "diffCheck": "PASS: git diff --check"
+  },
+  "realAppServerIntegrationEvidence": {
+    "record": "docs/verification/1.2.0-alpha.1-codex-app-server.json",
+    "status": "A real account-backed Codex App Server workflow was completed through the packaged MCP server; it is not evidence of Desktop Plugins Directory installation",
+    "nativeAudit": "Tool audit completeness remains unverified"
+  },
+  "customerAcceptance": {
+    "cleanDesktopInstall": "NOT RUN: CUA denied access to com.openai.codex for safety reasons, so the native Plugins Directory could not be operated",
+    "cleanProjectWorkflow": "NOT RUN through a Desktop-installed plugin",
+    "mobileRemote": "NOT RUN on a mobile device",
+    "childControlIsolation": "NOT VERIFIED; preserved M4 B6 security gate remains open",
+    "reportedProtectedPathCapability": "best_effort until child tool/shell bypass is verified",
+    "nativePermissionApproval": "Fail-closed behavior has separate App Server evidence; unsupported approval requests remained blocked"
+  },
+  "publication": "No npm publish, GitHub push, tag, or release was performed."
+}

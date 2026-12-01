@@ -1,0 +1,38 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/marketplace.schema.json",
+  "name": "flowgraph-alpha",
+  "interface": {
+    "displayName": "FlowGraph Alpha"
+  },
+  "plugins": [
+    {
+      "name": "flowgraph",
+      "source": {
+        "source": "npm",
+        "package": "@alvarolorentedev/opencode-flowgraph",
+        "version": "1.2.0-alpha.1",
+        "registry": "https://registry.npmjs.org"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Productivity",
+      "interface": {
+        "displayName": "FlowGraph",
+        "shortDescription": "Run and supervise multi-agent workflows in your project.",
+        "longDescription": "Define reusable YAML workflows, run them with your Codex agents, and review progress, blockers, and results in Desktop or Remote.",
+        "developerName": "Alvaro Lorente",
+        "category": "Productivity",
+        "defaultPrompt": [
+          "Use FlowGraph to show the workflows and agents in this project.",
+          "Set up a starter FlowGraph workflow in this project.",
+          "Run the FlowGraph workflow for my current objective and report its result."
+        ],
+        "brandColor": "#355CFF",
+        "composerIcon": "./assets/flowgraph-icon.png",
+        "logo": "./assets/flowgraph-icon.png"
+      }
+    }
+  ]
+}

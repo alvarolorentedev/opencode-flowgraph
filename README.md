@@ -5,9 +5,13 @@
 
 **Turn your multi-agent process into a workflow you can run again.**
 
-Define your development loop once — plan, build, review, secure, ship — as a YAML graph. Run it with the OpenCode agents you already have. Every run is durable, inspectable, and steerable from the TUI or Desktop.
+Define your development loop once — plan, build, review, secure, ship — as a YAML graph. Run it with your native OpenCode or Codex agents. Every run is durable, inspectable, and steerable from the harness.
 
-Flowgraph is a portable workflow engine with harness adapters. OpenCode is the reference adapter and the only execution adapter today. The same engine also ships a standalone `flowgraph` CLI for inspecting and validating workflows; executing from the CLI needs an explicitly configured native adapter module.
+FlowGraph is a portable workflow engine with OpenCode and Codex adapters. Both harnesses use the same engine for validation, scheduling, persistence, recovery, and transitions. The standalone `flowgraph` CLI can inspect and validate workflows; executing from the CLI requires a separately configured adapter module.
+
+## Codex alpha
+
+FlowGraph `1.2.0-alpha.1` (`@alvarolorentedev/opencode-flowgraph@1.2.0-alpha.1`) packages a Codex Desktop plugin, onboarding skills, and a bundled local MCP server. The versioned npm artifact is installable from the Git-backed **FlowGraph Alpha** marketplace. See the [customer installation guide](docs/codex-alpha.md) for Desktop, first-run, Remote, OpenCode, update, and removal steps. Public npm and GitHub release publication is a separate release action.
 
 <img width="400" height="500" alt="Screenshot 2026-11-05 at 12 32 50" src="https://github.com/user-attachments/assets/c94a1795-a283-432c-ae3a-8f51c38f621e" />
 <img width="300" height="500" alt="Screenshot 2026-11-05 at 12 33 17" src="https://github.com/user-attachments/assets/464fbb78-3d71-4853-a4d7-2c4a439233b6" />
@@ -15,25 +19,25 @@ Flowgraph is a portable workflow engine with harness adapters. OpenCode is the r
 ## What you get
 
 - **Your process, not ad-hoc prompts.** Write the review loop once and run it against every change. Same agents, same gates, same outcomes.
-- **Your agents, not a new runtime.** Agent nodes use native OpenCode agents from `.opencode/agents`; human nodes wait for you. No hosted backend, no custom LLM client, no second tool to learn.
+- **Your agents, not a new runtime.** Agent nodes use native agents owned by the active harness: OpenCode profiles in `.opencode/agents` or Codex profiles in `.codex/agents`. Human nodes wait for you. No hosted backend or custom LLM client.
 - **Real quality loops.** Agents report structured outcomes; the graph routes on them. `changes_requested` sends work back; `approved` moves it forward; `blocked` pauses for a human.
 - **Human gates.** Mark a node `human: true` to wait for an approval or decision. The chosen outcome and feedback route into the graph like any agent result.
 - **Runs that survive interruptions.** Checkpoints are persisted after every transition. Restart the server and completed work is not redone; ambiguous work is blocked, never silently re-run.
 - **Parallel and reusable workflows.** Fork into concurrent branches, join their results, and call another workflow by name. Start multiple runs in the same checkout.
 - **Visibility and control.** Follow active steps in the TUI or Desktop graph, open their sessions, and pause, resume, or cancel a run.
-- **Local-first by default.** Workflows and runtime state stay on your machine. Nothing is sent to a third-party service.
+- **Local workflow state.** FlowGraph has no hosted workflow backend; project files and run state stay on your machine. Model requests use the provider configured in the active harness.
 - **Guardrails that respect you.** Native permissions still apply. The plugin never auto-approves, never edits your agents, and blocks workflow edits to your OpenCode and flowgraph configuration.
 
 ## How it works
 
 You bring two things:
 
-1. **Agents** — native Markdown agents in `.opencode/agents/*.md`, owned by OpenCode.
+1. **Agents** — native agents owned by the active harness. OpenCode uses Markdown files in `.opencode/agents`; Codex uses TOML profiles in `.codex/agents`.
 2. **A workflow** — a YAML graph in `.flowgraph/workflows/*.yaml`, owned by this plugin. Existing `.opencode/workflows/*.yaml` files keep working.
 
-The plugin validates the graph, then runs one node at a time. Agent nodes use a fresh OpenCode session; human nodes wait for a decision. Each node reports an outcome. The validated graph — not the agent — decides where the run goes next. State is checkpointed after every step, so runs can pause and recover without losing completed work.
+The plugin validates the graph, then runs one node at a time. Agent nodes use fresh native sessions from the active harness; human nodes wait for a decision. Each node reports an outcome. The validated graph — not the agent — decides where the run goes next. State is checkpointed after every step, so runs can pause and recover without losing completed work.
 
-Flowgraph is split into a portable workflow core and a harness adapter. The core owns graphs, scheduling, checkpoints, recovery, and structured outcomes. The adapter owns native agents, sessions, models, permissions, and tools. OpenCode is the reference adapter and the only adapter implemented today. The core exposes the active adapter's capabilities and keeps runs written by another harness visible but read-only. A run's first valid structured report is canonical, so duplicate or conflicting reports cannot overwrite it. See [`docs/architecture.md`](docs/architecture.md) and [`docs/adapters.md`](docs/adapters.md); other harnesses are not supported yet.
+FlowGraph is split into a portable workflow core and a harness adapter. The core owns graphs, scheduling, checkpoints, recovery, and structured outcomes. The adapter owns native agents, sessions, models, permissions, and tools. OpenCode is the stable reference adapter; Codex Desktop is alpha. The core exposes the active adapter's capabilities and keeps runs written by another harness visible but read-only. A run's first valid structured report is canonical, so duplicate or conflicting reports cannot overwrite it. See [`docs/architecture.md`](docs/architecture.md) and [`docs/adapters.md`](docs/adapters.md).
 
 ### Workflow directory
 
@@ -174,8 +178,9 @@ flowgraph cancel <run-id> --adapter-module ./my-adapter.mjs
 
 The module must export `createHarnessAdapter(context)` returning a
 `HarnessAdapter`. Adapter modules are trusted code and run in the CLI process.
-Remote modules are rejected. OpenCode remains the only shipped execution
-adapter, so the CLI cannot run a workflow until a native adapter module exists.
+Remote modules are rejected. The CLI does not load the OpenCode or Codex plugin
+adapters, so it cannot run a workflow until a trusted local adapter module is
+configured.
 See [`docs/adapters.md`](docs/adapters.md#standalone-cli-adapter-provider).
 
 `pause` drains active nodes before it reports `paused`, including a run whose
@@ -229,14 +234,14 @@ Mermaid, and validation helpers.
 
 ## Honest limits
 
-- OpenCode is the only execution adapter. Codex, Claude Code, and ACP adapters do not exist yet.
+- OpenCode is the stable reference adapter. Codex Desktop is alpha; Claude Code and ACP adapters are not included.
 - The CLI can inspect and validate workflows without an adapter; it cannot run one until a trusted local adapter module is supplied.
 - CLI state (`.flowgraph/state/`) is separate from OpenCode plugin storage. The CLI cannot see or control runs started by OpenCode.
 - Parallel branches and concurrent runs share the checkout. Overlapping file writes can conflict.
 - Execution supports one OpenCode server per project database.
 - Report persistence is canonical per step on one server; distributed exactly-once is not promised.
-- Runs written by another harness are visible and read-only until a second adapter ships.
-- No hosted execution, marketplace, visual editor, or browser UI.
+- Runs written by another harness are visible and read-only.
+- No hosted workflow execution, visual editor, or browser UI.
 - Exactly-once external side effects are not promised. Cost is reported, not capped.
 - The Desktop GUI is experimental; the TUI and RPC are the stable surfaces.
 
@@ -248,6 +253,7 @@ Mermaid, and validation helpers.
 
 | Read this | For |
 |---|---|
+| [Codex alpha installation](docs/codex-alpha.md) | Codex Desktop install, first run, mobile Remote, updates, and removal |
 | [Workflow guide](docs/guide.md) | Agents, human steps, YAML schema, routing, outcomes, limits, examples |
 | [Operations](docs/operations.md) | Execution, recovery, storage, concurrency, permissions, guardrails |
 | [Interfaces](docs/interfaces.md) | RPC, `/flowgraph` command, TUI, Desktop GUI, Mermaid |

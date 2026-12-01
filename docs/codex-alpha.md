@@ -1,0 +1,96 @@
+# Install FlowGraph Alpha
+
+FlowGraph Alpha runs locally in Codex Desktop and uses the same versioned
+workflow runtime as the OpenCode npm plugin. Version `1.2.0-alpha.1` is staged
+for release; the npm package and GitHub marketplace become customer-installable
+after the release is published.
+
+## Requirements
+
+- macOS with the ChatGPT desktop app and Codex mode.
+- Codex CLI `0.172.0` or later, signed in to the same account.
+- Node.js `22` or later on `PATH` when the desktop app starts.
+- A project folder that Codex trusts.
+
+FlowGraph does not require Bun or a FlowGraph source checkout.
+
+## Register the marketplace once
+
+In Terminal, register the FlowGraph GitHub marketplace at the alpha tag:
+
+```sh
+codex plugin marketplace add alvarolorentedev/opencode-flowgraph --ref v1.2.0-alpha.1
+```
+
+This adds the Git-backed marketplace catalog to Codex. FlowGraph itself is
+installed from the exact npm version recorded in that catalog.
+
+## Install in Codex Desktop
+
+1. Open the ChatGPT desktop app and choose **Codex**.
+2. Open **Plugins Directory** and choose the **FlowGraph Alpha** marketplace.
+3. Select **FlowGraph** and choose **Install**.
+4. Open an existing project folder, trust it when Codex asks, then start a
+   Codex conversation for that project.
+5. Ask: `Use FlowGraph to show the workflows and agents in this project.`
+
+The setup skill lists any missing requirements or project configuration. If
+there is no starter workflow, ask FlowGraph to create one; it keeps existing
+files. No manual MCP, skill, agent, or plugin-path setup is needed.
+
+## Run a first workflow
+
+In the project conversation, ask:
+
+> Use the development workflow to create `flowgraph-alpha-check.txt` containing
+> `FlowGraph alpha verified`, then have the reviewer verify the exact contents.
+
+If the project has no starter workflow, FlowGraph explains what it will create
+and asks first. After setup, repeat the request. Follow progress by asking
+`Show the FlowGraph status`; FlowGraph reports the workflow and result in plain
+language. A failed prerequisite or unavailable approval/decision stays blocked
+and includes the next action. FlowGraph never approves a permission or chooses
+a human decision automatically.
+
+Project setup files live under `.flowgraph/workflows/` and `.codex/agents/`.
+They are regular project files and are not deleted when the plugin is removed.
+
+## Supervise from mobile
+
+On the Mac, open **Settings → Connections → Control this Mac or PC** and choose
+**Set up** or **Add**. Scan the QR code with the ChatGPT mobile app and choose
+the connected Mac. Keep the Mac awake, online, and signed in to the same account
+and workspace. In the mobile app's **Remote** tab, open the active Codex task and
+ask for FlowGraph status, review the result, or answer a supported prompt.
+
+Mobile supervision depends on Codex Remote availability for the account and
+workspace. The FlowGraph alpha's mobile path has not yet been device-validated.
+
+## Update or uninstall
+
+- **Refresh the marketplace:** `codex plugin marketplace upgrade flowgraph-alpha`
+- **Install a newer alpha:** open **Plugins Directory → FlowGraph Alpha** and
+  choose **Update** for FlowGraph.
+- **Uninstall:** open **Plugins Directory → Installed**, select FlowGraph, and
+  choose **Remove**.
+
+Uninstalling removes the plugin from Codex. It leaves project workflows and
+agent profiles in place. Stable OpenCode users remain on npm's `latest` tag;
+FlowGraph alpha releases use npm's `alpha` tag and are installed by this exact
+version.
+
+## OpenCode alternative
+
+OpenCode keeps the standard npm plugin experience. Pin the alpha in
+`opencode.jsonc`:
+
+```jsonc
+{
+  "$schema": "https://opencode.ai/config.json",
+  "plugins": ["@alvarolorentedev/opencode-flowgraph@1.2.0-alpha.1"]
+}
+```
+
+Restart OpenCode after saving the configuration. To update, change the pinned
+version to the desired release (or omit the version to follow `latest`). To
+uninstall, remove the package from `plugins` and restart OpenCode.

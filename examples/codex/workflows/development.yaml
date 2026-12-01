@@ -1,0 +1,25 @@
+version: 1
+name: development
+description: Developer and reviewer loop for a project objective
+
+entry: developer
+
+limits:
+  max_steps: 8
+  timeout_seconds: 1800
+  node_timeout_seconds: 600
+  max_result_retries: 2
+  max_recovery_attempts: 3
+  max_repeat_transitions: 4
+
+nodes:
+  developer:
+    agent: developer
+    next: reviewer
+
+  reviewer:
+    agent: reviewer
+    routes:
+      approved: complete
+      changes_requested: developer
+      blocked: pause
