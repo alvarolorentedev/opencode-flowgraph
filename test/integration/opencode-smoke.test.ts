@@ -1,116 +1,27 @@
 import { describe, expect, it } from "vitest"
-import { spawn } from "node:child_process"
-import { once } from "node:events"
 import { promises as fs } from "node:fs"
-import net from "node:net"
 import os from "node:os"
 import path from "node:path"
+import { route, serve, waitForWorkflow } from "./opencode-fixture.js"
 
 const enabled = process.env.OPENCODE_SMOKE === "1"
-const bin = process.env.OPENCODE_BIN ?? "opencode"
 const repo = process.cwd()
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
-async function freePort(): Promise<number> {
-  const server = net.createServer()
-  await new Promise<void>((resolve, reject) => {
-    server.once("error", reject)
-    server.listen(0, "127.0.0.1", resolve)
-  })
-  const address = server.address()
-  if (!address || typeof address === "string") throw new Error("local server did not bind a TCP port")
-  await new Promise<void>((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())))
-  return address.port
-}
-
-type Server = {
-  baseURL: string
-  authorization: string
-  logs: () => string
-  stop: () => Promise<void>
-}
-
-async function serve(directory: string, home: string): Promise<Server> {
-  const port = await freePort()
-  const password = "flowgraph-smoke-password"
-  const authorization = `Basic ${Buffer.from(`opencode:${password}`).toString("base64")}`
-  let logs = ""
-  const child = spawn(bin, ["serve", "--hostname", "127.0.0.1", "--port", String(port)], {
-    cwd: directory,
-    env: {
-      ...process.env,
-      HOME: home,
-      XDG_CONFIG_HOME: path.join(home, ".config"),
-      XDG_DATA_HOME: path.join(home, ".local", "share"),
-      OPENCODE_SERVER_PASSWORD: password,
-    },
-    stdio: ["ignore", "pipe", "pipe"],
-  })
-  for (const stream of [child.stdout, child.stderr]) {
-    stream?.on("data", (chunk: Buffer) => {
-      logs = `${logs}${chunk.toString()}`.slice(-8_000)
-    })
-  }
-  const baseURL = `http://127.0.0.1:${port}`
-  const stop = async () => {
-    if (child.exitCode !== null) return
-    child.kill("SIGTERM")
-    await Promise.race([once(child, "exit"), wait(3_000)])
-    if (child.exitCode === null) child.kill("SIGKILL")
-  }
-  for (let attempt = 0; attempt < 120; attempt++) {
-    if (child.exitCode !== null) throw new Error(`OpenCode exited before startup: ${logs}`)
-    try {
-      const response = await fetch(`${baseURL}/global/health`, { headers: { authorization } })
-      if (response.ok) return { baseURL, authorization, logs: () => logs, stop }
-    } catch {
-      // The listener is not ready yet.
-    }
-    await wait(250)
-  }
-  await stop()
-  throw new Error(`OpenCode did not become ready: ${logs}`)
-}
-
-async function route(server: Server, method: string, input: Record<string, unknown>): Promise<Record<string, unknown>> {
-  const deadline = Date.now() + 20_000
-  for (;;) {
-    const response = await fetch(`${server.baseURL}/api/rpc/flowgraph/${method}`, {
-      method: "POST",
-      headers: { "content-type": "application/json", authorization: server.authorization },
-      body: JSON.stringify({ input }),
-    })
-    const result = (await response.json()) as {
-      output?: Record<string, unknown>
-      type?: string
-      message?: string
-      code?: string
-    }
-    if (response.ok && result.output) return result.output
-    // OpenCode 2.3+ loads plugins lazily, so the request that triggers loading can lose the race.
-    const transient =
-      result.type === "rpc.unavailable" || result.code === "service_starting" || response.status === 503
-    if (!transient || Date.now() > deadline) {
-      throw new Error(`${method} failed (${response.status}): ${JSON.stringify(result)}`)
-    }
-    await wait(250)
-  }
-}
-
-async function waitForWorkflow(server: Server, workflowID: string): Promise<void> {
-  const deadline = Date.now() + 20_000
-  for (;;) {
-    const result = await route(server, "listWorkflows", {})
-    const workflows = result.workflows as Array<{ id: string; valid: boolean }>
-    if (workflows.find((workflow) => workflow.id === workflowID)?.valid) return
-    if (Date.now() > deadline) {
-      throw new Error(`workflow ${workflowID} did not become valid: ${JSON.stringify(result)}`)
-    }
-    await wait(250)
-  }
-}
-
 describe.skipIf(!enabled)("OpenCode V2 plugin loading and RPC smoke test", () => {
+  it("loads the plugin source configured by the project", async () => {
+    const home = await fs.mkdtemp(path.join(os.tmpdir(), "awf-opencode-project-config-"))
+    let server: Awaited<ReturnType<typeof serve>> | undefined
+    try {
+      server = await serve(repo, home)
+      const capabilities = (await route(server, "capabilities", {})) as { rpc: { id: string } }
+      expect(capabilities.rpc.id).toBe("flowgraph")
+    } finally {
+      if (server) await server.stop()
+      await fs.rm(home, { recursive: true, force: true })
+    }
+  })
+
   it("loads the plugin and serves typed RPC without model calls", async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), "awf-opencode-smoke-"))
     const home = path.join(dir, "home")

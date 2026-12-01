@@ -208,14 +208,17 @@ outside is rejected with exit code `2` rather than followed.
 @alvarolorentedev/opencode-flowgraph             OpenCode plugin entry
 @alvarolorentedev/opencode-flowgraph/rpc         OpenCode RPC contract
 @alvarolorentedev/opencode-flowgraph/contract    Shared RPC/Zod schemas
-@alvarolorentedev/opencode-flowgraph/workflow    Workflow schema and loader
+@alvarolorentedev/opencode-flowgraph/workflow    Workflow schemas, graph, Mermaid, and validation helpers
 @alvarolorentedev/opencode-flowgraph/server      OpenCode server entry
 @alvarolorentedev/opencode-flowgraph/tui         TUI entry
 @alvarolorentedev/opencode-flowgraph/gui-experimental  Experimental Desktop GUI bundle
-@alvarolorentedev/opencode-flowgraph/core        Portable schemas, loader, validator, harness contract
+@alvarolorentedev/opencode-flowgraph/core        Portable schemas, workflow loader, validator, and harness contract
 @alvarolorentedev/opencode-flowgraph/runtime     Portable runtime factory
 @alvarolorentedev/opencode-flowgraph/storage     StoragePort and FileSystemStoragePort
 ```
+
+Use `/core` for workflow file loading; `/workflow` exports schema, graph,
+Mermaid, and validation helpers.
 
 ## Before you start
 

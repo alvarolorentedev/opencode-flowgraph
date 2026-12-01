@@ -7,7 +7,7 @@ import { FlowgraphRpc, type FlowgraphRpcDefinition } from "./rpc.js"
 import type { RunGraphOutput, RunGraphNode, WorkflowSummaryView } from "./contract.js"
 import type { RunStatus } from "./state/types.js"
 import { parseWorkflowCommand } from "./command.js"
-import { listLocatedRuns, waitForRunSession, type LocatedRun } from "./ui/runs.js"
+import { listLocatedRuns, waitForRunSession, watchRunGraph, type LocatedRun } from "./ui/runs.js"
 import { errorDetail } from "./util/redact.js"
 import { withTimeout } from "./util/timeout.js"
 import { PLUGIN_VERSION } from "./version.js"
@@ -20,6 +20,7 @@ import {
   harnessWarnings,
   legacyReadOnlyPanelLine,
   legacyReadOnlyToast,
+  readOnlyRun,
   runSuffix,
   type HarnessCapabilityState,
 } from "./ui/harness.js"
@@ -124,7 +125,7 @@ function WorkflowGraph(props: {
   }
 
   const foreign = () => graph()?.harness
-  const readOnly = () => graph()?.readOnly === true
+  const readOnly = () => readOnlyRun(graph() ?? {})
   const toast = (message: string) => context.ui.toast.show({ message, variant: "warning" })
   const blockControl = (): boolean => {
     if (!foreign() && !readOnly()) return false
@@ -138,8 +139,7 @@ function WorkflowGraph(props: {
   }
 
   let generation = 0
-  let unsubscribe: (() => void) | undefined
-  let timer: ReturnType<typeof setInterval> | undefined
+  let stopWatching: (() => void) | undefined
 
   const load = async (source: GraphSource, current: number): Promise<boolean> => {
     try {
@@ -188,10 +188,8 @@ function WorkflowGraph(props: {
 
   const start = async (source: GraphSource | undefined) => {
     const current = ++generation
-    unsubscribe?.()
-    unsubscribe = undefined
-    if (timer !== undefined) clearInterval(timer)
-    timer = undefined
+    stopWatching?.()
+    stopWatching = undefined
     setGraph(null)
     setError(null)
     setHarness({ status: "loading" })
@@ -224,10 +222,7 @@ function WorkflowGraph(props: {
 
       const loaded = await load(source, current)
       if (current !== generation || !loaded) return
-      unsubscribe = source.rpc.events.on("runUpdated", (event) => {
-        if (event.data.runID === source.runID) void load(source, current)
-      })
-      timer = setInterval(() => void load(source, current), 3_000)
+      stopWatching = watchRunGraph(source.rpc, source.runID, () => void load(source, current))
     } catch (cause) {
       if (current === generation) setError(errorDetail(cause, "Unable to load the workflow graph"))
     } finally {
@@ -241,10 +236,7 @@ function WorkflowGraph(props: {
     if (source && state.graph && state.sourceKey === key) {
       startedKey = key
       const current = ++generation
-      unsubscribe = source.rpc.events.on("runUpdated", (event) => {
-        if (event.data.runID === source.runID) void load(source, current)
-      })
-      timer = setInterval(() => void load(source, current), 3_000)
+      stopWatching = watchRunGraph(source.rpc, source.runID, () => void load(source, current))
       return
     }
     refreshSource()
@@ -263,8 +255,7 @@ function WorkflowGraph(props: {
 
   onCleanup(() => {
     generation += 1
-    unsubscribe?.()
-    if (timer !== undefined) clearInterval(timer)
+    stopWatching?.()
   })
 
   const activeSession = () => {

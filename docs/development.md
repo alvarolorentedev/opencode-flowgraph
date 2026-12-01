@@ -8,72 +8,29 @@
 - OpenCode runtime state stays in OpenCode plugin storage, keyed by project.
 - The standalone CLI keeps its state in `.flowgraph/state`.
 
-### Modules
-
-| Module | Responsibility |
-|---|---|
-| `workflow/schema.ts` | Zod YAML schema, hard limits, and `NodeResultJsonSchema` generated from `NodeResultSchema` |
-| `workflow/loader.ts` | Safe YAML parsing, discovery, hashing, atomic file operations |
-| `workflow/root.ts` | Shared explicit/neutral/legacy workflow-directory resolver |
-| `workflow/graph.ts` | Pure graph construction, validation, transition resolution |
-| `workflow/mermaid.ts` | Pure, escaped, deterministic Mermaid generation |
-| `workflow/validator.ts` | Structural validation, semantic validation, adapter agent resolution |
-| `execution/harness.ts` | Portable `HarnessAdapter` contract and strict `HarnessCapabilitiesSchema` |
-| `execution/report-intake.ts` | Structured-result validation, attribution, canonical persistence, dedupe, and `syntheticReportRef` |
-| `adapters/opencode/runtime.ts` | OpenCode `HarnessAdapter` over native agents, sessions, and permissions |
-| `adapters/opencode/report-tool.ts` | OpenCode `flowgraph_report` tool |
-| `adapters/opencode/tool-hooks.ts` | Workflow-session background-work policy and protected configuration guard |
-| `adapters/opencode/results.ts` | OpenCode usage/audit normalization |
-| `execution/prompts.ts` | Bounded context handoff prompts with adapter-supplied completion text |
-| `execution/results.ts` | Portable usage merge and outcome assertion |
-| `execution/run-graph.ts` | Structured run graph, active-node state, session mapping, ownership-aware controls |
-| `ui/runs.ts` | Cross-project/worktree run discovery, merge, and ordering |
-| `ui/harness.ts` | Pure active-harness lines, warnings, and foreign-run copy |
-| `ui/graph.ts` | Pure boxed terminal diagram: ranking, rails, tones, width/height fallback |
-| `tui.tsx` | TUI workflow page, session panel, command, keyboard controls |
-| `gui.tsx` | Experimental Desktop GUI run picker, panel, and Mermaid renderer |
-| `execution/runner.ts` | Concurrent session scheduler, controls, limits, and recovery |
-| `execution/checkpoint.ts` | Durable branch, call, and join transitions |
-| `state/store.ts` | Project-scoped records, revisioned mutations, and harness sidecar |
-| `state/concurrency.ts` | Host-local run ownership lock |
-| `storage/filesystem.ts` | Durable key/value `StoragePort` for the CLI |
-| `runtime/create.ts` | Harness-independent runtime factory, recovery, and shutdown |
-| `service.ts` | Workflow discovery/validation and run control facade |
-| `contract.ts` | Shared Zod schemas and exported types |
-| `core.ts` | Portable public schema/loader/validator/harness exports |
-| `cli.ts` | Standalone `flowgraph` CLI |
-| `adapters/opencode/rpc/` | OpenCode `Rpc.define` contract, handlers, and error mapping |
-| `rpc.ts` | Public re-export of the OpenCode RPC contract |
-| `index.ts` | Thin OpenCode plugin composition root |
-
-### Structured result boundary
-
-Agent prompts do not have a universal native response schema. The core owns `ReportIntake`, which validates outcomes, attributes reports to the active run/step/session, and persists one canonical report per step. The first valid report wins; an identical resubmission is idempotent, and a conflict or a second reference is rejected without replacing it. The store serializes that check per step on one server. Each adapter transports the report using its native mechanism: a typed tool, native structured output, or a client-provided MCP tool.
-
-For native structured output, use `NodeResultJsonSchema`; it is generated from `NodeResultSchema` and pinned by `test/execution/result-schema.test.ts`. A transport without a native tool-call ID passes `syntheticReportRef(runID, stepID, sessionID, attempt)` as the report reference.
-
-Free-form phrases such as `DONE` or `LGTM` are never parsed. The graph, not the agent, chooses the next node.
+See [Architecture](architecture.md#module-layout) for the module map and
+ownership boundaries. See [Harness adapters](adapters.md#structured-results)
+for structured-result validation, attribution, and transport guidance.
 
 ## Local development
 
 ```sh
-bun install
-bun run typecheck
-bun run test
-bun run build:portable
-bun run build:cli
+bun install --frozen-lockfile
+bun run check
 node dist/cli.js --help
 ```
 
 `bun run test` runs `pretest`, which builds the portable entries and the CLI
 first. That keeps the built-artifact architecture assertion and
 `test/cli/built.test.ts` meaningful in CI and on a fresh clone. `bun run check`
-runs typecheck plus the full unit suite. `bun run build` produces `dist/core.js`,
-`dist/runtime.js`, `dist/storage.js`, `dist/cli.js`, and the experimental GUI
-bundle. `prepublishOnly` runs `check` and `build`. After `bun run build`,
-`bun run verify:pack` packs the project, installs the tarball in a fresh
-temporary project, imports the portable entries, runs the CLI, and executes one
-workflow through a test adapter. CI runs that verifier with real `npm pack` and
+runs typecheck plus the full unit suite. `bun run build` explicitly produces
+`dist/core.js`, `dist/runtime.js`, `dist/storage.js`, `dist/cli.js`, and the
+experimental GUI bundle. CI, release verification, and `prepublishOnly` reuse
+the portable and CLI artifacts from the test hook, then run `bun run build:gui`.
+After `bun run check && bun run build:gui`, `bun run verify:pack` packs the
+project, installs the tarball in a fresh temporary project, imports the
+portable entries, runs the CLI, and executes one workflow through a test
+adapter. CI runs that verifier with real `npm pack` and
 `npm install`; local environments without npm fall back to Bun.
 `bun pm pack --dry-run` (or `npm pack --dry-run` with npm 11.5.1+) must list the
 CLI, portable bundles, and the existing OpenCode plugin files.
@@ -136,6 +93,19 @@ OPENCODE_MODEL_CHECK=1 OPENCODE_BIN=/path/to/opencode \
 
 Without that flag the model check is skipped; the path, script, workflow-agent,
 route, and step-limit checks always run.
+
+CI and agent validation use a pinned OpenCode gate:
+
+```sh
+bun run test:integration:pinned
+```
+
+It installs `@opencode/cli@2.3.2`, verifies the binary version, enables both
+integration suites, and requires all six tests to pass with no skips. One test
+loads the plugin from the repository's `opencode.jsonc`. The suites use
+isolated local fixtures and a mock provider; no model credentials or paid
+inference are needed. The focused `test:smoke` and opt-in
+`test:integration` commands remain available for local debugging.
 
 **Verification record (2026-11-22, PO scope execution):** `bun run check` → typecheck plus the full unit suite: 27 files passed, 252 passed, 5 skipped (2 files: the OpenCode smoke and model-integration suites). `bun run build:gui` → pass. `bun run build:portable` → `dist/core.js`, `dist/runtime.js`, `dist/storage.js`. `bun run build:cli` → `dist/cli.js`; `node dist/cli.js --help` and `node dist/cli.js --version` → pass; the built CLI carries the `#!/usr/bin/env node` shebang and the architecture tests pin that it has no `@opencode/*` imports. CLI smoke on the built artifact: temp project `list` → exit 0; `run` without `--adapter-module` → exit 3 with a clear message; foreground run with a fixture adapter module → the run ID is printed immediately and the run completes with exit 0, inspectable via `runs`/`graph`; SIGINT during a hanging run → exit 130. `bun pm pack --dry-run` → `dist/cli.js`, `dist/core.js`, `dist/runtime.js`, `dist/storage.js`, and the GUI bundle are packed, and the packaged `package.json` keeps the `./core`, `./runtime`, `./storage` exports, the `flowgraph` bin, and marks the OpenCode/TUI peers optional; `npm` is not installed in this shell, so `bun pm pack --dry-run` (and one real pack to inspect the tarball) was used instead. The manual real-model E2E and TUI/Desktop checks were outstanding at that time; see the 2026-11-29 record below. Durable-report reconciliation after restart is also covered at the core level by `test/execution/runner.test.ts` ("recovers a node that completed before the run checkpoint").
 
@@ -211,20 +181,27 @@ A local plugin entry needs a root `index.ts` (server) and `rpc.ts` (shared contr
 
 The project's `.opencode/agents` and `.opencode/workflows` run flowgraph on
 itself. The workflows stay in the legacy directory for this repository, so the
-plugin logs the one legacy-directory warning. `opencode.jsonc` declares the
-published plugin, so OpenCode installs it when the project loads.
+plugin logs the one legacy-directory warning. `opencode.jsonc` loads `./`, so
+the project runs the plugin source in the current checkout rather than a stale
+published package version.
 
-- `development` — PO scope, UX contract, implementer, validator, reviewer, ship.
-- `fix` — implementer, validator, ship. Use it for small isolated changes.
+- `development` — PO scope, UX contract, implementer, validator, reviewer, and
+  a local commit.
+- `fix` — implementer, validator, and a local commit. Use it for small isolated
+  changes.
 
 Run `/flowgraph run development "<objective>"` or
 `/flowgraph run fix "<objective>"`. `/flowgraph` lists runs, opens node
 sessions, and pauses or resumes them. The workflows use native permissions and
-never approve a request for you. Workflow sessions cannot edit `.opencode`,
-`opencode.json(c)`, `AGENTS.md`, `.github`, or `.git`.
+never approve a request for you. Implementers can update repository and agent
+configuration when the task requires it. The final workflow step commits only
+reviewed task files locally; it does not push, tag, publish, or require `gh`
+authentication. Follow the run's persisted status and only treat `completed`
+as success; a CLI exit code by itself does not prove that the workflow finished.
 
-The OpenCode server process needs `bun` and `gh` on `PATH`; the agents run the
-repository checks directly.
+The OpenCode server process needs `bun`, `node`, and `npm` on `PATH`; the agents
+run repository checks directly. `gh` is needed only for a separately invoked
+release or remote GitHub operation.
 
 ## Migrating from 0.1.x
 
@@ -390,3 +367,16 @@ Do not rewrite tags. The workflow publishes exactly the tagged commit.
 - **Provenance missing**: the repository must be public and the publish must use OIDC.
 - **Configuration expired**: recreate the trusted publisher and publish within 2 days.
 - **Wrong package version**: the tag and `package.json` version must match exactly.
+
+## Agent-first readiness verification (2026-12-01)
+
+On Node 22.23.3 and Bun 1.4.5, `bun install --frozen-lockfile` made no changes;
+`bun run check` passed with 354 tests passed and 7 skipped in the two opt-in
+integration files; `bun run test:integration:pinned` passed all six tests on
+OpenCode 2.3.2 with zero skips; `bun run build:gui` and the real npm
+pack/install `bun run verify:pack` both passed. The pinned integration command
+is also in CI, release verification, and the agent validator instructions.
+
+Interactive TUI/Desktop and Codex Desktop/mobile M4 gates remain unverified in
+this environment. The known OpenCode 2.4.3 model-routing discrepancy remains a
+separate compatibility finding; 2.3.2 is the pinned integration version.

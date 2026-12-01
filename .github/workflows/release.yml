@@ -54,8 +54,11 @@ jobs:
       - name: Tests
         run: bun run test
 
+      - name: Pinned OpenCode integration
+        run: bun run test:integration:pinned
+
       - name: Build package
-        run: bun run build
+        run: bun run build:gui
 
       - name: Verify packed install
         run: bun run verify:pack

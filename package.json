@@ -35,6 +35,7 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "test:integration": "vitest run test/integration",
+    "test:integration:pinned": "node scripts/test-integration-pinned.mjs",
     "check": "bun run typecheck && bun run test",
     "test:smoke": "vitest run test/integration/opencode-smoke.test.ts",
     "build:portable": "bun build src/core.ts --outfile dist/core.js --target node --format esm --packages external && bun build src/runtime/index.ts --outfile dist/runtime.js --target node --format esm --packages external && bun build src/storage/index.ts --outfile dist/storage.js --target node --format esm --packages external",
@@ -42,7 +43,7 @@
     "build:gui": "vite build --config vite.gui.config.ts",
     "build": "bun run build:portable && bun run build:cli && bun run build:gui",
     "verify:pack": "node scripts/verify-pack.mjs",
-    "prepublishOnly": "bun run check && bun run build"
+    "prepublishOnly": "bun run check && bun run build:gui"
   },
   "engines": {
     "bun": ">=1.2.0"

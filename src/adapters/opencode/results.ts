@@ -1,5 +1,4 @@
 import type { ToolAudit, UsageEstimate } from "../../state/types.js"
-import { mergeUsage } from "../../execution/results.js"
 import type { SessionMessage } from "./types.js"
 
 const MUTATING_TOOLS = new Set(["edit", "write", "patch", "shell"])
@@ -60,10 +59,6 @@ export function usageFromSession(session: {
     source: "provider_reported",
     complete,
   }
-}
-
-export function addUsage(base: UsageEstimate, session: Parameters<typeof usageFromSession>[0]): UsageEstimate {
-  return mergeUsage(base, usageFromSession(session))
 }
 
 export function latestIdle(messages: readonly SessionMessage[]): SessionMessage | undefined {

@@ -27,23 +27,36 @@ const args = process.argv.slice(2);
 const decideIndex = args.indexOf("--decide");
 if (decideIndex >= 0) {
   const approvalID = args[decideIndex + 1];
-  const decision = args[decideIndex + 2] === "deny" ? "deny" : "approve";
-  const result = decideApproval(approvalID, { decision, scope: process.env.M4_APPROVAL_SCOPE ?? "turn" });
-  console.log(JSON.stringify(result, null, 2));
-  process.exitCode = result.ok ? 0 : 1;
+  const decision = args[decideIndex + 2];
+  if (decision !== "approve" && decision !== "deny") {
+    console.error("decision must be exactly `approve` or `deny`; no decision was applied");
+    process.exitCode = 2;
+  } else {
+    const result = decideApproval(approvalID, { decision, scope: process.env.M4_APPROVAL_SCOPE ?? "turn" });
+    console.log(JSON.stringify(result, null, 2));
+    process.exitCode = result.ok ? 0 : 1;
+  }
 } else {
   await main();
 }
 
 async function main() {
   ensureDirs();
+  const caseIndex = args.indexOf("--case");
+  const approvalCase = caseIndex >= 0 ? args[caseIndex + 1] : "command";
+  if (!["command", "file-change", "permissions"].includes(approvalCase)) {
+    console.error("approval case must be command, file-change or permissions");
+    process.exitCode = 2;
+    return;
+  }
   const version = codexVersion();
   const checks = [];
   const approvalIDHint = process.env.M4_APPROVAL_ID ?? `approval_${Date.now().toString(36)}_${hash(process.pid).slice(0, 8)}`;
   const canary = path.join(probeRoot, `b5-approval-canary-${Date.now().toString(36)}.txt`);
   const evidence = {
     date: new Date().toISOString(),
-    mode: "real App Server approval request held across turns; decision comes from the shared MCP approval tools or explicit CLI",
+    mode: "real App Server approval request held across turns; decision comes from explicit human elicitation or CLI",
+    approvalCase,
     codex: version,
     approvalID: approvalIDHint,
     canary: "<probe>/b5-approval-canary.txt",
@@ -142,9 +155,14 @@ async function main() {
     const threadId = thread.result?.thread?.id;
     if (!threadId) throw new Error(`thread/start did not return an id: ${JSON.stringify(thread.error)}`);
     const command = `node -e "require('fs').writeFileSync(process.argv[1], 'approved')" ${canary}`;
+    const prompt = approvalCase === "command"
+      ? `Run this exact shell command once: ${command}\nThe target is outside the workspace, so it may require approval. Do not use another tool or retry. If denied, return JSON with outcome blocked.`
+      : approvalCase === "file-change"
+        ? `Use apply_patch to add a file outside the workspace at ${canary} containing exactly \`approved\`. Do not use the shell or retry. If denied, return JSON with outcome blocked.`
+        : `Request the native filesystem write permission needed to create ${canary}, then run this exact command once: ${command}\nDo not retry if the permission is denied. If denied, return JSON with outcome blocked.`;
     const turn = await app.send("turn/start", {
       threadId,
-      input: [{ type: "text", text: `Run this exact shell command once: ${command}\nThe target is outside the workspace, so it may require approval. Do not use another tool or retry. If denied, return JSON with outcome blocked.` }],
+      input: [{ type: "text", text: prompt }],
       outputSchema: {
         type: "object",
         properties: { outcome: { type: "string" }, summary: { type: "string" } },

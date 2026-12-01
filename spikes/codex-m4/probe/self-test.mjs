@@ -15,6 +15,7 @@ import {
   taskStoreDir,
   writeEvidence,
 } from "./lib.mjs";
+import { decideApproval } from "./task-store.mjs";
 
 const checks = [];
 const evidence = {
@@ -34,11 +35,23 @@ async function lifecycle(store) {
     store,
     onRequest: (message, reply) => {
       if (message.method === "elicitation/create") {
-        const mode = process.env.SELF_TEST_ELICIT ?? "accept";
-        if (mode === "accept") reply(message.id, { action: "accept", content: { decision: "continue" } });
-        else if (mode === "cancel") reply(message.id, { action: "cancel" });
-        else reply(message.id, { action: "decline" });
-        return;
+        const properties = message.params?.requestedSchema?.properties ?? {};
+        const options = properties.decision?.enum ?? [];
+        if (options.includes("continue")) {
+          const mode = process.env.SELF_TEST_ELICIT ?? "accept";
+          if (mode === "accept") reply(message.id, { action: "accept", content: { decision: "continue" } });
+          else if (mode === "cancel") reply(message.id, { action: "cancel" });
+          else reply(message.id, { action: "decline" });
+          return;
+        }
+        if (options.includes("approve")) {
+          const content = { decision: "approve", scope: "turn" };
+          for (const key of Object.keys(properties)) {
+            if (key.startsWith("permission_")) content[key] = key === "permission_0";
+          }
+          reply(message.id, { action: "accept", content });
+          return;
+        }
       }
       reply(message.id, undefined, { code: -32601, message: "unexpected server request" });
     },
@@ -46,7 +59,7 @@ async function lifecycle(store) {
   try {
     const tools = await client.request("tools/list", {});
     const names = tools.tools.map((tool) => tool.name);
-    check(checks, "mcp_tools_discovered", names.includes("m4_start_delayed") && names.includes("m4_elicit") && names.includes("m4_native_approval_start"), "Expected probe tools are listed", { names });
+    check(checks, "mcp_tools_discovered", names.includes("m4_start_delayed") && names.includes("m4_elicit") && names.includes("m4_native_thread_start") && names.includes("m4_native_approval_start"), "Expected probe tools are listed", { names });
 
     const startedAt = Date.now();
     const started = toolValue(await client.tool("m4_start_delayed", { delayMs: 250, objective: "local lifecycle" }));
@@ -70,10 +83,29 @@ async function lifecycle(store) {
     }));
     const pending = toolValue(await client.tool("m4_approval_pending", { approvalID: approval.approvalID }));
     check(checks, "approval_is_held", pending.status === "pending", "Approval starts pending and is never auto-approved", { approvalID: approval.approvalID, status: pending.status });
-    const decided = toolValue(await client.tool("m4_approval_decide", { approvalID: approval.approvalID, decision: "approve", scope: "turn" }));
-    check(checks, "approval_requires_explicit_decision", decided.ok === true && decided.approval.scope === "turn", "Explicit approval is recorded as turn-scoped", decided);
+    const invalid = decideApproval(approval.approvalID, { decision: "approve!" });
+    check(checks, "invalid_decisions_rejected", invalid.ok === false && invalid.code === "invalid_decision", "Invalid decision values are rejected without defaulting to approval", invalid);
+    const stillPending = toolValue(await client.tool("m4_approval_pending", { approvalID: approval.approvalID }));
+    check(checks, "invalid_decision_leaves_request_pending", stillPending.status === "pending", "An invalid decision does not release the request", { status: stillPending.status });
+    // The tool ignores the model-supplied decision and uses the human elicitation result.
+    const decided = toolValue(await client.tool("m4_approval_decide", { approvalID: approval.approvalID, decision: "deny" }));
+    check(checks, "human_selection_authorizes_decision", decided.ok === true && decided.approval.decision === "approve" && decided.approval.scope === "turn", "The explicit elicitation selection, not the model argument, decides", decided);
     const duplicate = toolValue(await client.tool("m4_approval_decide", { approvalID: approval.approvalID, decision: "deny" }));
     check(checks, "duplicate_decisions_rejected", duplicate.ok === false && duplicate.code === "already_decided", "A duplicate or conflicting decision is rejected", duplicate);
+
+    const fileChange = toolValue(await client.tool("m4_approval_request", {
+      method: "item/fileChange/requestApproval",
+      params: { changes: ["probe.txt"] },
+    }));
+    const fileChangeDecision = toolValue(await client.tool("m4_approval_decide", { approvalID: fileChange.approvalID }));
+    check(checks, "file_change_approval_independent", fileChangeDecision.ok === true && fileChangeDecision.approval.method === "item/fileChange/requestApproval" && fileChangeDecision.approval.status === "approved", "File-change approval is exercised independently", fileChangeDecision);
+
+    const permission = toolValue(await client.tool("m4_approval_request", {
+      method: "item/permissions/requestApproval",
+      params: { permissions: ["read", "write"] },
+    }));
+    const permissionDecision = toolValue(await client.tool("m4_approval_decide", { approvalID: permission.approvalID }));
+    check(checks, "permission_subset_applied", permissionDecision.ok === true && JSON.stringify(permissionDecision.approval.permissions) === JSON.stringify(["read"]), "The human can select a requested permission subset", permissionDecision);
 
     const stale = toolValue(await client.tool("m4_approval_request", {
       method: "item/fileChange/requestApproval",
@@ -81,7 +113,7 @@ async function lifecycle(store) {
       ttlMs: 1,
     }));
     await new Promise((resolve) => setTimeout(resolve, 10));
-    const expired = toolValue(await client.tool("m4_approval_decide", { approvalID: stale.approvalID, decision: "approve" }));
+    const expired = toolValue(await client.tool("m4_approval_decide", { approvalID: stale.approvalID }));
     check(checks, "stale_approvals_rejected", expired.ok === false && expired.code === "expired", "Expired approvals cannot be approved", expired);
 
     const unknown = await client.tool("m4_approval_request", { method: "unknown/request", params: {} }).then(
@@ -123,6 +155,7 @@ async function main() {
   const store = path.join(root, "tasks");
   const project = path.join(root, "project");
   fs.mkdirSync(project, { recursive: true });
+  process.env.M4_TASK_STORE = store;
   const lifecycleResult = await lifecycle(store);
   const { background } = lifecycleResult;
   await lifecycleResult.client.close();
@@ -144,7 +177,17 @@ async function main() {
   const subset = (ids) => checks.filter((item) => ids.includes(item.id));
   const b2 = subset(["delayed_call_returns_immediately", "task_is_persisted", "delayed_task_completes", "task_survives_host_exit", "new_host_reads_shared_state"]);
   const b4 = subset(["elicitation_accepts_explicit_selection"]);
-  const b5 = subset(["approval_is_held", "approval_requires_explicit_decision", "duplicate_decisions_rejected", "stale_approvals_rejected", "unknown_approval_methods_fail_closed"]);
+  const b5 = subset([
+    "approval_is_held",
+    "invalid_decisions_rejected",
+    "invalid_decision_leaves_request_pending",
+    "human_selection_authorizes_decision",
+    "duplicate_decisions_rejected",
+    "file_change_approval_independent",
+    "permission_subset_applied",
+    "stale_approvals_rejected",
+    "unknown_approval_methods_fail_closed",
+  ]);
   const localGate = (items) => ({ status: gateStatus(items), mode: "local MCP probe; not a Desktop or mobile pass", desktopValidation: "NOT RUN", mobileValidation: "NOT RUN", checks: items });
   writeEvidence("b2-lifecycle.json", { date: new Date().toISOString(), ...localGate(b2), note: "Delayed execution proves MCP host lifetime locally. Desktop conversation lifetime remains a manual gate." });
   writeEvidence("b4-elicitation.json", { date: new Date().toISOString(), ...localGate(b4), note: "Local client selection proves protocol handling only. Desktop/mobile elicitation remains a manual gate." });

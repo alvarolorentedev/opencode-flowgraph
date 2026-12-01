@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from "node:crypto"
+import { randomUUID } from "node:crypto"
 import { promises as fs } from "node:fs"
 import path from "node:path"
 import { isAlias, isMap, isPair, isSeq, parseAllDocuments, type Document } from "yaml"
@@ -11,6 +11,9 @@ import {
 } from "./schema.js"
 import type { Diagnostic } from "./graph.js"
 import { isInside, resolvePhysicalPath, resolveWorkflowRoot, type WorkflowRootSource } from "./root.js"
+import { sha256 } from "../util/hash.js"
+
+export { sha256 } from "../util/hash.js"
 
 export class WorkflowFileError extends Error {
   constructor(
@@ -37,10 +40,6 @@ export type WorkflowFile = {
   errors: Diagnostic[]
   warnings: string[]
   size: number
-}
-
-export function sha256(value: string | Uint8Array): string {
-  return createHash("sha256").update(value).digest("hex")
 }
 
 function zodDiagnostics(error: z.ZodError): Diagnostic[] {
@@ -304,7 +303,7 @@ export class WorkflowRepository {
     return workflowID
   }
 
-  private async resolveRoot(create: boolean): Promise<{ projectReal: string; rootReal: string; exists: boolean }> {
+  private async resolveRoot(create: boolean): Promise<{ rootReal: string; exists: boolean }> {
     const projectReal = await fs.realpath(this.projectDirectory).catch(() => this.projectDirectory)
     // Resolve through the nearest existing ancestor before creating anything, so
     // a symlinked parent cannot redirect the workflow root outside the project.
@@ -314,34 +313,29 @@ export class WorkflowRepository {
     }
     if (create) {
       await fs.mkdir(physical, { recursive: true, mode: 0o700 })
-      return { projectReal, rootReal: await fs.realpath(physical), exists: true }
+      return { rootReal: await fs.realpath(physical), exists: true }
     }
     try {
-      return { projectReal, rootReal: await fs.realpath(physical), exists: true }
+      return { rootReal: await fs.realpath(physical), exists: true }
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error
-      return { projectReal, rootReal: physical, exists: false }
+      return { rootReal: physical, exists: false }
     }
   }
 
-  private async ensureRoot(create: boolean): Promise<{ projectReal: string; rootReal: string }> {
-    const resolved = await this.resolveRoot(create)
-    if (!resolved.exists) throw new WorkflowFileError("workflow not found", "not_found")
-    return { projectReal: resolved.projectReal, rootReal: resolved.rootReal }
-  }
-
-  private async safeExistingPath(workflowID: string): Promise<{ file: string; rootReal: string; projectReal: string }> {
+  private async workflowPath(workflowID: string, create: boolean): Promise<{ file: string; rootReal: string }> {
     const id = this.validateId(workflowID)
-    const { projectReal, rootReal } = await this.ensureRoot(false)
+    const root = await this.resolveRoot(create)
+    if (!root.exists) throw new WorkflowFileError("workflow not found", "not_found")
+    const { rootReal } = root
     const file = path.join(rootReal, `${id}.yaml`)
-    let info
+    let info: Awaited<ReturnType<typeof fs.lstat>>
     try {
       info = await fs.lstat(file)
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") {
-        throw new WorkflowFileError("workflow not found", "not_found")
-      }
-      throw error
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error
+      if (!create) throw new WorkflowFileError("workflow not found", "not_found")
+      return { file, rootReal }
     }
     if (info.isSymbolicLink()) {
       throw new WorkflowFileError("workflow files must not be symlinks", "unsafe_path")
@@ -349,11 +343,17 @@ export class WorkflowRepository {
     if (!info.isFile()) {
       throw new WorkflowFileError("workflow path is not a regular file", "unsafe_path")
     }
-    const real = await fs.realpath(file)
+    let real: string
+    try {
+      real = await fs.realpath(file)
+    } catch (error) {
+      if (!create || (error as NodeJS.ErrnoException).code !== "ENOENT") throw error
+      return { file, rootReal }
+    }
     if (!isInside(rootReal, real)) {
       throw new WorkflowFileError("workflow path resolves outside the workflow directory", "unsafe_path")
     }
-    return { file, rootReal, projectReal }
+    return { file, rootReal }
   }
 
   async listIDs(): Promise<string[]> {
@@ -373,7 +373,7 @@ export class WorkflowRepository {
   }
 
   async read(workflowID: string): Promise<WorkflowFile> {
-    const { file } = await this.safeExistingPath(workflowID)
+    const { file } = await this.workflowPath(workflowID, false)
     const info = await fs.stat(file)
     if (info.size > HARD_LIMITS.maxWorkflowBytes) {
       throw new WorkflowFileError("workflow file is too large", "oversized_document")
@@ -402,7 +402,7 @@ export class WorkflowRepository {
     if (!parsed.workflow) {
       throw new WorkflowFileError("workflow validation failed", "invalid_workflow", parsed.errors)
     }
-    const { file, rootReal } = await this.safeExistingPathOrMissing(workflowID)
+    const { file, rootReal } = await this.workflowPath(workflowID, true)
 
     let existing: string | undefined
     try {
@@ -447,36 +447,12 @@ export class WorkflowRepository {
     return { id: workflowID, hash, bytes: Buffer.byteLength(source, "utf8") }
   }
 
-  private async safeExistingPathOrMissing(
-    workflowID: string,
-  ): Promise<{ file: string; rootReal: string; projectReal: string }> {
-    const id = this.validateId(workflowID)
-    const { projectReal, rootReal } = await this.ensureRoot(true)
-    const file = path.join(rootReal, `${id}.yaml`)
-    try {
-      const info = await fs.lstat(file)
-      if (info.isSymbolicLink()) {
-        throw new WorkflowFileError("workflow files must not be symlinks", "unsafe_path")
-      }
-      if (!info.isFile()) {
-        throw new WorkflowFileError("workflow path is not a regular file", "unsafe_path")
-      }
-      const real = await fs.realpath(file)
-      if (!isInside(rootReal, real)) {
-        throw new WorkflowFileError("workflow path resolves outside the workflow directory", "unsafe_path")
-      }
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error
-    }
-    return { file, rootReal, projectReal }
-  }
-
   async delete(
     workflowID: string,
     expectedHash: string,
     backup?: (previousSource: string, hash: string) => Promise<void>,
   ): Promise<void> {
-    const { file } = await this.safeExistingPath(workflowID)
+    const { file } = await this.workflowPath(workflowID, false)
     const existing = await fs.readFile(file, "utf8")
     const currentHash = sha256(existing)
     if (currentHash !== expectedHash) {

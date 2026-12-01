@@ -18,6 +18,7 @@ import {
   listLocatedRuns,
   runPickerTitle,
   waitForRunSession,
+  watchRunGraph,
   type LocatedRun,
 } from "./ui/runs.js"
 import { errorDetail } from "./util/redact.js"
@@ -28,7 +29,6 @@ import {
   harnessLines,
   harnessWarnings,
   legacyReadOnlyPanelLine,
-  readOnlyGraph,
   readOnlyNoHostToast,
   readOnlyRun,
   runPickerSuffix,
@@ -166,7 +166,7 @@ function WorkflowGraphPanel(props: {
         else if (node?.state === "completed") {
           element.classList.add(node.routedBack ? "wf-rejected" : "wf-completed")
         } else if (node?.state === "failed") element.classList.add("wf-failed")
-        const locked = readOnlyGraph(value)
+        const locked = readOnlyRun(value)
         const state = `${node?.label ?? mermaidID}: ${node?.state ?? "unknown"}${locked ? ", read-only" : ""}`
         element.setAttribute("aria-label", state)
         element.setAttribute("title", state)
@@ -209,15 +209,12 @@ function WorkflowGraphPanel(props: {
   })
 
   let generation = 0
-  let unsubscribe: (() => void) | undefined
-  let timer: ReturnType<typeof setInterval> | undefined
+  let stopWatching: (() => void) | undefined
 
   const start = async () => {
     const current = ++generation
-    unsubscribe?.()
-    unsubscribe = undefined
-    if (timer !== undefined) clearInterval(timer)
-    timer = undefined
+    stopWatching?.()
+    stopWatching = undefined
     setLoading(true)
     setError(undefined)
     setGraph(undefined)
@@ -245,10 +242,7 @@ function WorkflowGraphPanel(props: {
       }
       const loaded = await withTimeout(load(runID), 10_000, "Workflow RPC timed out while loading the graph")
       if (current !== generation || !loaded) return
-      unsubscribe = rpc().events.on("runUpdated", (event) => {
-        if (event.data.runID === runID) void load(runID)
-      })
-      timer = setInterval(() => void load(runID), 3_000)
+      stopWatching = watchRunGraph(rpc(), runID, () => void load(runID))
     } catch (cause) {
       if (current !== generation) return
       setError(errorDetail(cause, "Unable to load the workflow graph"))
@@ -265,8 +259,7 @@ function WorkflowGraphPanel(props: {
   )
   onCleanup(() => {
     generation += 1
-    unsubscribe?.()
-    if (timer !== undefined) clearInterval(timer)
+    stopWatching?.()
   })
 
   const activeSession = () => {
@@ -276,7 +269,7 @@ function WorkflowGraphPanel(props: {
 
   const openActive = () => {
     const value = graph()
-    if (!value || readOnlyGraph(value)) return
+    if (!value || readOnlyRun(value)) return
     const sessionID = activeSession()
     if (!sessionID) return
     ctx.tabs.open({ server: props.session.server.id, id: sessionID }, { focus: true })
@@ -284,7 +277,7 @@ function WorkflowGraphPanel(props: {
 
   const pause = async () => {
     const value = graph()
-    if (!value || readOnlyGraph(value)) return
+    if (!value || readOnlyRun(value)) return
     try {
       await rpc().pauseRun(
         { runID: value.runID, requestID: requestID(), expectedRevision: value.revision },
@@ -297,7 +290,7 @@ function WorkflowGraphPanel(props: {
 
   const resume = async () => {
     const value = graph()
-    if (!value || readOnlyGraph(value)) return
+    if (!value || readOnlyRun(value)) return
     const confirm = value.blockers?.some((blocker) =>
       blocker.type !== "permission" && blocker.type !== "human_input") ?? value.status === "blocked"
     if (confirm) {
@@ -321,7 +314,7 @@ function WorkflowGraphPanel(props: {
 
   const respond = async () => {
     const value = graph()
-    if (!value || readOnlyGraph(value)) return
+    if (!value || readOnlyRun(value)) return
     const blockers = (value.blockers ?? [])
       .filter((blocker) => blocker.type === "human_input" && blocker.nodeID !== undefined)
     if (blockers.length === 0) return
@@ -373,7 +366,7 @@ function WorkflowGraphPanel(props: {
 
   const cancel = async () => {
     const value = graph()
-    if (!value || readOnlyGraph(value)) return
+    if (!value || readOnlyRun(value)) return
     const ok = await ctx.dialogs.confirm({
       title: "Cancel workflow run?",
       description: "Active sessions will receive an interrupt request.",
@@ -453,35 +446,35 @@ function WorkflowGraphPanel(props: {
                 <button onClick={props.onPickRun}>Runs</button>
                 <button
                   onClick={openActive}
-                  disabled={!activeSession() || readOnlyGraph(value)}
+                  disabled={!activeSession() || readOnlyRun(value)}
                   title={graphControlTitle(value)}
                 >
                   Open active session
                 </button>
                 <button
                   onClick={pause}
-                  disabled={!value.controls.canPause || readOnlyGraph(value)}
+                  disabled={!value.controls.canPause || readOnlyRun(value)}
                   title={graphControlTitle(value)}
                 >
                   Pause
                 </button>
                 <button
                   onClick={resume}
-                  disabled={!value.controls.canResume || readOnlyGraph(value)}
+                  disabled={!value.controls.canResume || readOnlyRun(value)}
                   title={graphControlTitle(value)}
                 >
                   Resume
                 </button>
                 <button
                   onClick={respond}
-                  disabled={!value.controls.canRespond || readOnlyGraph(value)}
+                  disabled={!value.controls.canRespond || readOnlyRun(value)}
                   title={graphControlTitle(value)}
                 >
                   Respond
                 </button>
                 <button
                   onClick={cancel}
-                  disabled={!value.controls.canCancel || readOnlyGraph(value)}
+                  disabled={!value.controls.canCancel || readOnlyRun(value)}
                   title={graphControlTitle(value)}
                 >
                   Cancel
@@ -501,7 +494,7 @@ function WorkflowGraphPanel(props: {
                     {node.childSteps!.map((step) => (
                       <button
                         onClick={() => ctx.tabs.open({ server: props.session.server.id, id: step.sessionID }, { focus: true })}
-                        disabled={readOnlyGraph(value)}
+                        disabled={readOnlyRun(value)}
                         title={graphControlTitle(value)}
                       >
                         {step.callPath?.slice(1).concat(step.nodeID).join(" / ") ?? step.nodeID} · step {step.seq} · {step.status}
@@ -510,7 +503,7 @@ function WorkflowGraphPanel(props: {
                   </div>
                 </details>
               ))}
-              {readOnlyGraph(value)
+              {readOnlyRun(value)
                 ? null
                 : <div class="awf-graph-muted">Click a node to open its native session.</div>}
             </>

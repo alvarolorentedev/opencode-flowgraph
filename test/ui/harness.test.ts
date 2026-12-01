@@ -15,7 +15,6 @@ import {
   legacyReadOnlyPanelLine,
   legacyReadOnlyTitle,
   legacyReadOnlyToast,
-  readOnlyGraph,
   readOnlyNoHostToast,
   readOnlyRun,
   runPickerSuffix,
@@ -93,9 +92,6 @@ describe("harness capability presentation", () => {
   })
 
   it("locks only foreign and unadopted legacy graphs", () => {
-    expect(readOnlyGraph({})).toBe(false)
-    expect(readOnlyGraph({ readOnly: true })).toBe(true)
-    expect(readOnlyGraph({ harness: { id: "other" } })).toBe(true)
     expect(readOnlyRun({})).toBe(false)
     expect(readOnlyRun({ readOnly: true })).toBe(true)
     expect(readOnlyRun({ harness: { id: "other" } })).toBe(true)

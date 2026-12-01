@@ -1,6 +1,6 @@
 version: 1
 name: fix
-description: "Fast fix loop: implement, validate, ship"
+description: "Fast fix loop: implement, validate, commit locally"
 
 entry: implementer
 
@@ -19,13 +19,13 @@ nodes:
   validator:
     agent: validator
     routes:
-      pass: ship
+      pass: commit
       fail: implementer
       blocked: pause
 
-  ship:
-    agent: ship
+  commit:
+    agent: commit
     routes:
-      shipped: complete
+      committed: complete
       failed: implementer
       blocked: pause

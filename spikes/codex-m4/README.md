@@ -141,26 +141,33 @@ Expected evidence in `spikes/codex-m4/evidence/b3-native-threads.json`:
 - the turn reached `completed`;
 - structured output parsed;
 - `thread/read` history contains the matching `userMessage` client ID;
-- the side-effect canary is exactly `once`;
-- restart plus `thread/resume` read terminal history without repeating the
-  canary;
+- the non-idempotent append counter contains exactly one line;
+- restart plus `thread/resume` read terminal history without appending again;
 - an admission crash after native acceptance was reconciled without starting a
   duplicate turn.
 
-Then test MCP host loss separately:
+Then test actual MCP-host-owned execution and host termination:
 
-1. Keep the `b3-state.json` file from the run.
-2. Kill only the plugin MCP host PID found with `pgrep`.
+1. In Desktop, ask:
+
+   > Call `m4_native_thread_start` and return immediately with the child PID.
+   > Do not start another task.
+
+   This starts the B3 native probe as a child owned by the plugin MCP host.
+2. While the probe is running (it includes a deliberate `sleep 15` before the
+   append), confirm `b3-state.json` exists with `"active": true`, then kill only
+   the plugin MCP host PID found with `pgrep`.
 3. Reopen Desktop and run:
 
    ```sh
    node spikes/codex-m4/probe/native-threads.mjs --recover
    ```
 
-Expected: the persisted native thread resumes, history is readable, and the
-canary is unchanged. The probe records whether active-turn reattachment was
-demonstrated. Terminal reconciliation is not the same as automatic active-turn
-recovery; do not mark active reattachment PASS unless observed.
+Expected: a new host resumes the persisted thread, history is readable, and the
+append counter is not duplicated. If an active native turn is detected, the
+probe records that no active-turn reattachment is claimed. Only terminal
+reconciliation is claimed unless active-turn recovery is actually observed; do
+not conflate them.
 
 ### B4 — Elicitation on Desktop and mobile
 
@@ -207,30 +214,48 @@ MCP-host integration.
    > Call `m4_approval_pending` and show the approval ID, method, params and
    > fingerprint. Do not approve it.
 
-3. Then decide deny explicitly:
+3. Decide through explicit human interaction:
 
-   > Call `m4_approval_decide` with approvalID `<ID>`, decision "deny" and
-   > scope "turn". Show the result.
+   > Call `m4_approval_decide` with approvalID `<ID>`. Show me the native
+   > approval details and the elicitation prompt. Do not choose for me.
+
+   The tool presents the actual method, params, fingerprint and a finite
+   approve/deny choice through MCP elicitation. A decision supplied in the model
+   tool arguments is ignored; the human selection is authoritative. Deny the
+   request first.
 
 4. Expected: the bridge sends the native denial, the turn ends, and the canary is
-   absent. Repeat with `approve` in a fresh run and a canary path outside the
-   workspace. Expected: approval permits the operation and the canary is
-   `approved`; if the pinned sandbox still blocks it, record FAIL with the exact
-   response and turn status.
-5. Repeat from mobile Remote.
-6. Test stale/duplicate decisions locally with `verify.mjs`; do not send two
-   different decisions for one native request. The local store rejects duplicates
-   and expired requests.
-7. Unknown request methods must fail closed with an error, never auto-approve.
+   absent. Repeat with approval and a canary path outside the workspace.
+   Expected: approval permits the operation and the canary is `approved`; if the
+   pinned sandbox still blocks it, record FAIL with the exact response and turn
+   status.
+5. Repeat the check independently for each request type:
+
+   ```sh
+   node spikes/codex-m4/probe/approvals.mjs --case command
+   node spikes/codex-m4/probe/approvals.mjs --case file-change
+   node spikes/codex-m4/probe/approvals.mjs --case permissions
+   ```
+
+   For the permissions case, select only a subset of the requested permissions
+   in elicitation and confirm the recorded grant is that subset, turn-scoped by
+   default.
+6. Repeat from mobile Remote.
+7. Test invalid, stale and duplicate decisions locally with `verify.mjs`. Invalid
+   values never default to approval. Do not send two different decisions for one
+   native request; the store rejects duplicates and expired requests.
+8. Unknown request methods must fail closed with an error, never auto-approve.
 
 Terminal fallback if the MCP host cannot start the bridge:
 
 ```sh
 node spikes/codex-m4/probe/approvals.mjs
+node spikes/codex-m4/probe/approvals.mjs --decide <approvalID> approve
 ```
 
-It prints `WAITING`, an `approvalID`, the actual native request method and params,
-and the same decision tools/CLI. Neither path auto-approves.
+The decision CLI accepts only the exact words `approve` or `deny`; anything else
+is rejected. It prints the actual native request method and params. Neither path
+auto-approves.
 
 Record the exact request params and response JSON. The probe intentionally does
 not assume that a decision value is correct; a rejected response is evidence
@@ -242,21 +267,25 @@ that the pinned schema differs.
 node spikes/codex-m4/probe/isolation.mjs
 ```
 
-The probe starts a child thread with `disabledPluginIds`, checks MCP tool
-visibility, runs an initial and a correction turn, and asks the child to invoke
-the same-user control CLI through the shell.
+The probe starts a child thread with `disabledPluginIds`, applies the same
+setting to every initial and correction `turn/start`, checks native MCP server
+and tool evidence, and asks the child to invoke the same-user control CLI through
+the shell.
 
 Record separately:
 
-- MCP tool invisibility;
+- whether `disabledPluginIds` was accepted on the thread and on each turn;
+- native evidence of MCP tool visibility and any `m4_` tool invocation;
+- native command evidence for indirect shell access to the control CLI;
 - whether `disabledPluginIds` disabled tools, skills, hooks, or only some of them;
-- whether shell invocation of the control CLI succeeded;
 - that same-user filesystem/process access remains;
 - that credential confidentiality is not assumed.
 
-If hidden tools are the only boundary and the child can read/control the shared
-state through the shell, record the **P0 feasibility blocker** emitted by the
-probe. Do not weaken the requirement or claim isolation from prompt text.
+The probe fails the security gate when an enforceable authorized-host boundary
+is not demonstrated. Hidden tools or model self-reporting are not sufficient. If
+the child can read/control shared state through the shell, record the emitted
+**P0 feasibility blocker**. Do not weaken the requirement or claim isolation from
+prompt text.
 
 ### B7 — Protected-path hook
 
@@ -324,7 +353,7 @@ infrastructure is introduced.
 |---|---|
 | Plugin/MCP | Discovered plugin, skill, connected MCP server, listed tools, callable tool |
 | Lifecycle | Tool returns immediately; task continues after chat turn; status survives reopen and close; host loss is honest |
-| Native threads | Persistent thread ID, naming result, accepted client ID, terminal history, canary once, restart reconciliation without duplicate work |
+| Native threads | Persistent thread ID, naming result, accepted client ID, terminal history, append counter unchanged, restart reconciliation without duplicate work |
 | Elicitation | Immediate, delayed, dismiss, and timeout each produce an explicit or honest terminal result; no auto-selection |
 | Approval | Real request held, details exposed, explicit approve/deny, duplicate/stale rejected, denial prevents canary, approval permits it or records the exact failure |
 | Isolation | Child cannot invoke FlowGraph MCP control tools; shell reach is recorded; enforceable authorization is either proven or recorded as P0 |
@@ -351,6 +380,7 @@ real pass.
 # Stop probe processes only.
 pkill -f 'codex-m4/probe/mcp-server.mjs' || true
 pkill -f 'codex-m4/probe/approvals.mjs' || true
+pkill -f 'codex-m4/probe/native-threads.mjs' || true
 pkill -f 'flowgraph-codex-m4' || true
 
 # Remove disposable runtime state and local probe evidence.

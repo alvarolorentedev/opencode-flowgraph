@@ -67,6 +67,11 @@ const tools = [
     },
   },
   {
+    name: "m4_native_thread_start",
+    description: "Start the B3 native-thread probe as an MCP-host-owned child process and return immediately.",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+  },
+  {
     name: "m4_native_approval_start",
     description: "Start the real App Server approval bridge as a probe child process and return immediately.",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
@@ -96,17 +101,14 @@ const tools = [
   },
   {
     name: "m4_approval_decide",
-    description: "Apply an explicit human approval or denial. Stale, duplicate and mismatched decisions are rejected.",
+    description: "Present the native approval details to the human and apply their explicit decision. Model-supplied decisions are ignored.",
     inputSchema: {
       type: "object",
       properties: {
         approvalID: { type: "string" },
         fingerprint: { type: "string" },
-        decision: { type: "string", enum: ["approve", "deny"] },
-        scope: { type: "string", enum: ["turn", "session"] },
-        permissions: { type: "array", items: { type: "string" } },
       },
-      required: ["approvalID", "decision"],
+      required: ["approvalID"],
       additionalProperties: false,
     },
   },
@@ -236,6 +238,19 @@ async function callTool(name, args) {
       return text({ tasks: listTasks() });
     case "m4_elicit":
       return text(await elicit(args));
+    case "m4_native_thread_start": {
+      const child = spawn(process.execPath, [path.join(path.dirname(fileURLToPath(import.meta.url)), "native-threads.mjs")], {
+        env: { ...process.env },
+        detached: true,
+        stdio: "ignore",
+      });
+      child.unref();
+      return text({
+        status: "started",
+        pid: child.pid ?? null,
+        note: "The B3 probe is owned by this MCP host process. Kill the MCP host to test host-loss recovery.",
+      });
+    }
     case "m4_native_approval_start": {
       const approvalID = `approval_${Date.now().toString(36)}_${randomBytes(4).toString("hex")}`;
       const child = spawn(process.execPath, [path.join(path.dirname(fileURLToPath(import.meta.url)), "approvals.mjs")], {
@@ -272,13 +287,62 @@ async function callTool(name, args) {
       return text({ approvals: listApprovals() });
     }
     case "m4_approval_decide": {
-      const result = decideApproval(String(args.approvalID), {
-        decision: args.decision,
-        scope: args.scope,
-        permissions: args.permissions,
-        fingerprint: args.fingerprint,
-      });
-      return text(result);
+      const approvalID = String(args.approvalID);
+      const approval = getApproval(approvalID);
+      if (!approval) return text({ ok: false, code: "not_found", message: "approval request not found" });
+      if (approval.status === "expired") {
+        return text({ ok: false, code: "expired", message: "approval request expired", approval });
+      }
+      if (approval.status !== "pending") {
+        return text({ ok: false, code: "already_decided", message: `approval is ${approval.status}`, approval });
+      }
+      if (args.fingerprint !== undefined && args.fingerprint !== approval.fingerprint) {
+        return text({ ok: false, code: "mismatched_fingerprint", message: "approval fingerprint does not match" });
+      }
+      if (clientCapabilities?.elicitation === undefined) {
+        return text({ ok: false, code: "human_interaction_unavailable", message: "client did not declare elicitation; no decision applied" });
+      }
+      const requested = Array.isArray(approval.params?.permissions) ? approval.params.permissions : [];
+      const properties = {
+        decision: { type: "string", title: "Decision", enum: ["approve", "deny"] },
+        scope: { type: "string", title: "Grant scope", enum: ["turn", "session"], default: "turn" },
+        ...Object.fromEntries(requested.map((permission, index) => [
+          `permission_${index}`,
+          { type: "boolean", title: `Grant: ${permission}`, default: false },
+        ])),
+      };
+      try {
+        const response = await requestClient("elicitation/create", {
+          message: [
+            "Native FlowGraph approval request. Choose explicitly; nothing is approved automatically.",
+            JSON.stringify({ approvalID, method: approval.method, params: approval.params, fingerprint: approval.fingerprint }, null, 2),
+          ].join("\n\n"),
+          requestedSchema: {
+            type: "object",
+            properties,
+            required: ["decision"],
+            additionalProperties: false,
+          },
+        }, Number(process.env.M4_APPROVAL_TIMEOUT_MS ?? 900_000));
+        if (response?.action !== "accept") {
+          return text({
+            ok: false,
+            code: response?.action === "cancel" ? "cancelled" : "declined",
+            message: "no native decision was applied",
+          });
+        }
+        const decision = response?.content?.decision;
+        if (decision !== "approve" && decision !== "deny") {
+          return text({ ok: false, code: "invalid_decision", message: "selection must be approve or deny" });
+        }
+        const permissions = decision === "approve"
+          ? requested.filter((_permission, index) => response?.content?.[`permission_${index}`] === true)
+          : [];
+        const scope = response?.content?.scope === "session" ? "session" : "turn";
+        return text(decideApproval(approvalID, { decision, scope, permissions }));
+      } catch (error) {
+        return text({ ok: false, code: "human_interaction_unavailable", message: String(error?.message ?? error) });
+      }
     }
     default:
       throw new Error(`unknown tool: ${name}`);

@@ -66,18 +66,16 @@ export function reconcileUsage(existing: UsageEstimate | undefined, observed: Us
   return { ...rest, ...(complete === undefined ? {} : { complete }) }
 }
 
-export function reconcileCumulativeUsage(existing: UsageEstimate | undefined, observed: UsageEstimate): UsageEstimate {
-  if (existing === undefined) return observed
-  return usageTotal(observed) >= usageTotal(existing) ? observed : existing
-}
-
 export function scopeAudit(audit: ToolAudit, scope: string): ToolAudit {
   const prefix = `${scope}/`
   const toolCalls = audit.toolCalls.slice(-AUDIT_RETENTION).map((call) =>
     call.nativeID === undefined || call.nativeID.startsWith(prefix)
       ? call
       : { ...call, nativeID: `${prefix}${call.nativeID}` })
-  return { toolCalls, mutatingToolCalls: toolCalls.filter((call) => call.mutating).length }
+  return {
+    toolCalls,
+    mutatingToolCalls: Math.max(audit.mutatingToolCalls, toolCalls.filter((call) => call.mutating).length),
+  }
 }
 
 export function mergeAudit(base: ToolAudit, extra: ToolAudit): ToolAudit {
@@ -87,6 +85,7 @@ export function mergeAudit(base: ToolAudit, extra: ToolAudit): ToolAudit {
     if (call.nativeID !== undefined) indexes.set(call.nativeID, index)
   })
   const earliestRetained = toolCalls[0]?.at
+  let addedMutations = 0
   for (const call of extra.toolCalls) {
     if (call.nativeID !== undefined) {
       const index = indexes.get(call.nativeID)
@@ -101,15 +100,23 @@ export function mergeAudit(base: ToolAudit, extra: ToolAudit): ToolAudit {
       call.at < earliestRetained
     ) {
       // A replay older than the retained window cannot be a new observation.
+      // Exact reconciliation of same-timestamp or out-of-order replays is not
+      // possible without unbounded identity history; that bounded-history
+      // limitation is documented instead.
       continue
     }
     if (call.nativeID !== undefined) indexes.set(call.nativeID, toolCalls.length)
+    if (call.mutating) addedMutations += 1
     toolCalls.push(call)
   }
   const retained = toolCalls.slice(-AUDIT_RETENTION)
-  // Count only retained entries. Replaying an event that already fell out of
-  // bounded history must not inflate the aggregate mutation count.
-  return { toolCalls: retained, mutatingToolCalls: retained.filter((call) => call.mutating).length }
+  return {
+    toolCalls: retained,
+    mutatingToolCalls: Math.max(
+      base.mutatingToolCalls + addedMutations,
+      retained.filter((call) => call.mutating).length,
+    ),
+  }
 }
 
 export function usageFromTurnAccounting(turns: TurnAccounting[]): UsageEstimate {

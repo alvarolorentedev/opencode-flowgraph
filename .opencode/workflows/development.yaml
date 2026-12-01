@@ -1,6 +1,6 @@
 version: 1
 name: development
-description: Product scope, UX contract, build, validation with adherence, review, and ship
+description: Product scope, UX contract, implementation, validation, review, and local commit
 
 entry: po
 
@@ -40,13 +40,13 @@ nodes:
   reviewer:
     agent: reviewer
     routes:
-      approved: ship
+      approved: commit
       changes_requested: implementer
       blocked: pause
 
-  ship:
-    agent: ship
+  commit:
+    agent: commit
     routes:
-      shipped: complete
+      committed: complete
       failed: implementer
       blocked: pause

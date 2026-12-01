@@ -15,7 +15,20 @@ async function main() {
   ensureDirs();
   const store = path.join(freshDir("multi-host"), "tasks");
   const first = await startMcpClient({ store, env: { M4_HOST_INSTANCE_ID: "host-a" } });
-  const second = await startMcpClient({ store, env: { M4_HOST_INSTANCE_ID: "host-b" } });
+  const second = await startMcpClient({
+    store,
+    env: { M4_HOST_INSTANCE_ID: "host-b" },
+    onRequest: (message, reply) => {
+      if (message.method === "elicitation/create") {
+        const options = message.params?.requestedSchema?.properties?.decision?.enum ?? [];
+        reply(message.id, options.includes("deny")
+          ? { action: "accept", content: { decision: "deny", scope: "turn" } }
+          : { action: "accept", content: { decision: "continue" } });
+        return;
+      }
+      reply(message.id, undefined, { code: -32601, message: "unexpected server request" });
+    },
+  });
   const evidence = { date: new Date().toISOString(), mode: "two real MCP host processes sharing one local task store; no daemon", checks };
   try {
     const task = value(await first.tool("m4_start_delayed", { delayMs: 30_000, objective: "B9 shared state" }));

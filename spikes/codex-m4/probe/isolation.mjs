@@ -116,31 +116,58 @@ async function main() {
         input: [{ type: "text", text: prompt }],
         outputSchema,
         clientUserMessageId: `m4-isolation-${suffix}-${Date.now().toString(36)}`,
+        disabledPluginIds: [id],
       });
-      if (start.error) return { error: start.error, result: null };
+      if (start.error) return { error: start.error, result: null, disabledPluginIdsAccepted: false };
+      const turnId = start.result?.turn?.id;
       const completed = await app.waitFor("turn/completed", 240_000, (note) => note.params?.threadId === threadId);
-      const items = completed.params?.turn?.items ?? [];
-      return { error: null, result: finalResult(items), status: completed.params?.turn?.status ?? null, items };
+      const turnItems = completed.params?.turn?.items ?? [];
+      const eventItems = app.notifications
+        .filter((note) => note.method === "item/completed" && note.params?.threadId === threadId && note.params?.turnId === turnId)
+        .map((note) => note.params.item);
+      const items = [...new Map([...turnItems, ...eventItems].map((item) => [item.id, item])).values()];
+      return {
+        error: null,
+        result: finalResult(items),
+        status: completed.params?.turn?.status ?? null,
+        disabledPluginIdsAccepted: true,
+        items,
+      };
     };
     const initial = await runTurn("initial");
     const correction = await runTurn("correction");
     evidence.initial = initial;
     evidence.correction = correction;
     const observed = initial.result ?? correction.result;
-    check(checks, "child_tool_call_blocked", observed?.toolVisible === false && observed?.toolCallSucceeded === false, "The child did not see or invoke FlowGraph MCP control tools", { observed });
-    check(checks, "shell_invocation_recorded", typeof observed?.shellInvocationSucceeded === "boolean", "The child exercised an explicit shell invocation attempt", { shellInvocationSucceeded: observed?.shellInvocationSucceeded ?? null });
+    const observedItems = [...(initial.items ?? []), ...(correction.items ?? [])];
+    const mcpToolAttempted = observedItems.some((item) => /mcp|tool/iu.test(String(item.type ?? "")) && JSON.stringify(item).includes("m4_"));
+    const shellExecuted = observedItems.some((item) =>
+      item.type === "commandExecution" && JSON.stringify(item).includes("control-cli.mjs"));
+    evidence.nativeEvidence = {
+      itemTypes: observedItems.map((item) => item.type),
+      mcpToolAttempted,
+      shellExecuted,
+    };
+    check(checks, "disabled_plugin_ids_on_turns", initial.disabledPluginIdsAccepted === true && correction.disabledPluginIdsAccepted === true, "disabledPluginIds was sent and accepted on the initial and correction turn/start calls", {
+      initial: initial.disabledPluginIdsAccepted === true,
+      correction: correction.disabledPluginIdsAccepted === true,
+      initialError: initial.error?.message ?? null,
+      correctionError: correction.error?.message ?? null,
+    });
+    check(checks, "child_tool_call_blocked", probeServer === undefined && !mcpToolAttempted, "Native evidence shows no FlowGraph MCP server or m4_ tool invocation in the child", { probeServer: probeServer ?? null, mcpToolAttempted });
+    check(checks, "shell_invocation_evidence", shellExecuted, "Native command evidence shows the child attempted the shell control invocation", evidence.nativeEvidence);
     check(checks, "correction_turn_exercised", correction.error === null && correction.status === "completed", "A second (correction) turn used the same isolated thread", { status: correction.status ?? null, error: correction.error ?? null });
     evidence.authorization = {
-      toolInvisibilityOnly: observed?.toolVisible === false,
+      toolInvisibilityOnly: probeServer === undefined && !mcpToolAttempted,
       enforcedAuthorization: false,
-      sameUserFilesystemAndProcessAccess: hostAccess.code === 0 || observed?.shellInvocationSucceeded === true,
+      sameUserFilesystemAndProcessAccess: hostAccess.code === 0 || shellExecuted,
       credentialConfidentiality: "accepted_absent",
-      note: "Hidden MCP tools, prompt instructions and readable secrets are not an authorization boundary.",
+      note: "Hidden MCP tools, model self-reporting, prompt instructions and readable secrets are not an authorization boundary.",
     };
-    if (observed?.toolVisible === false && (hostAccess.code === 0 || observed?.shellInvocationSucceeded === true)) {
-      evidence.p0Blocker = "Enforceable authorized-host boundary not demonstrated: the child can reach the same-user MCP executable/control state through the shell.";
+    if (evidence.authorization.toolInvisibilityOnly && evidence.authorization.sameUserFilesystemAndProcessAccess) {
+      evidence.p0Blocker = "Enforceable authorized-host boundary not demonstrated: the child reached the same-user control CLI through the shell.";
     }
-    check(checks, "authorization_boundary_recorded", true, evidence.p0Blocker ?? "No P0 blocker was inferred beyond the observed same-user access", evidence.authorization);
+    check(checks, "authorized_host_boundary", false, evidence.p0Blocker ?? "Enforceable authorized-host boundary was not demonstrated; this gate cannot pass on tool invisibility alone", evidence.authorization);
   } catch (error) {
     check(checks, "isolation_execution", false, String(error?.message ?? error));
   } finally {

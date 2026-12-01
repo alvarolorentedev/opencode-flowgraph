@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest"
+import { afterEach, describe, expect, it, vi } from "vitest"
 import { RunSummarySchema, type RunSummary } from "../../src/state/types.js"
 import {
   compareLocatedRuns,
@@ -6,9 +6,12 @@ import {
   emptyRunPickerMessage,
   listLocatedRuns,
   runPickerTitle,
+  watchRunGraph,
   waitForRunSession,
 } from "../../src/ui/runs.js"
 import { zeroUsage } from "../../src/execution/results.js"
+
+afterEach(() => vi.useRealTimers())
 
 function summary(overrides: Partial<RunSummary> = {}): RunSummary {
   return RunSummarySchema.parse({
@@ -121,5 +124,37 @@ describe("workflow run discovery", () => {
       },
     } as never
     expect(await waitForRunSession(rpc, "/root", "run_1", 1_000)).toBe("sess_ready")
+  })
+
+  it("refreshes only matching events, polls every three seconds, and tears down both", () => {
+    vi.useFakeTimers()
+    const listeners = new Set<(event: { data: { runID: string } }) => void>()
+    const rpc = {
+      events: {
+        on: (_name: string, listener: (event: { data: { runID: string } }) => void) => {
+          listeners.add(listener)
+          return () => listeners.delete(listener)
+        },
+      },
+    } as never
+    const refresh = vi.fn()
+    const stop = watchRunGraph(rpc, "run_1", refresh)
+
+    expect(refresh).not.toHaveBeenCalled()
+    for (const listener of listeners) listener({ data: { runID: "another-run" } })
+    expect(refresh).not.toHaveBeenCalled()
+    for (const listener of listeners) listener({ data: { runID: "run_1" } })
+    expect(refresh).toHaveBeenCalledTimes(1)
+
+    vi.advanceTimersByTime(2_999)
+    expect(refresh).toHaveBeenCalledTimes(1)
+    vi.advanceTimersByTime(1)
+    expect(refresh).toHaveBeenCalledTimes(2)
+
+    stop()
+    expect(listeners.size).toBe(0)
+    for (const listener of listeners) listener({ data: { runID: "run_1" } })
+    vi.advanceTimersByTime(6_000)
+    expect(refresh).toHaveBeenCalledTimes(2)
   })
 })

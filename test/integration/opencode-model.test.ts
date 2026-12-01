@@ -1,14 +1,11 @@
-import { once } from "node:events"
-import { spawn } from "node:child_process"
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http"
 import { promises as fs } from "node:fs"
-import net from "node:net"
 import os from "node:os"
 import path from "node:path"
 import { describe, expect, it } from "vitest"
+import { listenLoopback, route, serve, waitForWorkflow } from "./opencode-fixture.js"
 
 const enabled = process.env.OPENCODE_MODEL_INTEGRATION === "1"
-const bin = process.env.OPENCODE_BIN ?? "opencode"
 const repo = process.cwd()
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
@@ -18,28 +15,6 @@ type ModelRequest = {
   stream?: boolean
   messages?: Array<{ role?: string; content?: string }>
   tools?: Array<{ name?: string; function?: { name?: string } }>
-}
-
-async function listen(server: ReturnType<typeof createServer>): Promise<number> {
-  await new Promise<void>((resolve, reject) => {
-    server.once("error", reject)
-    server.listen(0, "127.0.0.1", resolve)
-  })
-  const address = server.address()
-  if (!address || typeof address === "string") throw new Error("local server did not bind a TCP port")
-  return address.port
-}
-
-async function port(): Promise<number> {
-  const server = net.createServer()
-  await new Promise<void>((resolve, reject) => {
-    server.once("error", reject)
-    server.listen(0, "127.0.0.1", resolve)
-  })
-  const address = server.address()
-  if (!address || typeof address === "string") throw new Error("local server did not bind a TCP port")
-  await new Promise<void>((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())))
-  return address.port
 }
 
 async function body(request: IncomingMessage): Promise<ModelRequest> {
@@ -86,86 +61,6 @@ function respond(request: ModelRequest, response: ServerResponse, modelRequests:
     chunk({}, "stop")
   }
   response.end("data: [DONE]\n\n")
-}
-
-async function route(server: string, method: string, input: Record<string, unknown>, authorization: string) {
-  const deadline = Date.now() + 20_000
-  for (;;) {
-    const response = await fetch(`${server}/api/rpc/flowgraph/${method}`, {
-      method: "POST",
-      headers: { "content-type": "application/json", authorization },
-      body: JSON.stringify({ input }),
-    })
-    const result = (await response.json()) as {
-      output?: Record<string, unknown>
-      type?: string
-      message?: string
-      code?: string
-    }
-    if (response.ok && result.output) return result.output
-    // OpenCode 2.3+ loads plugins lazily, so the request that triggers loading can lose the race.
-    const transient =
-      result.type === "rpc.unavailable" || result.code === "service_starting" || response.status === 503
-    if (!transient || Date.now() > deadline) {
-      throw new Error(`${method} failed (${response.status}): ${JSON.stringify(result)}`)
-    }
-    await wait(250)
-  }
-}
-
-async function waitForWorkflow(server: string, authorization: string, workflowID: string): Promise<void> {
-  const deadline = Date.now() + 20_000
-  for (;;) {
-    const result = await route(server, "listWorkflows", {}, authorization)
-    const workflows = result.workflows as Array<{ id: string; valid: boolean }>
-    if (workflows.find((workflow) => workflow.id === workflowID)?.valid) return
-    if (Date.now() > deadline) {
-      throw new Error(`workflow ${workflowID} did not become valid: ${JSON.stringify(result)}`)
-    }
-    await wait(250)
-  }
-}
-
-async function serve(project: string, home: string) {
-  const serverPort = await port()
-  const password = "flowgraph-test-password"
-  const authorization = `Basic ${Buffer.from(`opencode:${password}`).toString("base64")}`
-  let logs = ""
-  const child = spawn(bin, ["serve", "--hostname", "127.0.0.1", "--port", String(serverPort)], {
-    cwd: project,
-    env: {
-      ...process.env,
-      HOME: home,
-      XDG_CONFIG_HOME: path.join(home, ".config"),
-      XDG_DATA_HOME: path.join(home, ".local", "share"),
-      OPENCODE_SERVER_PASSWORD: password,
-    },
-    stdio: ["ignore", "pipe", "pipe"],
-  })
-  for (const stream of [child.stdout, child.stderr]) {
-    stream?.on("data", (chunk: Buffer) => {
-      logs = `${logs}${chunk.toString()}`.slice(-8_000)
-    })
-  }
-  const baseURL = `http://127.0.0.1:${serverPort}`
-  const stop = async () => {
-    if (child.exitCode !== null) return
-    child.kill("SIGTERM")
-    await Promise.race([once(child, "exit"), wait(3_000)])
-    if (child.exitCode === null) child.kill("SIGKILL")
-  }
-  for (let attempt = 0; attempt < 120; attempt++) {
-    if (child.exitCode !== null) throw new Error(`OpenCode exited before startup: ${logs}`)
-    try {
-      const response = await fetch(`${baseURL}/global/health`, { headers: { authorization } })
-      if (response.ok) return { baseURL, authorization, stop, logs: () => logs }
-    } catch {
-      // The listener is not ready yet.
-    }
-    await wait(250)
-  }
-  await stop()
-  throw new Error(`OpenCode did not become ready: ${logs}`)
 }
 
 async function onceProject(providerPort: number, prefix: string, options: Record<string, unknown> = {}) {
@@ -216,7 +111,7 @@ describe.skipIf(!enabled)("OpenCode model inference integration", () => {
         response.writeHead(500).end(error instanceof Error ? error.message : "mock provider error")
       }
     })
-    const providerPort = await listen(mockProvider)
+    const providerPort = await listenLoopback(mockProvider)
     const directory = await fs.mkdtemp(path.join(os.tmpdir(), "flowgraph-model-integration-"))
     const project = path.join(directory, "project")
     const home = path.join(directory, "home")
@@ -274,70 +169,29 @@ nodes:
 `,
     )
 
-    const serverPort = await port()
-    const password = "flowgraph-test-password"
-    const authorization = `Basic ${Buffer.from(`opencode:${password}`).toString("base64")}`
-    let logs = ""
-    const server = spawn(bin, ["serve", "--hostname", "127.0.0.1", "--port", String(serverPort)], {
-      cwd: project,
-      env: {
-        ...process.env,
-        HOME: home,
-        XDG_CONFIG_HOME: path.join(home, ".config"),
-        XDG_DATA_HOME: path.join(home, ".local", "share"),
-        OPENCODE_SERVER_PASSWORD: password,
-      },
-      stdio: ["ignore", "pipe", "pipe"],
-    })
-    for (const stream of [server.stdout, server.stderr]) {
-      stream?.on("data", (chunk: Buffer) => {
-        logs = `${logs}${chunk.toString()}`.slice(-8_000)
-      })
-    }
-
+    const server = await serve(project, home)
     try {
-      const baseURL = `http://127.0.0.1:${serverPort}`
-      let ready = false
-      for (let attempt = 0; attempt < 120; attempt++) {
-        if (server.exitCode !== null) throw new Error(`OpenCode exited before startup: ${logs}`)
-        try {
-          const response = await fetch(`${baseURL}/global/health`, { headers: { authorization } })
-          if (response.ok) {
-            ready = true
-            break
-          }
-        } catch {
-          // The listener is not ready yet.
-        }
-        await wait(250)
-      }
-      if (!ready) throw new Error(`OpenCode did not become ready: ${logs}`)
-
-      await waitForWorkflow(baseURL, authorization, "models")
-      const started = await route(baseURL, "startRun", {
+      await waitForWorkflow(server, "models")
+      const started = await route(server, "startRun", {
         workflowID: "models",
         objective: "verify model routing",
         requestID: "model-routing-integration",
-      }, authorization)
+      })
       const runID = started.runID
       if (typeof runID !== "string") throw new Error("startRun did not return a run ID")
 
       let run: Record<string, unknown> | undefined
       for (let attempt = 0; attempt < 240; attempt++) {
-        const response = await route(baseURL, "getRun", { runID }, authorization)
+        const response = await route(server, "getRun", { runID })
         run = response.run as Record<string, unknown>
         if (["completed", "failed", "blocked", "cancelled"].includes(String(run.status))) break
         await wait(250)
       }
-      expect(run?.status, `${JSON.stringify(run?.failure)}\n${logs}`).toBe("completed")
+      expect(run?.status, `${JSON.stringify(run?.failure)}\n${server.logs()}`).toBe("completed")
       expect(modelRequests.map((request) => request.model)).toEqual(["alpha", "beta", "default", "gamma", "default"])
       expect(modelRequests.find((request) => request.model === "gamma")?.temperature).toBe(0.17)
     } finally {
-      if (server.exitCode === null) {
-        server.kill("SIGTERM")
-        await Promise.race([once(server, "exit"), wait(3_000)])
-        if (server.exitCode === null) server.kill("SIGKILL")
-      }
+      await server.stop().catch(() => undefined)
       await new Promise<void>((resolve) => mockProvider.close(() => resolve()))
       await fs.rm(directory, { recursive: true, force: true })
     }
@@ -365,17 +219,17 @@ nodes:
         response.writeHead(500).end(error instanceof Error ? error.message : "mock provider error")
       }
     })
-    const providerPort = await listen(mockProvider)
+    const providerPort = await listenLoopback(mockProvider)
     const { directory, project, home } = await onceProject(providerPort, "flowgraph-restart-integration-")
 
     let server = await serve(project, home)
     try {
-      await waitForWorkflow(server.baseURL, server.authorization, "once")
-      const started = await route(server.baseURL, "startRun", {
+      await waitForWorkflow(server, "once")
+      const started = await route(server, "startRun", {
         workflowID: "once",
         objective: "verify restart recovery",
         requestID: "restart-start",
-      }, server.authorization)
+      })
       const runID = String(started.runID)
       await Promise.race([
         firstPrompt,
@@ -385,7 +239,7 @@ nodes:
       ])
       expect(requests).toBe(1)
 
-      const before = (await route(server.baseURL, "getRun", { runID }, server.authorization)) as {
+      const before = (await route(server, "getRun", { runID })) as {
         run: { stepCount: number }
         currentStep: { stepID: string; sessionID: string } | null
       }
@@ -397,7 +251,7 @@ nodes:
 
       let run: Record<string, unknown> | undefined
       for (let attempt = 0; attempt < 240; attempt++) {
-        const response = await route(server.baseURL, "getRun", { runID }, server.authorization)
+        const response = await route(server, "getRun", { runID })
         run = response.run as Record<string, unknown>
         if (["blocked", "failed", "completed", "cancelled"].includes(String(run.status))) break
         await wait(250)
@@ -408,13 +262,12 @@ nodes:
       // Durable proof, not just request counts: the same step and session remain.
       expect(run?.stepCount).toBe(before.run.stepCount)
       const step = (await route(
-        server.baseURL,
+        server,
         "getRunStep",
         { runID, stepID: before.currentStep!.stepID },
-        server.authorization,
       )) as { sessionID: string }
       expect(step.sessionID).toBe(before.currentStep!.sessionID)
-      const harness = await route(server.baseURL, "harnessCapabilities", {}, server.authorization)
+      const harness = await route(server, "harnessCapabilities", {})
       expect(harness.id).toBe("opencode")
       // Capability honesty end-to-end: the real adapter must not claim full tool-level interception.
       expect((harness.security as { protectedPaths: string }).protectedPaths).toBe("best_effort")
@@ -449,7 +302,7 @@ nodes:
         response.writeHead(500).end(error instanceof Error ? error.message : "mock provider error")
       }
     })
-    const providerPort = await listen(mockProvider)
+    const providerPort = await listenLoopback(mockProvider)
     // A long poll interval keeps the runner from routing the finished step before the kill,
     // so restart recovery must reconcile the persisted report itself.
     const { directory, project, home } = await onceProject(providerPort, "flowgraph-report-restart-integration-", {
@@ -459,18 +312,18 @@ nodes:
 
     let server = await serve(project, home)
     try {
-      const harness = (await route(server.baseURL, "harnessCapabilities", {}, server.authorization)) as {
+      const harness = (await route(server, "harnessCapabilities", {})) as {
         security: { backgroundWork: string }
       }
       // The reported capability follows the plugin option end to end.
       expect(harness.security.backgroundWork).toBe("unobservable")
 
-      await waitForWorkflow(server.baseURL, server.authorization, "once")
-      const started = await route(server.baseURL, "startRun", {
+      await waitForWorkflow(server, "once")
+      const started = await route(server, "startRun", {
         workflowID: "once",
         objective: "verify durable report recovery",
         requestID: "report-restart-start",
-      }, server.authorization)
+      })
       const runID = String(started.runID)
       await Promise.race([
         followUp,
@@ -489,7 +342,7 @@ nodes:
 
       let run: Record<string, unknown> | undefined
       for (let attempt = 0; attempt < 240; attempt++) {
-        const response = await route(server.baseURL, "getRun", { runID }, server.authorization)
+        const response = await route(server, "getRun", { runID })
         run = response.run as Record<string, unknown>
         if (["blocked", "failed", "completed", "cancelled"].includes(String(run.status))) break
         await wait(250)

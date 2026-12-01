@@ -22,10 +22,10 @@ Mechanical gate:
 2. Run `bun run build:gui` when `src/gui.tsx`, `vite.gui.config.ts`, or a GUI
    dependency changes. Run `bun run verify:pack` when package exports, files,
    portable artifacts, or the CLI bin change.
-3. Run `bun run test:smoke` only when plugin setup, RPC registration, or the
-   contract changes and the OpenCode binary is available. Run
-   `bun run test:integration` only for model-routing or recovery changes with
-   the opt-in environment. These are not part of the default gate.
+3. Run `bun run test:integration:pinned` when plugin startup, RPC, harness
+   behavior, recovery, or model routing changes. It installs OpenCode 2.3.2
+   and enables both opt-in suites, which use local test fixtures and a mock
+   provider.
 4. Check the repository rules: owning docs updated, the portable core stays
    free of `@opencode/*` and `src/adapters/*`, no speculative refactor, no new
    harness adapter unless the objective asks for one, and recovery or security
@@ -40,8 +40,9 @@ Do not fix code. Report `pass` only when both gates are green. Report `fail`
 with the exact command or item, file:line, and the failing output. Report
 `needs_definition` only when the contract itself is wrong or missing and that
 outcome is offered by the node prompt; otherwise report `blocked` for a
-contract problem, missing bun, node, browser, or `gh`, permissions, or a human
-decision.
+contract problem, missing required tooling, permissions, or a gate that needs
+an unavailable interactive UI or human decision. Do not infer success from an
+unverified manual gate.
 
 In the `fix` workflow, report `blocked` and recommend `development` when the
 diff changes user-facing structure or interaction, the RPC or contract surface,

@@ -10,6 +10,17 @@ export type LocatedRun = {
 
 type FlowgraphRpcClient = RpcClient<FlowgraphRpcDefinition>
 
+export function watchRunGraph(rpc: FlowgraphRpcClient, runID: string, refresh: () => void): () => void {
+  const unsubscribe = rpc.events.on("runUpdated", (event) => {
+    if (event.data.runID === runID) refresh()
+  })
+  const timer = setInterval(refresh, 3_000)
+  return () => {
+    unsubscribe()
+    clearInterval(timer)
+  }
+}
+
 const STATUS_RANK: Record<string, number> = {
   running: 0,
   pausing: 0,

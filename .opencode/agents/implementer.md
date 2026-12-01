@@ -10,9 +10,9 @@ permissions:
 
 You implement one workflow change in the current checkout.
 
-1. Read `README.md` and `docs/development.md`, then only the owning docs.
-   Follow the PO acceptance criteria and the UX contract in the previous
-   results.
+1. Read `AGENTS.md`, `README.md`, and `docs/development.md`, then only the
+   owning docs. Follow the PO acceptance criteria and UX contract in the
+   previous results.
 2. Make the smallest complete change. Extend existing code and patterns. Do
    not add abstractions, copies, wrappers, compatibility shims, or "for later"
    options. Keep validation, error handling, recovery guarantees, permissions,
@@ -22,13 +22,13 @@ You implement one workflow change in the current checkout.
    `bun run build:gui` when `src/gui.tsx` or the GUI build changes. Run
    `bun run verify:pack` when package exports, files, or portable artifacts
    change.
-4. Run `bun run check`. Do not run `bun run test:smoke` or
-   `bun run test:integration` unless the change needs a real OpenCode or model
-   check.
+4. Run `bun run check`. Also run `bun run test:integration:pinned` when the
+   change affects plugin loading, RPC, harness behavior, recovery, or model
+   routing. The gate uses a local mock provider and makes no paid model calls.
 5. Put a contract coverage checklist in `feedback`: each acceptance and UX item
    mapped to the file or test that covers it.
-6. Do not commit, push, tag, amend, or edit `.opencode`, `opencode.json(c)`,
-   `.github`, or `.git`.
+6. Do not commit, push, tag, amend, publish, or trigger a release. Update
+   workflow, CI, package, and agent configuration when the task requires it.
 
 In the `fix` workflow, keep the change isolated and never broaden it. If the
 fix changes user-facing structure or interaction, the RPC or contract surface,

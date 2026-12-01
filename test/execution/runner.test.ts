@@ -142,6 +142,38 @@ nodes:
     expect(final.failure?.code).toBe("no_progress")
   })
 
+  it("persists the human response that exceeds the repeated-transition limit", async () => {
+    const workflow = `version: 1
+name: sample
+entry: loop
+limits: { max_steps: 20, timeout_seconds: 60, max_repeat_transitions: 1 }
+nodes:
+  loop:
+    human: true
+    routes: { again: loop }
+`
+    const { store, runner } = setup(() => ({}))
+    const run = await createRun(store, {}, workflow)
+    await runner.start("prj_1", run.runID)
+    const firstWait = await waitForRun(store, "prj_1", run.runID, (item) => item.status === "blocked")
+
+    await runner.respond("prj_1", run.runID, firstWait.revision, "human-loop-1", { outcome: "again" })
+    const secondWait = await waitForRun(store, "prj_1", run.runID, (item) =>
+      item.status === "blocked" && item.stepCount === 1)
+    const failed = await runner.respond("prj_1", run.runID, secondWait.revision, "human-loop-2", { outcome: "again" })
+
+    expect(failed.status).toBe("failed")
+    expect(failed.failure).toMatchObject({ code: "no_progress", nodeID: "loop" })
+    expect(failed.stepCount).toBe(2)
+    expect(failed.failure?.stepID).toBe(failed.steps.at(-1)?.stepID)
+    expect(await store.getStep("prj_1", run.runID, failed.failure!.stepID!)).toMatchObject({
+      nodeID: "loop",
+      agentID: "human",
+      status: "completed",
+      result: { outcome: "again" },
+    })
+  })
+
   it("bounds correction turns when an agent does not report", async () => {
     const workflow = `version: 1
 name: sample
@@ -486,8 +518,8 @@ nodes:
 
   it("persists separate turn accounting while aggregating the logical step", async () => {
     const turnAccounting = [
-      { turnID: "turn_1", usage: { ...zeroUsage(), input: 4, complete: true }, audit: { toolCalls: [], mutatingToolCalls: 0 } },
-      { turnID: "turn_2", usage: { ...zeroUsage(), input: 7, complete: true }, audit },
+      { turnID: "turn_1", usage: { ...zeroUsage(), input: 4, output: 2, reasoning: 1, complete: true }, audit: { toolCalls: [], mutatingToolCalls: 0 } },
+      { turnID: "turn_2", usage: { ...zeroUsage(), input: 7, output: 5, reasoning: 1, complete: true }, audit },
     ]
     const expectedTurns = [
       turnAccounting[0]!,
@@ -781,6 +813,8 @@ nodes:
     const step = await store.getStep("prj_1", run.runID, failed.steps[0]!.stepID)
     expect(failed.failure?.code).toBe("node_timeout")
     expect(step).toMatchObject({ status: "ambiguous", error: { code: "background_work_uncontrolled" }, usage, audit })
+    expect(failed.blocker?.message).toMatch(/background terminal/)
+    expect(failed.activeStep?.stepID).toBe(active.activeStep!.stepID)
   })
 
   it("marks a cancelled node ambiguous when background cleanup fails", async () => {
@@ -797,6 +831,9 @@ nodes:
     const cancelled = await store.getRun("prj_1", run.runID)
     const step = await store.getStep("prj_1", run.runID, active.activeStep!.stepID)
     expect(cancelled?.status).toBe("cancelled")
+    expect(cancelled?.cancel?.nativeStopConfirmed).toBe(true)
+    expect(cancelled?.blocker?.message).toMatch(/background terminal/)
+    expect(cancelled?.activeStep?.stepID).toBe(active.activeStep!.stepID)
     expect(step).toMatchObject({ status: "ambiguous", error: { code: "background_work_uncontrolled" }, usage, audit })
   })
 
@@ -849,9 +886,14 @@ nodes:
     mutatingToolCalls: 1,
   }
   const runAudit = scopedAudit(audit, "step_000001_a001")
-  const turn = (turnID: string, input: number, nativeID = `item_${turnID}`): TurnAccounting => ({
+  const turn = (
+    turnID: string,
+    input: number,
+    nativeID = `item_${turnID}`,
+    extra: Partial<TurnAccounting["usage"]> = {},
+  ): TurnAccounting => ({
     turnID,
-    usage: { ...zeroUsage(), input, complete: true },
+    usage: { ...zeroUsage(), input, complete: true, ...extra },
     audit: { toolCalls: [{ name: "shell", status: "completed", at: input, mutating: true, nativeID }], mutatingToolCalls: 1 },
   })
 
@@ -900,12 +942,12 @@ nodes:
     expect(recovered.usage).toEqual(usage)
   })
 
-  it("merges correction-turn accounting without duplication or loss", async () => {
-    const first = turn("turn_1", 4)
-    const second = turn("turn_2", 7)
+  it("aggregates all distinct correction turns without duplication", async () => {
+    const first = turn("turn_1", 4, "item_turn_1", { output: 2, reasoning: 1 })
+    const second = turn("turn_2", 7, "item_turn_2", { output: 5, reasoning: 1 })
     const { store, runner } = setup((_input, callIndex) => callIndex === 1
       ? { turnAccounting: [first], usage: first.usage, audit: first.audit }
-      : { report, turnAccounting: [first, second], usage, audit })
+      : { report, turnAccounting: [first, second, first], usage, audit })
     const run = await createRun(store, {}, correction)
     await runner.start("prj_1", run.runID)
     const completed = await waitForRun(store, "prj_1", run.runID, (item) => item.status === "completed")
@@ -917,8 +959,8 @@ nodes:
   })
 
   it("preserves earlier correction-turn accounting when the correction turn is interrupted", async () => {
-    const first = turn("turn_1", 4)
-    const second = { ...turn("turn_2", 7), usage: { ...zeroUsage(), input: 7, complete: false } }
+    const first = turn("turn_1", 4, "item_turn_1", { output: 2, reasoning: 1 })
+    const second = turn("turn_2", 7, "item_turn_2", { output: 5, reasoning: 1, complete: false })
     const { store, runner } = setup((_input, callIndex) => callIndex === 1
       ? { turnAccounting: [first], usage: first.usage, audit: first.audit }
       : { outcome: "interrupted", turnAccounting: [second], usage: second.usage, audit: second.audit })
@@ -1252,6 +1294,18 @@ nodes:
 `
 
 describe("parallel workflow checkpoints", () => {
+  it("applies simultaneous sibling observations without losing either branch", async () => {
+    const { store, runner } = setup(({ nodeID }) => ({
+      report: { outcome: "done", summary: nodeID, feedback: "", evidence: [] },
+    }))
+    const run = await createRun(store, {}, parallel)
+    await runner.start("prj_1", run.runID)
+    const final = await waitForRun(store, "prj_1", run.runID, (item) => item.status === "completed")
+    expect(final.steps.map((step) => step.nodeID)).toEqual(["left", "right", "followup", "merge"])
+    expect(final.steps.every((step) => step.status === "completed")).toBe(true)
+    expect(new Set(final.steps.map((step) => step.stepID)).size).toBe(4)
+  })
+
   it("runs overlapping sessions, lets a sibling progress while blocked, and joins once per fork invocation", async () => {
     const { store, native, runner } = setup(({ nodeID }, count) => ({
       pendingPermission: count === 1 && (nodeID === "left" || nodeID === "right"),

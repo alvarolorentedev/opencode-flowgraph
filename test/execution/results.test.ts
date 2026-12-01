@@ -8,7 +8,7 @@ import {
   scopeAudit,
   zeroUsage,
 } from "../../src/execution/results.js"
-import { addUsage, auditFromMessages, hasProviderAccounting, usageFromSession } from "../../src/adapters/opencode/results.js"
+import { auditFromMessages, hasProviderAccounting, usageFromSession } from "../../src/adapters/opencode/results.js"
 import type { TurnAccounting } from "../../src/state/types.js"
 
 function legacyUsage() {
@@ -38,10 +38,10 @@ describe("result audit and usage", () => {
   })
 
   it("accumulates provider-reported usage without claiming it is enforced", () => {
-    const usage = addUsage(zeroUsage(), {
+    const usage = mergeUsage(zeroUsage(), usageFromSession({
       cost: 0.25,
       tokens: { input: 10, output: 20, reasoning: 5, cache: { read: 2, write: 3 } },
-    })
+    }))
     expect(usage.costUSD).toBe(0.25)
     expect(usage.input).toBe(10)
     expect(usage.output).toBe(20)
@@ -126,6 +126,24 @@ describe("result audit and usage", () => {
     const replayed = mergeAudit(full, { toolCalls: [{ ...calls[0]!, at: 0 }], mutatingToolCalls: 1 })
     expect(replayed.toolCalls).toHaveLength(200)
     expect(replayed.mutatingToolCalls).toBe(100)
+  })
+
+  it("preserves an aggregate mutation count beyond the retained history", () => {
+    const calls = Array.from({ length: 250 }, (_, index) => ({
+      name: "shell",
+      status: "completed" as const,
+      at: index + 100,
+      mutating: true,
+      nativeID: `item_${index}`,
+    }))
+    const base = { toolCalls: calls.slice(-200), mutatingToolCalls: 250 }
+    const next = { name: "shell", status: "completed" as const, at: 10_000, mutating: true, nativeID: "item_next" }
+    const merged = mergeAudit(base, { toolCalls: [next], mutatingToolCalls: 1 })
+    expect(merged.toolCalls).toHaveLength(200)
+    expect(merged.mutatingToolCalls).toBe(251)
+    const replay = mergeAudit(merged, { toolCalls: [{ ...calls[0]!, at: 0 }], mutatingToolCalls: 1 })
+    expect(replay.toolCalls).toHaveLength(200)
+    expect(replay.mutatingToolCalls).toBe(251)
   })
 
   it("merges repeated cumulative turn snapshots idempotently", () => {

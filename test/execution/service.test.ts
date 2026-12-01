@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest"
+import { afterEach, describe, expect, it, vi } from "vitest"
 import { promises as fs } from "node:fs"
 import os from "node:os"
 import path from "node:path"
@@ -11,6 +11,7 @@ import { FakeHarness, type Behavior, type PromptLog } from "../fixtures/fake-har
 import { MemoryStorage, makeRunRecord, source, waitForRun } from "../fixtures/memory.js"
 import { WorkflowRepository } from "../../src/workflow/loader.js"
 import { NotResumableError } from "../../src/execution/runner.js"
+import { HARD_LIMITS } from "../../src/workflow/schema.js"
 
 const dirs: string[] = []
 const runners: WorkflowRunner[] = []
@@ -115,6 +116,18 @@ describe("WorkflowService", () => {
     expect((await service.listWorkflows()).workflows).toEqual([])
   })
 
+  it("preserves workflow read error codes in service summaries", async () => {
+    const { directory, service } = await setup()
+    const root = path.join(directory, ".flowgraph", "workflows")
+    await fs.mkdir(root, { recursive: true })
+    await fs.writeFile(path.join(root, "broken.yaml"), "version: [\n")
+    await fs.writeFile(path.join(root, "large.yaml"), "x".repeat(HARD_LIMITS.maxWorkflowBytes + 1))
+
+    const workflows = (await service.listWorkflows()).workflows
+    expect(workflows.find((workflow) => workflow.id === "broken")?.errors[0]?.code).toBe("yaml_parse")
+    expect(workflows.find((workflow) => workflow.id === "large")?.errors[0]?.code).toBe("oversized_document")
+  })
+
   it("routes a human decision through the service", async () => {
     const { service, store, project } = await setup()
     const workflow = `version: 1
@@ -157,7 +170,7 @@ nodes:
   })
 
   it("exposes foreign ownership and keeps foreign runs read-only", async () => {
-    const { service, store, project } = await setup()
+    const { service, store, project, native } = await setup()
     const owned = await store.createRun(makeRunRecord({ project, runID: "run_0000000009_ownedd" }))
     const permission = { requestID: "perm_stored", action: "shell", resources: ["git status"] }
     const foreign = await store.createRun(makeRunRecord({
@@ -167,6 +180,9 @@ nodes:
       pendingPermissions: [permission],
     }))
     await store.putRunHarness(project.id, foreign.runID, { id: "other-harness", version: "1.0.0" })
+    const inspect = vi.spyOn(native, "inspect")
+    const pendingPermissions = vi.spyOn(native, "pendingPermissions")
+    const createSession = vi.spyOn(native, "createSession")
 
     const summaries = await service.listRuns()
     expect(summaries.find((run) => run.runID === foreign.runID)?.harness)
@@ -195,8 +211,12 @@ nodes:
     await expect(service.cancelRun(foreign.runID, "cancel", foreign.revision)).rejects.toBeInstanceOf(NotResumableError)
     await expect(service.respondRun(foreign.runID, "respond", foreign.revision, { outcome: "done" }))
       .rejects.toBeInstanceOf(NotResumableError)
+    await service.recover()
 
     expect(service.harnessCapabilities().id).toBe("fake")
+    expect(inspect).not.toHaveBeenCalled()
+    expect(pendingPermissions).not.toHaveBeenCalled()
+    expect(createSession).not.toHaveBeenCalled()
   })
 })
 

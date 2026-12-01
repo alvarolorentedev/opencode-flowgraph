@@ -2,7 +2,10 @@ import { hostname } from "node:os"
 import { HARD_LIMITS } from "./workflow/schema.js"
 import type { WorkflowDefinition } from "./workflow/schema.js"
 import { WorkflowFileError, WorkflowRepository, parseWorkflowSource } from "./workflow/loader.js"
-import { validateWorkflow, validateWorkflowStructure, type AgentResolution, type WorkflowValidation } from "./workflow/validator.js"
+import { validateWorkflow, type AgentResolution, type WorkflowValidation } from "./workflow/validator.js"
+import { listWorkflowSummaries, readErrorCode, validateWorkflowTreeWith, type WorkflowSummary } from "./workflow/catalog.js"
+export { validateWorkflowTree } from "./workflow/catalog.js"
+export type { WorkflowSummary } from "./workflow/catalog.js"
 import { renderMermaid } from "./workflow/mermaid.js"
 import { buildRunGraph } from "./execution/run-graph.js"
 import { buildGraph, type Diagnostic, type WorkflowGraph } from "./workflow/graph.js"
@@ -16,7 +19,7 @@ import { sha256 } from "./util/hash.js"
 import { errorMessage } from "./util/redact.js"
 import { zeroUsage } from "./execution/results.js"
 import type { HarnessAdapter, HarnessCapabilities } from "./execution/harness.js"
-import { HarnessCapabilitiesSchema } from "./execution/harness.js"
+import { HarnessCapabilitiesSchema, runHarnessAccess } from "./execution/harness.js"
 import { NotResumableError, RunNotFoundError, type HumanDecision, type RunUpdatedPayload, type WorkflowRunner } from "./execution/runner.js"
 import {
   RunRecordSchema,
@@ -75,16 +78,6 @@ export class InvalidStateError extends Error {
   }
 }
 
-export type WorkflowSummary = {
-  id: string
-  name?: string
-  description?: string
-  valid: boolean
-  errors: Diagnostic[]
-  warnings: string[]
-  hash?: string
-}
-
 export type WorkflowView = {
   id: string
   hash: string
@@ -121,80 +114,6 @@ export type ServiceDeps = {
 
 const admission = new KeyedMutex()
 
-/**
- * Walk referenced workflows once, adding recursion, size, parse, and child
- * validation diagnostics to `root`. `validateChild` decides whether agent
- * resolution is part of the check; structural-only callers pass a validator
- * that leaves `agents` empty.
- */
-async function collectWorkflowDependencies(
-  repo: WorkflowRepository,
-  workflow: WorkflowDefinition,
-  root: WorkflowValidation,
-  initialBytes: number,
-  validateChild: (child: WorkflowDefinition) => WorkflowValidation,
-): Promise<NonNullable<RunRecord["workflowDependencies"]>> {
-  const dependencies: NonNullable<RunRecord["workflowDependencies"]> = {}
-  let bytes = initialBytes
-  const stack = new Set([workflow.name])
-  const visited = new Set<string>()
-
-  const visit = async (definition: WorkflowDefinition): Promise<void> => {
-    for (const [id, node] of Object.entries(definition.nodes)) {
-      if (!("workflow" in node)) continue
-      const path = `workflows.${definition.name}.nodes.${id}.workflow`
-      const name = node.workflow
-      if (stack.has(name)) {
-        root.errors.push({ path, message: `recursive workflow call to "${name}"`, code: "recursive_workflow" })
-        continue
-      }
-      if (visited.has(name)) continue
-      visited.add(name)
-      try {
-        const file = await repo.read(name)
-        bytes += file.size
-        if (bytes > HARD_LIMITS.maxWorkflowBytes || visited.size >= HARD_LIMITS.maxWorkflows) {
-          root.errors.push({ path, message: "combined workflow sources exceed the workflow size or count limit", code: "workflow_dependency_limit" })
-          return
-        }
-        if (!file.workflow) {
-          root.errors.push(...file.errors.map((error) => ({ ...error, path: `workflows.${name}.${error.path}` })))
-          continue
-        }
-        const child = validateChild(file.workflow)
-        root.errors.push(...child.errors.map((error) => ({ ...error, path: `workflows.${name}.${error.path}` })))
-        root.warnings.push(...[...file.warnings, ...child.warnings].map((warning) => `${name}: ${warning}`))
-        for (const agent of child.agents) {
-          if (!root.agents.some((existing) => existing.agentID === agent.agentID)) root.agents.push(agent)
-        }
-        dependencies[name] = { definition: file.workflow, hash: file.hash }
-        stack.add(name)
-        await visit(file.workflow)
-        stack.delete(name)
-      } catch (error) {
-        root.errors.push({ path, message: errorMessage(error), code: "invalid_workflow_reference" })
-      }
-    }
-  }
-  await visit(workflow)
-  return dependencies
-}
-
-/**
- * Structural validation without a harness, including referenced workflows.
- * Agent compatibility is deliberately not claimed.
- */
-export async function validateWorkflowTree(
-  repo: WorkflowRepository,
-  workflow: WorkflowDefinition,
-  bytes: number,
-  options: { resultsSupported?: boolean } = {},
-): Promise<WorkflowValidation> {
-  const root = validateWorkflowStructure(workflow, options)
-  await collectWorkflowDependencies(repo, workflow, root, bytes, (child) => validateWorkflowStructure(child, options))
-  return { ...root, valid: root.errors.length === 0 }
-}
-
 export class WorkflowService {
   readonly project: ProjectIdentity
   private readonly store: WorkflowStore
@@ -224,53 +143,21 @@ export class WorkflowService {
     bytes: number,
   ): Promise<WorkflowValidation & { dependencies: NonNullable<RunRecord["workflowDependencies"]> }> {
     const options = { resultsSupported: this.harness.capabilities.results.mechanism !== "none" }
-    const root = validateWorkflow(workflow, context.agents, options)
-    const dependencies = await collectWorkflowDependencies(
+    return validateWorkflowTreeWith(
       this.repo,
       workflow,
-      root,
       bytes,
-      (child) => validateWorkflow(child, context.agents, options),
+      (definition) => validateWorkflow(definition, context.agents, options),
     )
-    return { ...root, valid: root.errors.length === 0, dependencies }
   }
 
   async listWorkflows(): Promise<{ workflows: WorkflowSummary[]; directory: string }> {
     const context = await this.validationContext()
-    const ids = await this.repo.listIDs()
-    const workflows: WorkflowSummary[] = []
-    for (const id of ids) {
-      try {
-        const file = await this.repo.read(id)
-        if (!file.workflow) {
-          workflows.push({
-            id,
-            valid: false,
-            errors: file.errors,
-            warnings: file.warnings,
-            hash: file.hash,
-          })
-          continue
-        }
-        const validation = await this.validate(file.workflow, context, file.size)
-        workflows.push({
-          id,
-          name: file.workflow.name,
-          ...(file.workflow.description === undefined ? {} : { description: file.workflow.description }),
-          valid: validation.valid,
-          errors: validation.errors,
-          warnings: [...file.warnings, ...validation.warnings],
-          hash: file.hash,
-        })
-      } catch (error) {
-        workflows.push({
-          id,
-          valid: false,
-          errors: [{ path: id, message: errorMessage(error), code: error instanceof WorkflowFileError ? error.code : "read_error" }],
-          warnings: [],
-        })
-      }
-    }
+    const workflows = await listWorkflowSummaries(
+      this.repo,
+      (workflow, bytes) => this.validate(workflow, context, bytes),
+      readErrorCode,
+    )
     return { workflows, directory: this.repo.relativeRoot }
   }
 
@@ -359,7 +246,11 @@ export class WorkflowService {
       const existing = indexed ?? (runs ?? await this.store.listRuns(projectID)).find((run) => run.requestID === requestID)
       if (existing) {
         this.ensureProject(existing)
-        await this.ensureHarness(existing)
+        const access = runHarnessAccess(
+          await this.store.getRunHarness(projectID, existing.runID),
+          this.harness.capabilities,
+        )
+        if (!access.owned) throw new NotResumableError(access.message)
         if (existing.requestHash !== requestHash) throw new IdempotencyConflictError()
       }
       return existing
@@ -457,25 +348,15 @@ export class WorkflowService {
   }
 
   private async ownership(run: RunRecord): Promise<{ owned: boolean; harness?: RunHarness; readOnly?: true }> {
-    const owner = await this.store.getRunHarness(this.project.id, run.runID)
-    if (owner) {
-      if (owner.id === this.harness.capabilities.id) return { owned: true }
-      return { owned: false, harness: owner, readOnly: true }
-    }
-    if (this.harness.capabilities.sessions.adoptLegacyRuns) return { owned: true }
-    return { owned: false, readOnly: true }
-  }
-
-  private async ensureHarness(run: RunRecord): Promise<void> {
-    const owner = await this.store.getRunHarness(this.project.id, run.runID)
-    if (owner) {
-      if (owner.id !== this.harness.capabilities.id) {
-        throw new NotResumableError(`run belongs to harness "${owner.id}", not "${this.harness.capabilities.id}"`)
-      }
-      return
-    }
-    if (!this.harness.capabilities.sessions.adoptLegacyRuns) {
-      throw new NotResumableError("run predates harness identity and cannot be resumed by this harness")
+    const access = runHarnessAccess(
+      await this.store.getRunHarness(this.project.id, run.runID),
+      this.harness.capabilities,
+    )
+    if (access.owned) return { owned: true }
+    return {
+      owned: false,
+      ...(access.harness === undefined ? {} : { harness: access.harness }),
+      readOnly: true,
     }
   }
 

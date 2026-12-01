@@ -41,17 +41,12 @@ export function harnessWarnings(state: HarnessCapabilityState): string[] {
   ]
 }
 
-/** A graph is read-only when a foreign harness owns it or the active adapter cannot adopt it. */
-export function readOnlyGraph(value: { harness?: { id: string }; readOnly?: true }): boolean {
-  return value.harness !== undefined || value.readOnly === true
-}
-
 export function graphControlTitle(value: { harness?: { id: string }; readOnly?: true }): string | undefined {
   if (value.harness !== undefined) return foreignControlTitle(value.harness.id)
   return value.readOnly === true ? legacyReadOnlyTitle : undefined
 }
 
-/** Picker selection: owned runs follow their native session; foreign and legacy runs open read-only. */
+/** A run or graph is read-only when a foreign harness owns it or the active adapter cannot adopt it. */
 export function readOnlyRun(run: { harness?: { id: string }; readOnly?: true }): boolean {
   return run.harness !== undefined || run.readOnly === true
 }

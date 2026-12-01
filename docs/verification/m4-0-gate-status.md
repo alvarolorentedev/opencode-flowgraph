@@ -31,10 +31,10 @@ node spikes/codex-m4/probe/verify.mjs
 |---|---|---|---|---|---|
 | B1 plugin install, skill, MCP startup, environment | PASS | BLOCKED — no Codex executable; plugin staging and static checks pass | NOT RUN | NOT RUN | NOT RUN |
 | B2 MCP lifecycle and delayed execution | PASS | PASS — delayed task, persistence, host termination, new-host read | NOT RUN | NOT RUN | NOT RUN |
-| B3 persistent native threads and recovery | PASS | NOT RUN — requires Codex App Server; probe syntax checked | NOT RUN | NOT RUN | NOT RUN |
+| B3 persistent native threads and recovery | PASS | NOT RUN — requires Codex App Server; append-counter and MCP-host-owned probe prepared | NOT RUN | NOT RUN | NOT RUN |
 | B4 MCP elicitation and delayed human choice | PASS | PASS — local explicit selection; no auto-selection | NOT RUN | NOT RUN | NOT RUN |
-| B5 native approval bridge | PASS | PASS for held/duplicate/expired decision logic; native bridge NOT RUN | NOT RUN | NOT RUN | NOT RUN |
-| B6 `disabledPluginIds` child isolation and authorized host | PASS | NOT RUN — requires real Codex | NOT RUN | NOT RUN | NOT RUN |
+| B5 native approval bridge | PASS | PASS for invalid/duplicate/expired decisions, human elicitation, file-change and permission-subset logic; native bridge NOT RUN | NOT RUN | NOT RUN | NOT RUN |
+| B6 `disabledPluginIds` child isolation and authorized host | PASS | NOT RUN — requires real Codex; tool invisibility alone cannot pass this gate | NOT RUN | NOT RUN | NOT RUN |
 | B7 protected-path `PreToolUse` hook | PASS | PASS for hook script allow/deny/error; real hook loading NOT RUN | NOT RUN | NOT RUN | NOT RUN |
 | B8 experimental background terminals | PASS | NOT RUN — requires real Codex | NOT RUN | NOT RUN | NOT RUN |
 | B9 multiple MCP host instances | PASS | PASS — two MCP processes, shared task state, ownership and decisions | NOT RUN | NOT RUN | NOT RUN |
@@ -51,13 +51,17 @@ is absent.
 - B2/B4 local tests prove MCP host and local client mechanics. They do not prove
   that a Desktop chat turn can end while work continues, or that Desktop/mobile
   render elicitation.
-- B5's local checks prove the held-approval store and decision validation. The
-  native approval response schema for the pinned protocol still requires real
-  validation. The terminal bridge is a probe, not production MCP-host
-  integration.
-- B6 may produce a **P0 feasibility blocker** if hidden MCP tools are the only
-  boundary and the child can reach control state through the shell. This must be
-  judged from real B6 evidence, not assumed either way.
+- B3 uses a non-idempotent append counter and an MCP-host-owned child for host
+  termination. Terminal reconciliation is distinguished from active-turn
+  recovery; the latter is not claimed without evidence.
+- B5's local checks prove invalid-decision rejection, human-elicited decisions,
+  file-change requests and permission subsets. The native approval response
+  schema for the pinned protocol still requires real validation. Model-supplied
+  decision arguments never authorize native execution.
+- B6 sends `disabledPluginIds` on initial and correction turns and checks native
+  tool/command evidence. It cannot pass on model self-report or tool invisibility
+  alone. It will report a **P0 feasibility blocker** unless an enforceable
+  authorized-host boundary is demonstrated.
 - B7 hook loading and trust remain fail-closed questions. No stronger protection
   than the observed behavior may be claimed; the approved classification stays
   `best_effort` or `none`.

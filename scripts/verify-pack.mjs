@@ -6,6 +6,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  realpathSync,
   readFileSync,
   readdirSync,
   rmSync,
@@ -57,8 +58,10 @@ function runExpectedFailure(command, args, options = {}) {
 }
 
 function assertInside(parent, child, label) {
-  const relative = path.relative(parent, child)
-  assert.ok(relative !== "" && !relative.startsWith("..") && !path.isAbsolute(relative), `${label} resolved outside ${parent}: ${child}`)
+  const realParent = realpathSync(parent)
+  const realChild = realpathSync(child)
+  const relative = path.relative(realParent, realChild)
+  assert.ok(relative !== "" && !relative.startsWith("..") && !path.isAbsolute(relative), `${label} resolved outside ${realParent}: ${realChild}`)
 }
 
 const staging = mkdtempSync(path.join(os.tmpdir(), "flowgraph-pack-verify-"))

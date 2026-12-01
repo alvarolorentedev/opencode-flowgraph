@@ -1,6 +1,5 @@
 import type { ActiveStep, Blocker, Branch, RunRecord } from "../state/types.js"
 import { isTerminal, type WorkflowDefinition } from "../workflow/schema.js"
-import { transitionKey } from "./transitions.js"
 
 export function definitionOf(run: RunRecord, workflowID: string): WorkflowDefinition {
   const definition = workflowID === run.workflowID ? run.workflowSnapshot : run.workflowDependencies?.[workflowID]?.definition
@@ -51,7 +50,7 @@ export function initialize(run: RunRecord) {
 }
 
 export function trackTransition(branch: Branch, from: string, outcome: string | undefined, target: string): number {
-  const key = transitionKey(from, outcome, target)
+  const key = `${from}\u0000${outcome ?? ""}\u0000${target}`
   const count = branch.repeat?.key === key ? branch.repeat.count + 1 : 1
   branch.repeat = { key, count }
   return count

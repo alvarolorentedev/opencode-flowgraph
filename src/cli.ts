@@ -19,7 +19,7 @@ import {
   type HumanDecision,
 } from "./execution/runner.js"
 import { createFlowgraphRuntime, type FlowgraphRuntime, type HarnessAdapterContext } from "./runtime/create.js"
-import { InvalidWorkflowError, WorkflowNotFoundError, validateWorkflowTree } from "./service.js"
+import { InvalidWorkflowError, WorkflowNotFoundError } from "./service.js"
 import { FileSystemStoragePort, StorageKeyError } from "./storage/index.js"
 import {
   RevisionConflictError,
@@ -31,6 +31,7 @@ import { errorMessage } from "./util/redact.js"
 import { sha256 } from "./util/hash.js"
 import { PLUGIN_VERSION } from "./version.js"
 import { WorkflowFileError, WorkflowRepository } from "./workflow/loader.js"
+import { listWorkflowSummaries, validateWorkflowTree, type WorkflowSummary } from "./workflow/catalog.js"
 import { isInside, resolvePhysicalPath } from "./workflow/root.js"
 import type { Diagnostic } from "./workflow/graph.js"
 import { objectiveLabel } from "./server-command.js"
@@ -134,16 +135,6 @@ type Context = {
   stateDir: string
   repo: WorkflowRepository
   interrupts: Interrupts
-}
-
-type CliWorkflow = {
-  id: string
-  name?: string
-  description?: string
-  valid: boolean
-  errors: Diagnostic[]
-  warnings: string[]
-  hash?: string
 }
 
 type Interrupts = {
@@ -553,69 +544,37 @@ function workflowLabel(id: string, description: string | undefined, state: strin
   return `- ${id}${description === undefined ? "" : ` — ${description}`} (${state})`
 }
 
-async function listWorkflows(context: Context): Promise<number> {
-  if (context.flags.adapterModule === undefined) {
-    const ids = await context.repo.listIDs()
-    const workflows: CliWorkflow[] = []
-    for (const id of ids) {
-      try {
-        const file = await context.repo.read(id)
-        if (!file.workflow) {
-          workflows.push({ id, valid: false, errors: file.errors, warnings: file.warnings, hash: file.hash })
-          continue
-        }
-        const validation = await validateWorkflowTree(context.repo, file.workflow, file.size)
-        workflows.push({
-          id,
-          name: file.workflow.name,
-          ...(file.workflow.description === undefined ? {} : { description: file.workflow.description }),
-          valid: validation.valid,
-          errors: [...file.errors, ...validation.errors],
-          warnings: [...file.warnings, ...validation.warnings],
-          hash: file.hash,
-        })
-      } catch (error) {
-        workflows.push({
-          id,
-          valid: false,
-          errors: [{ path: id, message: errorMessage(error), code: "read_error" }],
-          warnings: [],
-        })
-      }
-    }
-    if (context.flags.json) {
-      jsonLine(context, { workflows, directory: context.repo.relativeRoot, agentsChecked: false })
-      return 0
-    }
-    if (workflows.length === 0) {
-      write(context, `No workflows found in ${context.repo.relativeRoot}.`)
-      return 0
-    }
-    write(context, `Workflows (${workflows.length}) — ${context.repo.relativeRoot}`)
-    for (const workflow of workflows) {
-      const state = workflow.valid ? "structurally valid; agents unchecked" : `invalid: ${workflow.errors[0]?.message ?? "see validate"}`
-      write(context, workflowLabel(workflow.id, workflow.description, state))
-    }
+function renderWorkflowList(context: Context, workflows: WorkflowSummary[], directory: string, agentsChecked: boolean): number {
+  if (context.flags.json) {
+    jsonLine(context, { workflows, directory, agentsChecked })
     return 0
   }
+  if (workflows.length === 0) {
+    write(context, `No workflows found in ${directory}.`)
+    return 0
+  }
+  write(context, `Workflows (${workflows.length}) — ${directory}`)
+  for (const workflow of workflows) {
+    const state = workflow.valid
+      ? agentsChecked ? "valid" : "structurally valid; agents unchecked"
+      : `invalid: ${workflow.errors[0]?.message ?? "see validate"}`
+    write(context, workflowLabel(workflow.id, workflow.description, state))
+  }
+  return 0
+}
 
+async function listWorkflows(context: Context): Promise<number> {
+  if (context.flags.adapterModule === undefined) {
+    const workflows = await listWorkflowSummaries(
+      context.repo,
+      (workflow, bytes) => validateWorkflowTree(context.repo, workflow, bytes),
+    )
+    return renderWorkflowList(context, workflows, context.repo.relativeRoot, false)
+  }
   const runtime = await openRuntime(context)
   try {
     const result = await runtime.service.listWorkflows()
-    if (context.flags.json) {
-      jsonLine(context, { ...result, agentsChecked: true })
-      return 0
-    }
-    if (result.workflows.length === 0) {
-      write(context, `No workflows found in ${result.directory}.`)
-      return 0
-    }
-    write(context, `Workflows (${result.workflows.length}) — ${result.directory}`)
-    for (const workflow of result.workflows) {
-      const state = workflow.valid ? "valid" : `invalid: ${workflow.errors[0]?.message ?? "see validate"}`
-      write(context, workflowLabel(workflow.id, workflow.description, state))
-    }
-    return 0
+    return renderWorkflowList(context, result.workflows, result.directory, true)
   } finally {
     await runtime.shutdown()
   }

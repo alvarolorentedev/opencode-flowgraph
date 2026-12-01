@@ -1,10 +1,11 @@
-import { afterEach, describe, expect, it } from "vitest"
+import { afterEach, describe, expect, it, vi } from "vitest"
 import { promises as fs } from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { WorkflowStore } from "../../src/state/store.js"
 import { RunLockManager } from "../../src/state/concurrency.js"
 import { NotResumableError, WorkflowRunner } from "../../src/execution/runner.js"
+import { runHarnessAccess } from "../../src/execution/harness.js"
 import { createInvocationRegistry, ReportIntake } from "../../src/execution/report-intake.js"
 import { WorkflowService } from "../../src/service.js"
 import { WorkflowRepository } from "../../src/workflow/loader.js"
@@ -33,6 +34,21 @@ function scenario(input: { agent: string }) {
 }
 
 describe("harness identity", () => {
+  it("resolves ownership by harness ID and legacy adoption capability", () => {
+    const capabilities = { id: "fake", sessions: { adoptLegacyRuns: false } }
+    expect(runHarnessAccess({ id: "fake", version: "older" }, capabilities)).toEqual({ owned: true })
+    expect(runHarnessAccess({ id: "opencode" }, capabilities)).toEqual({
+      owned: false,
+      message: 'run belongs to harness "opencode", not "fake"',
+      harness: { id: "opencode" },
+    })
+    expect(runHarnessAccess(undefined, capabilities)).toEqual({
+      owned: false,
+      message: "run predates harness identity and cannot be resumed by this harness",
+    })
+    expect(runHarnessAccess(undefined, { ...capabilities, sessions: { adoptLegacyRuns: true } })).toEqual({ owned: true })
+  })
+
   it("writes a sidecar when a service starts a run", async () => {
     const directory = await tempProject()
     const project = { id: "prj_1", canonical: directory, directory }
@@ -89,9 +105,14 @@ describe("harness identity", () => {
     const foreign = await store.createRun(makeRunRecord({ runID: "run_0000000002_abcdef", createdAt: 3_000 }))
     await store.putRunHarness("prj_1", foreign.runID, { id: "opencode" })
     await expect(runner.start("prj_1", foreign.runID)).rejects.toBeInstanceOf(NotResumableError)
+    const inspect = vi.spyOn(harness, "inspect")
+    const createSession = vi.spyOn(harness, "createSession")
+    await runner.recoverProject("prj_1")
+    expect(inspect).not.toHaveBeenCalled()
+    expect(createSession).not.toHaveBeenCalled()
 
     const owned = await store.createRun(makeRunRecord({ runID: "run_0000000003_abcdef", createdAt: 4_000 }))
-    await store.putRunHarness("prj_1", owned.runID, { id: "fake" })
+    await store.putRunHarness("prj_1", owned.runID, { id: "fake", version: "older" })
     await runner.start("prj_1", owned.runID)
     const final = await waitForRun(store, "prj_1", owned.runID, (run) => run.status !== "running")
     expect(final.status).toBe("completed")
@@ -125,6 +146,9 @@ describe("harness identity", () => {
       now: () => 2_000,
     })
     const legacy = await store.createRun(makeRunRecord({ project, status: "blocked" }))
+    const inspect = vi.spyOn(harness, "inspect")
+    const pendingPermissions = vi.spyOn(harness, "pendingPermissions")
+    const createSession = vi.spyOn(harness, "createSession")
 
     const summary = (await service.listRuns()).find((run) => run.runID === legacy.runID)
     expect(summary?.readOnly).toBe(true)
@@ -139,5 +163,9 @@ describe("harness identity", () => {
     await expect(service.resumeRun(legacy.runID, "resume", legacy.revision)).rejects.toBeInstanceOf(NotResumableError)
     await expect(service.pauseRun(legacy.runID, "pause", legacy.revision)).rejects.toBeInstanceOf(NotResumableError)
     await expect(service.cancelRun(legacy.runID, "cancel", legacy.revision)).rejects.toBeInstanceOf(NotResumableError)
+    await service.recover()
+    expect(inspect).not.toHaveBeenCalled()
+    expect(pendingPermissions).not.toHaveBeenCalled()
+    expect(createSession).not.toHaveBeenCalled()
   })
 })

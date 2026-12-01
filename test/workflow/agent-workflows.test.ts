@@ -32,8 +32,8 @@ const EXPECTED_WORKFLOWS: Record<string, {
       designer: { approved: "implementer", changes_requested: "po", blocked: "pause" },
       implementer: { ready: "validator", blocked: "pause" },
       validator: { pass: "reviewer", fail: "implementer", needs_definition: "designer", blocked: "pause" },
-      reviewer: { approved: "ship", changes_requested: "implementer", blocked: "pause" },
-      ship: { shipped: "complete", failed: "implementer", blocked: "pause" },
+      reviewer: { approved: "commit", changes_requested: "implementer", blocked: "pause" },
+      commit: { committed: "complete", failed: "implementer", blocked: "pause" },
     },
   },
   fix: {
@@ -41,8 +41,8 @@ const EXPECTED_WORKFLOWS: Record<string, {
     maxSteps: 24,
     routes: {
       implementer: { ready: "validator", blocked: "pause" },
-      validator: { pass: "ship", fail: "implementer", blocked: "pause" },
-      ship: { shipped: "complete", failed: "implementer", blocked: "pause" },
+      validator: { pass: "commit", fail: "implementer", blocked: "pause" },
+      commit: { committed: "complete", failed: "implementer", blocked: "pause" },
     },
   },
 }
@@ -166,7 +166,7 @@ describe("native agent workflow consistency", () => {
   it("references only existing repository paths and defined package scripts", () => {
     const scripts = Object.keys(readPackage().scripts)
     const agents = loadAgents()
-    expect([...agents.keys()].sort()).toEqual(["designer", "implementer", "po", "reviewer", "ship", "validator"])
+    expect([...agents.keys()].sort()).toEqual(["commit", "designer", "implementer", "po", "reviewer", "validator"])
 
     const issues = [...agents].flatMap(([id, agent]) => auditAgent(id, agent.source, scripts))
     expect(issues).toEqual([])
@@ -212,7 +212,7 @@ Read \`AGENTS.md\`, \`docs/README.md\`, and \`docs/design/design-system.md\`.
 Run \`npm run validate:commit\` and update \`shared/i18n/locales/\`.
 `
     const issues = auditAgent("po", source, Object.keys(readPackage().scripts))
-    expect(issues.some((issue) => issue.includes("AGENTS.md"))).toBe(true)
+    expect(issues.some((issue) => issue.includes("AGENTS.md"))).toBe(false)
     expect(issues.some((issue) => issue.includes("docs/README.md"))).toBe(true)
     expect(issues.some((issue) => issue.includes("docs/design/design-system.md"))).toBe(true)
     expect(issues.some((issue) => issue.includes("validate:commit"))).toBe(true)

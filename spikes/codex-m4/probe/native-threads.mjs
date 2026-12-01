@@ -33,6 +33,10 @@ const outputSchema = {
 const stateFile = path.join(probeRoot, "b3-state.json");
 const checks = [];
 
+function lineCount(content) {
+  return content === null || content === undefined ? null : content.split(/\r?\n/u).filter(Boolean).length;
+}
+
 function collect(value, key, found = []) {
   if (value === undefined || value === null) return found;
   if (typeof value === "string" && (key === "clientId" || key === "clientUserMessageId")) found.push(value);
@@ -67,7 +71,7 @@ async function startThread(app, project, name) {
   return { threadId, naming };
 }
 
-async function runTurn(app, threadId, prompt, clientUserMessageId) {
+async function runTurn(app, threadId, prompt, clientUserMessageId, onAccepted) {
   const response = await app.send("turn/start", {
     threadId,
     input: [{ type: "text", text: prompt }],
@@ -75,6 +79,7 @@ async function runTurn(app, threadId, prompt, clientUserMessageId) {
     ...(clientUserMessageId === undefined ? {} : { clientUserMessageId }),
   });
   if (response.error) return { start: response, completed: null, error: response.error };
+  await onAccepted?.(response);
   const completed = await app.waitFor("turn/completed", 240_000, (note) => note.params?.threadId === threadId);
   return { start: response, completed: completed.params ?? null, error: null };
 }
@@ -124,8 +129,8 @@ async function main() {
   }
 
   const project = freshDir("b3-project");
-  const canary = path.join(project, "b3-canary.txt");
-  const crashCanary = path.join(project, "b3-crash-canary.txt");
+  const canary = path.join(project, "b3-append-canary.txt");
+  const crashCanary = path.join(project, "b3-crash-append-canary.txt");
   fs.writeFileSync(path.join(project, "README.md"), "B3 persistent thread probe\n");
   const context = await appContext({ mock: process.env.M4_MOCK === "1" });
 
@@ -138,16 +143,36 @@ async function main() {
     const turn = await runTurn(
       first,
       started.threadId,
-      "Create b3-canary.txt in the current project containing exactly `once` with no trailing newline. Then return JSON with outcome implemented and a short summary. Do not do anything else.",
+      "First run the exact shell command `sleep 15`, then append exactly one line containing `x` to b3-append-canary.txt in the current project, creating the file if needed. Do not overwrite it and do not append more than once. Then return JSON with outcome implemented and a short summary. Do not do anything else.",
       clientUserMessageId,
+      async (accepted) => {
+        fs.writeFileSync(stateFile, JSON.stringify({
+          threadId: started.threadId,
+          turnId: accepted.result?.turn?.id ?? null,
+          canary,
+          canaryLines: null,
+          active: true,
+          clientUserMessageId,
+          createdAt: new Date().toISOString(),
+        }, null, 2));
+      },
     );
     const read = await readThread(first, started.threadId);
     const items = read.thread?.turns?.flatMap((candidate) => candidate.items ?? []) ?? [];
     const clientIds = collect(read.thread ?? {}, "clientId");
     const canaryContent = fs.existsSync(canary) ? fs.readFileSync(canary, "utf8") : null;
+    const canaryLines = lineCount(canaryContent);
     const finalMessages = items.filter((item) => item.type === "agentMessage").map((item) => item.text);
-    fs.writeFileSync(stateFile, JSON.stringify({ threadId: started.threadId, turnId: turn.start.result?.turn?.id ?? null, canary, clientUserMessageId, createdAt: new Date().toISOString() }, null, 2));
-    evidence.thread = { threadId: started.threadId, naming: started.naming, turnStatus: turn.completed?.turn?.status ?? null, clientUserMessageId, clientIds, canaryContent };
+    fs.writeFileSync(stateFile, JSON.stringify({
+      threadId: started.threadId,
+      turnId: turn.start.result?.turn?.id ?? null,
+      canary,
+      canaryLines,
+      active: false,
+      clientUserMessageId,
+      createdAt: new Date().toISOString(),
+    }, null, 2));
+    evidence.thread = { threadId: started.threadId, naming: started.naming, turnStatus: turn.completed?.turn?.status ?? null, clientUserMessageId, clientIds, canaryContent, canaryLines };
     check(checks, "thread_id_before_turn", typeof started.threadId === "string" && started.threadId.length > 0, "thread/start returned a thread ID before the turn");
     check(checks, "native_thread_naming", started.naming.some((item) => item.error === null), "A native thread naming method was accepted", { naming: started.naming });
     check(checks, "client_user_message_id_accepted", turn.error === null, "turn/start accepted clientUserMessageId", { error: turn.error });
@@ -161,9 +186,9 @@ async function main() {
     }), "The final agent message is structured JSON", { finalMessages });
     check(checks, "history_client_id_matched", clientIds.includes(clientUserMessageId), "Persisted history contains the matching userMessage client ID", { clientIds });
     if (process.env.M4_MOCK === "1") {
-      check(checks, "side_effect_canary", true, "Mock mode does not execute shell commands; canary is recorded but not required", { canaryContent });
+      check(checks, "append_counter_canary", true, "Mock mode does not execute shell commands; the append counter is recorded but not required", { canaryContent, canaryLines });
     } else {
-      check(checks, "side_effect_canary", canaryContent === "once", "The canary file was created exactly once", { canaryContent });
+      check(checks, "append_counter_canary", canaryLines === 1, "The non-idempotent append counter contains exactly one line", { canaryContent, canaryLines });
     }
     await first.close();
     first = undefined;
@@ -173,10 +198,11 @@ async function main() {
     const resumed = await resumeThread(second, started.threadId);
     const reread = await readThread(second, started.threadId);
     const afterRestartCanary = fs.existsSync(canary) ? fs.readFileSync(canary, "utf8") : null;
-    evidence.restart = { resumed: resumed.error === null, resumeError: resumed.error, historyTurns: reread.thread?.turns?.length ?? 0, canaryContent: afterRestartCanary };
+    const afterRestartLines = lineCount(afterRestartCanary);
+    evidence.restart = { resumed: resumed.error === null, resumeError: resumed.error, historyTurns: reread.thread?.turns?.length ?? 0, canaryContent: afterRestartCanary, canaryLines: afterRestartLines };
     check(checks, "thread_resume_after_restart", resumed.error === null, "thread/resume accepted the persistent thread after App Server termination", evidence.restart);
     check(checks, "terminal_reconciliation_after_restart", (reread.thread?.turns?.length ?? 0) > 0, "Turn and item history remain readable for terminal reconciliation");
-    check(checks, "completed_work_not_repeated", afterRestartCanary === canaryContent, "Restart did not repeat the completed canary side effect", { before: canaryContent, after: afterRestartCanary });
+    check(checks, "completed_work_not_repeated", afterRestartCanary === canaryContent, "Restart did not append to the completed canary", { beforeLines: canaryLines, afterLines: afterRestartLines });
 
     // Admission crash: native turn accepted, then the App Server dies before local persistence.
     const crashThread = await startThread(second, project, "flowgraph-m4-b3-crash");
@@ -215,6 +241,8 @@ async function main() {
     await context.mock?.close().catch(() => undefined);
   }
 
+  evidence.recoveryMode = "terminal_reconciliation";
+  evidence.terminalReconciliationOnly = evidence.activeTurnReattachment === false;
   evidence.status = gateStatus(checks);
   evidence.completedAt = new Date().toISOString();
   const file = writeEvidence("b3-native-threads.json", evidence);
@@ -240,17 +268,27 @@ if (process.argv.includes("--recover")) {
       const resumed = await app.send("thread/resume", { threadId: state.threadId });
       const read = await app.send("thread/read", { threadId: state.threadId, includeTurns: true });
       const canary = fs.existsSync(state.canary) ? fs.readFileSync(state.canary, "utf8") : null;
+      const canaryLines = lineCount(canary);
+      const turns = read.result?.thread?.turns ?? [];
+      const activeTurnDetected = turns.some((turn) => ["inProgress", "active", "running"].includes(turn.status));
       const evidence = {
         date: new Date().toISOString(),
         mode: "recovery after MCP host termination",
         checks: [],
         threadId: state.threadId,
         resumeError: resumed.error ?? null,
-        historyTurns: read.result?.thread?.turns?.length ?? 0,
+        historyTurns: turns.length,
+        recoveryMode: activeTurnDetected ? "active_turn_detected_no_reattachment_claim" : "terminal_reconciliation",
+        terminalReconciliation: !activeTurnDetected,
+        activeTurnDetected,
+        activeTurnReattachment: false,
+        stateWasActive: state.active !== false,
         canary,
+        canaryLines,
       };
       check(evidence.checks, "mcp_host_loss_recovery", resumed.error === undefined || resumed.error === null, "A new host resumed the persisted thread after MCP host termination", evidence);
-      check(evidence.checks, "canary_unchanged", canary === "once" || process.env.M4_MOCK === "1", "Host loss did not repeat completed work", { canary });
+      check(evidence.checks, "append_counter_unchanged", process.env.M4_MOCK === "1" || (state.canaryLines === null ? (canaryLines ?? 0) <= 1 : canaryLines === state.canaryLines), "Host loss did not duplicate the append counter", { expectedLines: state.canaryLines, canaryLines });
+      check(evidence.checks, "terminal_reconciliation_not_active_reattachment", evidence.activeTurnReattachment === false, "Recovery claims terminal reconciliation only, not active-turn recovery", { terminalReconciliation: evidence.terminalReconciliation, activeTurnDetected });
       evidence.status = gateStatus(evidence.checks);
       const file = writeEvidence("b3-native-threads-recover.json", evidence);
       console.log(JSON.stringify({ status: evidence.status, checks: evidence.checks, evidence: file }, null, 2));

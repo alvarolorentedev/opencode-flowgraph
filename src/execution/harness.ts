@@ -1,5 +1,5 @@
 import { z } from "zod"
-import type { PermissionSummary, ToolAudit, TurnAccounting, UsageEstimate } from "../state/types.js"
+import type { PermissionSummary, RunHarness, ToolAudit, TurnAccounting, UsageEstimate } from "../state/types.js"
 import type { AgentDescriptor } from "../workflow/validator.js"
 
 export type SessionRef = string
@@ -91,6 +91,28 @@ export const HarnessCapabilitiesSchema = z
   })
   .strict()
 export type HarnessCapabilities = z.infer<typeof HarnessCapabilitiesSchema>
+
+export type RunHarnessAccess =
+  | { owned: true }
+  | { owned: false; message: string; harness?: RunHarness }
+
+export function runHarnessAccess(
+  owner: RunHarness | undefined,
+  capabilities: Pick<HarnessCapabilities, "id"> & {
+    sessions: Pick<HarnessCapabilities["sessions"], "adoptLegacyRuns">
+  },
+): RunHarnessAccess {
+  if (owner?.id === capabilities.id || (owner === undefined && capabilities.sessions.adoptLegacyRuns)) {
+    return { owned: true }
+  }
+  return owner === undefined
+    ? { owned: false, message: "run predates harness identity and cannot be resumed by this harness" }
+    : {
+        owned: false,
+        message: `run belongs to harness "${owner.id}", not "${capabilities.id}"`,
+        harness: owner,
+      }
+}
 
 
 export interface HarnessAdapter {

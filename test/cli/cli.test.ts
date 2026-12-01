@@ -4,6 +4,7 @@ import { promises as fs, readFileSync } from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { main, parseArgs } from "../../src/cli.js"
+import { HARD_LIMITS } from "../../src/workflow/schema.js"
 
 const packageVersion = (JSON.parse(readFileSync("package.json", "utf8")) as { version: string }).version
 
@@ -161,6 +162,19 @@ describe("flowgraph CLI", () => {
     expect(result.out).toContain("Workflows (1) — .flowgraph/workflows")
     expect(result.out).toContain("- sample (structurally valid; agents unchecked)")
     expect(result.err).toBe("")
+  })
+
+  it("keeps parse diagnostics separate from read failures in workflow summaries", async () => {
+    const project = await tempProject()
+    const root = path.join(project, ".flowgraph", "workflows")
+    await fs.mkdir(root, { recursive: true })
+    await fs.writeFile(path.join(root, "broken.yaml"), "version: [\n")
+    await fs.writeFile(path.join(root, "large.yaml"), "x".repeat(HARD_LIMITS.maxWorkflowBytes + 1))
+
+    const result = await run(["--json", "list"], project)
+    const summaries = JSON.parse(result.out).workflows as Array<{ id: string; errors: Array<{ code: string }> }>
+    expect(summaries.find((workflow) => workflow.id === "broken")?.errors[0]?.code).toBe("yaml_parse")
+    expect(summaries.find((workflow) => workflow.id === "large")?.errors[0]?.code).toBe("read_error")
   })
 
   it("reports an empty workflow directory", async () => {
