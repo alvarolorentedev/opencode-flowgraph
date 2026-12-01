@@ -1,5 +1,10 @@
 import type { ActiveStep, Blocker, Branch, RunRecord } from "../state/types.js"
 import { isTerminal, type WorkflowDefinition } from "../workflow/schema.js"
+import { sha256 } from "../util/hash.js"
+
+export function reviewGateID(run: RunRecord, branch: Branch): string {
+  return `fg_${sha256(`${run.runID}\0${branch.id}\0${branch.workflowID}\0${branch.nodeID}\0${branch.previous.at(-1) ?? "entry"}`).slice(0, 40)}`
+}
 
 export function definitionOf(run: RunRecord, workflowID: string): WorkflowDefinition {
   const definition = workflowID === run.workflowID ? run.workflowSnapshot : run.workflowDependencies?.[workflowID]?.definition

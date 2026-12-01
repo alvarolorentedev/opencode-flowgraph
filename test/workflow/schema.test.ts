@@ -37,6 +37,19 @@ describe("workflow schema and loader", () => {
     expect(result.workflow?.limits.max_steps).toBe(12)
   })
 
+  it("accepts review artifacts only on human nodes", () => {
+    const human = valid.replace(
+      "  reviewer:\n    agent: reviewer\n    routes:\n      approved: complete\n      changes_requested: developer\n      blocked: pause",
+      "  reviewer:\n    human: true\n    review: content\n    routes:\n      approved: complete",
+    )
+    const parsed = parseWorkflowSource(human, { workflowID: "development" })
+    expect(parsed.errors).toEqual([])
+    expect(parsed.workflow?.nodes.reviewer).toMatchObject({ human: true, review: "content" })
+
+    const invalid = valid.replace("    agent: reviewer\n", "    agent: reviewer\n    review: commit\n")
+    expect(parseWorkflowSource(invalid, { workflowID: "development" }).workflow).toBeUndefined()
+  })
+
   it("rejects duplicate YAML keys", () => {
     const source = valid.replace("entry: developer", "entry: developer\nentry: developer")
     const result = parseWorkflowSource(source, { workflowID: "development" })

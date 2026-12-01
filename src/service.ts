@@ -13,7 +13,7 @@ import { WorkflowStore, RevisionConflictError } from "./state/store.js"
 import { StorageKeys } from "./state/keys.js"
 import { RunOwnershipError } from "./state/concurrency.js"
 import { KeyedMutex } from "./util/mutex.js"
-import { activeSteps, blockersOf } from "./execution/checkpoint.js"
+import { activeSteps, blockersOf, definitionOf, reviewGateID } from "./execution/checkpoint.js"
 import { newRunID } from "./util/ids.js"
 import { sha256 } from "./util/hash.js"
 import { errorMessage } from "./util/redact.js"
@@ -388,18 +388,40 @@ export class WorkflowService {
     const steps = activeSteps(run)
     const currentSteps = (await Promise.all(steps.map((step) => this.store.getStep(this.project.id, run.runID, step.stepID))))
       .filter((step): step is StepRecord => step !== undefined)
+    const blockers = await Promise.all(blockersOf(run).map(async (blocker) => {
+      const branch = run.execution?.branches.find((item) => item.blocker === blocker)
+      if (!branch) return blocker
+      const node = definitionOf(run, branch.workflowID).nodes[branch.nodeID]
+      if (!node || !("human" in node) || !node.review) return blocker
+      const contentStep = !branch.joined && node.review === "content" ? branch.previous.at(-1) : undefined
+      const content = contentStep ? await this.reviewContent(run.runID, contentStep) : undefined
+      return {
+        ...blocker,
+        review: {
+          gateID: reviewGateID(run, branch),
+          type: node.review,
+          ...(content === undefined ? {} : { content }),
+        },
+      }
+    }))
     const ownership = await this.ownership(run)
     return {
       run,
       currentStep: currentSteps.find((step) => step.stepID === run.activeStep?.stepID) ?? null,
       currentSteps,
-      blockers: blockersOf(run),
+      blockers,
       pendingPermissions: ownership.owned ? await this.runner.livePermissions(run) : run.pendingPermissions,
       mermaid: renderMermaid(buildGraph(run.workflowSnapshot)),
       resumable: ownership.owned && isResumable(run),
       ...(ownership.harness === undefined ? {} : { harness: ownership.harness }),
       ...(ownership.readOnly ? { readOnly: true as const } : {}),
     }
+  }
+
+  private async reviewContent(runID: string, stepID: string): Promise<string | undefined> {
+    const step = await this.store.getStep(this.project.id, runID, stepID)
+    if (step?.status !== "completed" || step.agentID === "human") return undefined
+    return step.result?.summary
   }
 
   async getRunGraph(runID: string): Promise<ReturnType<typeof buildRunGraph>> {

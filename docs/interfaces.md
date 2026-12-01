@@ -41,7 +41,27 @@ Events are live-only. After reconnecting, call `listRuns` or `getRun`.
 
 ### Human steps
 
-A run waiting on a `human: true` node exposes a `human_input` blocker with its declared `outcomes`. Answer it with the current revision:
+A run waiting on a `human: true` node exposes a `human_input` blocker with its declared `outcomes`. A human node may opt into `review: content` or `review: commit`. For opted-in gates, `getRun().blockers[]` adds `review: { gateID, type, content? }`. Content is the immediately preceding completed agent step's report summary. It is omitted at an entry gate, after another human gate, or when the branch joined multiple sources. Commit gates expose their identity and leave pull-request lookup to the consumer.
+
+Use the opaque `gateID` with the current revision to select one exact gate, including when parallel or nested branches wait at the same node ID:
+
+```ts
+await workflows.respondRun(
+  {
+    runID,
+    requestID: crypto.randomUUID(),
+    expectedRevision,
+    gateID: blocker.review.gateID,
+    outcome: "approved",
+    summary: "Approved",
+  },
+  { location },
+)
+```
+
+Legacy callers can continue selecting by `nodeID` when it identifies exactly one waiting branch. Ambiguous selectors and outcomes not declared by the workflow are rejected. Flowgraph applies the outcome and chooses the next transition.
+
+An unannotated human node remains a normal Flowgraph decision gate. Answer it with the current revision:
 
 ```ts
 await workflows.respondRun(

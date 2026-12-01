@@ -58,6 +58,151 @@ async function setup(scenario?: (input: PromptLog, count: number) => Behavior) {
 }
 
 describe("WorkflowService", () => {
+  it("exposes stable review artifacts and exact gate IDs for parallel nested workflows", async () => {
+    const { service, store, project } = await setup()
+    const child = `version: 1
+name: approval
+entry: approve
+limits: { max_steps: 2, timeout_seconds: 60 }
+nodes:
+  approve:
+    human: true
+    review: content
+    routes: { approved: complete, changes_requested: pause }
+`
+    const parent = `version: 1
+name: parent
+entry: dispatch
+limits: { max_steps: 8, timeout_seconds: 60 }
+nodes:
+  dispatch: { fork: [first, second], join: merge }
+  first: { workflow: approval, routes: { complete: merge, pause: merge } }
+  second: { workflow: approval, routes: { complete: merge, pause: merge } }
+  merge: { agent: developer, next: complete }
+`
+    await service.saveWorkflow("approval", child, null)
+    await service.saveWorkflow("parent", parent, null)
+    const started = await service.startRun("parent", "two independent reviews", "parallel-reviews")
+    await waitForRun(store, project.id, started.runID, (run) => run.status === "blocked" && run.stepCount === 0)
+
+    const waiting = await service.getRun(started.runID)
+    expect(waiting.blockers).toHaveLength(2)
+    const blockers = waiting.blockers ?? []
+    const reviews = blockers.map((blocker) => blocker.review)
+    expect(reviews).toHaveLength(2)
+    expect(reviews.every((review) => review?.type === "content" && review.content === undefined)).toBe(true)
+    const gateIDs = reviews.map((review) => review!.gateID)
+    expect(new Set(gateIDs).size).toBe(2)
+    expect(((await service.getRun(started.runID)).blockers ?? []).map((blocker) => blocker.review?.gateID)).toEqual(gateIDs)
+
+    await expect(service.respondRun(started.runID, "ambiguous-node", waiting.run.revision, {
+      nodeID: "approve",
+      outcome: "approved",
+    })).rejects.toBeInstanceOf(NotResumableError)
+
+    await service.respondRun(started.runID, "respond-second", waiting.run.revision, {
+      gateID: gateIDs[1],
+      nodeID: "approve",
+      outcome: "approved",
+    })
+    const oneWaiting = await service.getRun(started.runID)
+    expect((oneWaiting.blockers ?? []).map((blocker) => blocker.review?.gateID)).toEqual([gateIDs[0]])
+
+    await service.respondRun(started.runID, "respond-first", oneWaiting.run.revision, {
+      gateID: gateIDs[0],
+      nodeID: "approve",
+      outcome: "approved",
+    })
+    const final = await waitForRun(store, project.id, started.runID, (run) => run.status === "completed")
+    expect(final.status).toBe("completed")
+  })
+
+  it("publishes the immediately preceding agent summary and gives rework a new gate ID", async () => {
+    const { service, store, project } = await setup(() => ({
+      report: { outcome: "done", summary: "Proposed plan", feedback: "", evidence: [] },
+    }))
+    const workflow = `version: 1
+name: plan-review
+entry: plan
+limits: { max_steps: 6, timeout_seconds: 60 }
+nodes:
+  plan: { agent: developer, routes: { done: review } }
+  review:
+    human: true
+    review: content
+    routes: { approved: complete, changes_requested: plan }
+`
+    await service.saveWorkflow("plan-review", workflow, null)
+    const started = await service.startRun("plan-review", "prepare a plan", "content-review")
+    await waitForRun(store, project.id, started.runID, (run) => run.status === "blocked" && run.stepCount === 1)
+    const first = await service.getRun(started.runID)
+    const firstReview = first.blockers?.[0]?.review
+    expect(firstReview).toMatchObject({ type: "content", content: "Proposed plan" })
+
+    await service.respondRun(started.runID, "request-plan-changes", first.run.revision, {
+      gateID: firstReview!.gateID,
+      nodeID: "review",
+      outcome: "changes_requested",
+      feedback: "Include rollback steps",
+    })
+    await waitForRun(store, project.id, started.runID, (run) => run.status === "blocked" && run.stepCount === 3)
+    const second = await service.getRun(started.runID)
+    expect(second.blockers?.[0]?.review).toMatchObject({ type: "content", content: "Proposed plan" })
+    expect(second.blockers?.[0]?.review?.gateID).not.toBe(firstReview?.gateID)
+  })
+
+  it("omits content after a human gate or a multi-source join", async () => {
+    const { service, store, project } = await setup()
+    const humanChain = `version: 1
+name: human-chain
+entry: first
+limits: { max_steps: 4, timeout_seconds: 60 }
+nodes:
+  first: { human: true, routes: { approved: second } }
+  second:
+    human: true
+    review: content
+    routes: { approved: complete }
+`
+    const joined = `version: 1
+name: joined-review
+entry: plan
+limits: { max_steps: 4, timeout_seconds: 60 }
+nodes:
+  plan: { agent: developer, next: review }
+  review:
+    human: true
+    review: content
+    routes: { approved: complete }
+`
+    await service.saveWorkflow("human-chain", humanChain, null)
+    await service.saveWorkflow("joined-review", joined, null)
+
+    const humanRun = await service.startRun("human-chain", "approve two decisions", "human-chain-review")
+    await waitForRun(store, project.id, humanRun.runID, (run) => run.status === "blocked" && run.stepCount === 0)
+    const first = await service.getRun(humanRun.runID)
+    await service.respondRun(humanRun.runID, "approve-first-human", first.run.revision, {
+      nodeID: "first",
+      outcome: "approved",
+    })
+    await waitForRun(store, project.id, humanRun.runID, (run) => run.status === "blocked" && run.stepCount === 1)
+    const second = await service.getRun(humanRun.runID)
+    expect(second.blockers?.[0]?.review).toMatchObject({ type: "content" })
+    expect(second.blockers?.[0]?.review?.content).toBeUndefined()
+
+    const joinRun = await service.startRun("joined-review", "review both sources", "joined-review")
+    await waitForRun(store, project.id, joinRun.runID, (run) => run.status === "blocked" && run.stepCount === 1)
+    const checkpoint = await store.getRun(project.id, joinRun.runID)
+    await store.mutateRun(project.id, joinRun.runID, checkpoint!.revision, (draft) => {
+      const branch = draft.execution!.branches.find((item) => item.nodeID === "review")!
+      branch.joined = true
+      branch.previous = ["left_step", "right_step"]
+    })
+    const joinedDetail = await service.getRun(joinRun.runID)
+    expect(joinedDetail.blockers?.[0]?.review).toMatchObject({ type: "content" })
+    expect(joinedDetail.blockers?.[0]?.review?.content).toBeUndefined()
+  })
+
   it("validates, saves, lists, starts, inspects, and deletes a workflow", async () => {
     const { service, store, project } = await setup()
     const saved = await service.saveWorkflow("sample", source, null)

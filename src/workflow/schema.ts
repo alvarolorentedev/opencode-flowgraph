@@ -84,6 +84,7 @@ const HumanNodeSchema = z
   .object({
     human: z.literal(true),
     label: z.string().min(1).max(80).optional(),
+    review: z.enum(["content", "commit"]).optional(),
     routes: RoutesSchema,
   })
   .strict()

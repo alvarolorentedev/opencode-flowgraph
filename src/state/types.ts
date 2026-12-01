@@ -49,6 +49,15 @@ export const BlockerSchema = z
   .strict()
 export type Blocker = z.infer<typeof BlockerSchema>
 
+export const ReviewGateSchema = z
+  .object({
+    gateID: z.string().min(1).max(64),
+    type: z.enum(["content", "commit"]),
+    content: z.string().min(1).max(HARD_LIMITS.maxTextResultBytes).optional(),
+  })
+  .strict()
+export type ReviewGate = z.infer<typeof ReviewGateSchema>
+
 export const PermissionSummarySchema = z
   .object({
     requestID: z.string().min(1).max(128),
@@ -377,7 +386,7 @@ export const RunDetailSchema = z
     run: RunRecordSchema,
     currentStep: StepRecordSchema.nullable(),
     currentSteps: z.array(StepRecordSchema).optional(),
-    blockers: z.array(BlockerSchema).optional(),
+    blockers: z.array(BlockerSchema.extend({ review: ReviewGateSchema.optional() })).optional(),
     pendingPermissions: z.array(PermissionSummarySchema),
     mermaid: z.string(),
     resumable: z.boolean(),

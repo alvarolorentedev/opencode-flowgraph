@@ -208,6 +208,7 @@ export const ResumeRunInputSchema = ControlRunInputSchema.extend({
   confirmRetry: z.boolean().optional(),
 }).strict()
 export const RespondRunInputSchema = ControlRunInputSchema.extend({
+  gateID: z.string().min(1).max(64).optional(),
   nodeID: NodeIdSchema.optional(),
   outcome: OutcomeSchema,
   summary: z.string().min(1).max(HARD_LIMITS.maxTextResultBytes).optional(),

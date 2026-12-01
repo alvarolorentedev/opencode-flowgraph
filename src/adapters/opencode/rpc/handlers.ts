@@ -122,6 +122,7 @@ export function createRpcHandlers(service: WorkflowService, capabilities: Capabi
         runID: string
         requestID: string
         expectedRevision: number
+        gateID?: string
         nodeID?: string
         outcome: string
         summary?: string
@@ -132,6 +133,7 @@ export function createRpcHandlers(service: WorkflowService, capabilities: Capabi
       try {
         return {
           run: await service.respondRun(input.runID, input.requestID, input.expectedRevision, {
+            ...(input.gateID === undefined ? {} : { gateID: input.gateID }),
             ...(input.nodeID === undefined ? {} : { nodeID: input.nodeID }),
             outcome: input.outcome,
             ...(input.summary === undefined ? {} : { summary: input.summary }),

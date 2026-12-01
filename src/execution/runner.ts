@@ -20,7 +20,7 @@ import type { ActiveStep, Blocker, Branch, FailureInfo, PermissionSummary, RunRe
 import { RunOwnershipError, type RunLock, type RunLockManager } from "../state/concurrency.js"
 import { runHarnessAccess, type ExecutionSnapshot, type HarnessAdapter } from "./harness.js"
 import type { InvocationRegistry } from "./report-intake.js"
-import { activeSteps, advance, blockersOf, definitionOf, FrontierLimitError, initialize, projectCheckpoint, RepeatedTransitionError, trackTransition } from "./checkpoint.js"
+import { activeSteps, advance, blockersOf, definitionOf, FrontierLimitError, initialize, projectCheckpoint, RepeatedTransitionError, reviewGateID, trackTransition } from "./checkpoint.js"
 
 function checkRunDeadline(run: RunRecord, now: number): { code: "run_timeout"; message: string } | undefined {
   if (now >= run.deadlineAt) {
@@ -87,6 +87,7 @@ export class InvalidHumanResponseError extends Error {
 }
 
 export type HumanDecision = {
+  gateID?: string | undefined
   nodeID?: string | undefined
   outcome: string
   summary?: string | undefined
@@ -1197,15 +1198,24 @@ export class WorkflowRunner {
       if (!run.execution) throw new NotResumableError("the run has no pending nodes")
       const waiting = run.execution.branches.filter((branch) =>
         !branch.active && branch.blocker?.type === "human_input" && branch.blocker.nodeID === branch.nodeID)
-      const branch = decision.nodeID === undefined
-        ? waiting.length === 1 ? waiting[0] : undefined
-        : waiting.find((item) => item.nodeID === decision.nodeID)
+      const matches = decision.gateID === undefined
+        ? waiting.filter((item) => decision.nodeID === undefined || item.nodeID === decision.nodeID)
+        : waiting.filter((item) => {
+            if (decision.nodeID !== undefined && item.nodeID !== decision.nodeID) return false
+            const node = definitionOf(run, item.workflowID).nodes[item.nodeID]
+            return Boolean(node && "human" in node && node.review && reviewGateID(run, item) === decision.gateID)
+          })
+      const branch = matches.length === 1 ? matches[0] : undefined
       if (!branch) {
-        throw new NotResumableError(decision.nodeID !== undefined
+        throw new NotResumableError(decision.gateID !== undefined
+          ? `no human step matches gate "${decision.gateID}"`
+          : matches.length > 1
+          ? "multiple human steps are waiting; specify gateID"
+          : decision.nodeID !== undefined
           ? `no human step "${decision.nodeID}" is waiting for a decision`
           : waiting.length === 0
             ? "no human step is waiting for a decision"
-            : "multiple human steps are waiting; specify nodeID")
+            : "multiple human steps are waiting; specify gateID")
       }
       const workflow = definitionOf(run, branch.workflowID)
       const node = workflow.nodes[branch.nodeID]
