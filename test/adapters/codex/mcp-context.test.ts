@@ -14,6 +14,7 @@ describe("Codex MCP project context", () => {
   it("advertises the sandbox-state capabilities in Codex's negotiated experimental field", () => {
     expect(CODEX_MCP_CAPABILITIES).toEqual({
       tools: {},
+      resources: {},
       experimental: { [SANDBOX_STATE]: {}, [SANDBOX_STATE_META]: {} },
     })
   })

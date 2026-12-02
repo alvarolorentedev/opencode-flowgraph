@@ -220,14 +220,32 @@ const request = (method, params = {}) => new Promise((resolve, reject) => {
   child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: requestID, method, params }) + String.fromCharCode(10))
 })
 try {
-  const initialized = await request("initialize", { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "pack-smoke", version: "1" } })
+  const initialized = await request("initialize", { protocolVersion: "2024-11-05", capabilities: {
+    extensions: {
+      "io.modelcontextprotocol/ui": { mimeTypes: ["text/html;profile=mcp-app"] },
+      "openai/ui": { entrypoints: [{ type: "thread" }] },
+    },
+  }, clientInfo: { name: "pack-smoke", version: "1" } })
   assert.equal(initialized.serverInfo.name, "flowgraph")
   child.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) + String.fromCharCode(10))
   const listed = await request("tools/list")
   assert.ok(listed.tools.some((tool) => tool.name === "flowgraph_run"))
+  const graphTool = listed.tools.find((tool) => tool.name === "flowgraph_graph")
+  assert.ok(graphTool, "flowgraph_graph must be listed")
+  assert.equal(graphTool.title, "FlowGraph")
+  assert.equal(graphTool._meta.ui.resourceUri, "ui://flowgraph/graph.html")
+  assert.equal(graphTool._meta["openai/ui"].entrypoints[0].type, "thread")
+  assert.ok(initialized.capabilities.resources, "resources capability must be advertised")
   assert.ok(initialized.capabilities.experimental["codex/sandbox-state"])
   assert.ok(initialized.capabilities.experimental["codex/sandbox-state-meta"])
   assert.equal(initialized.capabilities.experimental["codex/sandbox-launcher"], undefined)
+  const resources = await request("resources/list")
+  assert.ok(resources.resources.some((resource) => resource.uri === "ui://flowgraph/graph.html" && resource.mimeType === "text/html;profile=mcp-app"))
+  const resource = await request("resources/read", { uri: "ui://flowgraph/graph.html" })
+  assert.equal(resource.contents[0].mimeType, "text/html;profile=mcp-app")
+  assert.ok(resource.contents[0].text.includes("ui/initialize"))
+  assert.ok(resource.contents[0].text.includes("ui/notifications/tool-result"))
+  assert.ok(resource.contents[0].text.includes("flowgraph_status"))
   const result = await request("tools/call", { name: "flowgraph_list", arguments: {}, _meta: {
     "codex/sandbox-state-meta": { sandboxCwd: pathToFileURL(project).href },
     "codex/sandbox-launcher": { codexExecutable: codex },
@@ -250,6 +268,15 @@ try {
     "codex/sandbox-launcher": { codexExecutable: codex },
   } })
   assert.deepEqual(JSON.parse(setupAgain.content[0].text).created, [])
+  const graphEmpty = await request("tools/call", { name: "flowgraph_graph", arguments: {}, _meta: {
+    "codex/sandbox-state-meta": { sandboxCwd: pathToFileURL(project).href },
+    "codex/sandbox-launcher": { codexExecutable: codex },
+  } })
+  assert.equal(graphEmpty.structuredContent.empty, true)
+  assert.equal(graphEmpty._meta.ui.resourceUri, "ui://flowgraph/graph.html")
+  const missingContext = await request("tools/call", { name: "flowgraph_graph", arguments: {} })
+  assert.equal(missingContext.isError, true)
+  assert.match(missingContext.content[0].text, /could not verify the open project/u)
 } finally {
   child.kill("SIGTERM")
   await new Promise((resolve) => child.once("exit", resolve))

@@ -8,13 +8,25 @@ import { createFlowgraphRuntime, type FlowgraphRuntime } from "../../runtime/cre
 import { sha256 } from "../../util/hash.js"
 import { CODEX_MCP_CAPABILITIES, projectContextFromToolParams } from "./mcp-context.js"
 import { CodexHarness } from "./harness.js"
+import {
+  GRAPH_RESOURCE_MIME,
+  GRAPH_RESOURCE_URI,
+  GRAPH_TOOL_NAME,
+  GRAPH_VIEW_HTML,
+  graphResultMeta,
+  graphSnapshot,
+  graphToolMeta,
+  hostSurfaces,
+  latestRunID,
+} from "./graph-view.js"
 
-const VERSION = "1.2.0-alpha.2"
+const VERSION = "1.2.0-alpha.3"
 const tools = [
   { name: "flowgraph_list", description: "Discover project workflows and Codex agent profiles.", inputSchema: { type: "object", properties: {}, additionalProperties: false } },
   { name: "flowgraph_setup", description: "Create the FlowGraph starter workflow and missing developer and reviewer profiles without replacing existing files.", inputSchema: { type: "object", properties: {}, additionalProperties: false } },
   { name: "flowgraph_run", description: "Start a project workflow and return its run ID.", inputSchema: { type: "object", properties: { workflowID: { type: "string", description: "Workflow name shown by flowgraph_list." }, objective: { type: "string", description: "The result the workflow should deliver." }, requestID: { type: "string", description: "A unique value for this start request." } }, required: ["workflowID", "objective", "requestID"], additionalProperties: false } },
   { name: "flowgraph_status", description: "Inspect workflow progress, results, blockers, and pending permissions.", inputSchema: { type: "object", properties: { runID: { type: "string" } }, required: ["runID"], additionalProperties: false } },
+  { name: GRAPH_TOOL_NAME, title: "FlowGraph", description: "Show the workflow graph, active node, node states, blockers, and pending permissions for a FlowGraph run. If runID is omitted, show the latest run. The FlowGraph conversation panel uses this data; calling the tool does not guarantee the panel is focused.", inputSchema: { type: "object", properties: { runID: { type: "string", description: "Run ID from flowgraph_run or flowgraph_status. Omit to use the latest run." } }, additionalProperties: false } },
   { name: "flowgraph_pause", description: "Pause a workflow after its active native turns drain.", inputSchema: controlSchema() },
   { name: "flowgraph_resume", description: "Resume a paused workflow. Ambiguous work requires a verified user confirmation.", inputSchema: controlSchema() },
   { name: "flowgraph_cancel", description: "Cancel a workflow and report whether native work stopped.", inputSchema: controlSchema() },
@@ -37,6 +49,20 @@ function send(message: Message): void { process.stdout.write(`${JSON.stringify({
 function reply(id: number | string, result: unknown): void { send({ id, result }) }
 function errorReply(id: number | string, code: number, message: string): void { send({ id, error: { code, message } }) }
 function text(value: unknown, isError = false): Message { return { content: [{ type: "text", text: JSON.stringify(value, null, 2) }], ...(isError ? { isError: true } : {}) } }
+function toolResult(value: unknown, structuredContent?: unknown, meta?: Message): Message {
+  return {
+    content: [{ type: "text", text: JSON.stringify(value, null, 2) }],
+    ...(structuredContent === undefined ? {} : { structuredContent }),
+    ...(meta === undefined ? {} : { _meta: meta }),
+  }
+}
+
+function toolsFor(capabilities: Message): Message[] {
+  const meta = graphToolMeta(hostSurfaces(capabilities))
+  return meta === undefined
+    ? tools
+    : tools.map((tool) => tool.name === GRAPH_TOOL_NAME ? { ...tool, _meta: meta } : tool)
+}
 
 function clientRequest(method: string, params: Message, timeoutMs = 120_000): Promise<Message> {
   const id = `flowgraph_${++serverID}`
@@ -233,7 +259,35 @@ async function callTool(name: string, args: Message, runtime: FlowgraphRuntime):
     case "flowgraph_run": return text(await api.startRun(String(args.workflowID), String(args.objective), String(args.requestID)))
     case "flowgraph_status": {
       const detail = await api.getRun(String(args.runID))
-      return text({ run: detail.run, currentSteps: detail.currentSteps ?? [], blockers: detail.blockers ?? [], pendingPermissions: detail.pendingPermissions, resumable: detail.resumable })
+      const graph = graphSnapshot(await api.getRunGraph(String(args.runID)))
+      return toolResult({
+        run: detail.run,
+        currentSteps: detail.currentSteps ?? [],
+        blockers: detail.blockers ?? [],
+        pendingPermissions: detail.pendingPermissions,
+        resumable: detail.resumable,
+        diagram: graph.diagramText,
+      }, graph)
+    }
+    case GRAPH_TOOL_NAME: {
+      const requested = typeof args.runID === "string" && args.runID ? args.runID : undefined
+      const runID = requested ?? await latestRunID(api)
+      if (runID === undefined) {
+        const empty = { empty: true, message: "No FlowGraph run is available. Start one with flowgraph_run." }
+        return toolResult(empty, empty, graphResultMeta(hostSurfaces(clientCapabilities)))
+      }
+      const graph = graphSnapshot(await api.getRunGraph(runID))
+      return toolResult({
+        runID: graph.runID,
+        workflowID: graph.workflowID,
+        revision: graph.revision,
+        status: graph.status,
+        activeNode: graph.activeNode,
+        blockers: graph.blockers,
+        pendingPermissions: graph.pendingPermissions,
+        failure: graph.failure,
+        diagram: graph.diagramText,
+      }, graph, graphResultMeta(hostSurfaces(clientCapabilities)))
     }
     case "flowgraph_pause": return text(await api.pauseRun(String(args.runID), randomUUID(), Number(args.expectedRevision)))
     case "flowgraph_resume": {
@@ -274,7 +328,26 @@ async function handle(message: Message): Promise<void> {
   }
   if (message.method === "notifications/initialized" || message.method === "initialized") return
   if (message.method === "ping") { reply(message.id, {}); return }
-  if (message.method === "tools/list") { reply(message.id, { tools }); return }
+  if (message.method === "tools/list") { reply(message.id, { tools: toolsFor(clientCapabilities) }); return }
+  if (message.method === "resources/list") {
+    reply(message.id, { resources: [{ uri: GRAPH_RESOURCE_URI, name: "FlowGraph", mimeType: GRAPH_RESOURCE_MIME }] })
+    return
+  }
+  if (message.method === "resources/read") {
+    if (message.params?.uri !== GRAPH_RESOURCE_URI) {
+      errorReply(message.id, -32602, "Unknown FlowGraph resource")
+      return
+    }
+    reply(message.id, {
+      contents: [{
+        uri: GRAPH_RESOURCE_URI,
+        mimeType: GRAPH_RESOURCE_MIME,
+        text: GRAPH_VIEW_HTML,
+        _meta: { ui: { prefersBorder: true } },
+      }],
+    })
+    return
+  }
   if (message.method === "tools/call") {
     try {
       const runtime = await runtimeFor(message.params)

@@ -36,6 +36,7 @@ import { isInside, resolvePhysicalPath } from "./workflow/root.js"
 import type { Diagnostic } from "./workflow/graph.js"
 import { objectiveLabel } from "./server-command.js"
 import { harnessId } from "./ui/harness.js"
+import { renderRunGraphDiagram, type GraphTone } from "./ui/graph.js"
 
 const HELP = `Usage: flowgraph [options] <command> [args]
 
@@ -45,7 +46,7 @@ Commands:
   show <workflow-id>               Print a workflow's YAML
   run <workflow-id> "<objective>"  Run a workflow in the foreground
   runs                             List runs in CLI state
-  graph <run-id>                   Describe a run graph
+  graph <run-id>                   Show a run's workflow graph
   pause <run-id>                   Pause a run
   resume <run-id>                  Resume a run
   cancel <run-id>                  Cancel a run
@@ -523,20 +524,103 @@ function cliGraph(graph: ReturnType<typeof buildRunGraph>) {
   }
 }
 
-function graphLines(graph: ReturnType<typeof buildRunGraph>): string[] {
+function graphLines(context: Context, graph: ReturnType<typeof buildRunGraph>): string[] {
   const done = graph.nodes.filter((node) => node.state === "completed").length
   const lines = [
     `Workflow ${graph.workflowID} · ${graph.status} · ${done}/${graph.nodes.length} nodes`,
-    `Run ${graph.runID} · revision ${graph.revision}`,
+    ansi(context, ANSI.dim, `Run ${graph.runID} · revision ${graph.revision}`),
   ]
-  if (graph.activeNode) lines.push(`Active node: ${graph.activeNode}`)
-  if (graph.harness) lines.push(`Harness: ${harnessId(graph.harness.id)}`)
-  else if (graph.readOnly) lines.push("Run is read-only in the CLI (harness identity unavailable).")
-  if (graph.blocker) lines.push(`Blocked: ${graph.blocker.message}`)
-  if (graph.failure) lines.push(`Failed: ${graph.failure.code} — ${graph.failure.message}`)
+  if (graph.activeNode) lines.push(ansi(context, ANSI.yellow, `Active node: ${graph.activeNode}`))
+  if (graph.harness) lines.push(ansi(context, ANSI.dim, `Harness: ${harnessId(graph.harness.id)}`))
+  else if (graph.readOnly) lines.push(ansi(context, ANSI.yellow, "Run is read-only in the CLI (harness identity unavailable)."))
+  if (graph.blocker) lines.push(ansi(context, ANSI.yellow, `Blocked: ${graph.blocker.message}`))
+  if (graph.failure) lines.push(ansi(context, ANSI.red, `Failed: ${graph.failure.code} — ${graph.failure.message}`))
   if (graph.pendingPermissions.length > 0) {
-    lines.push(`Waiting for ${graph.pendingPermissions.length} native permission request(s)`)
+    lines.push(ansi(context, ANSI.yellow, `Waiting for ${graph.pendingPermissions.length} native permission request(s)`))
   }
+  return lines
+}
+
+const ANSI = {
+  reset: "\x1b[0m",
+  dim: "\x1b[2m",
+  yellow: "\x1b[33m",
+  green: "\x1b[32m",
+  red: "\x1b[31m",
+} as const
+
+function ansi(context: Context, code: string, text: string): string {
+  return context.io.isTTY && process.env.NO_COLOR === undefined ? `${code}${text}${ANSI.reset}` : text
+}
+
+function toneAnsi(tone: GraphTone | undefined): string | undefined {
+  switch (tone) {
+    case "active":
+    case "paused":
+      return ANSI.yellow
+    case "completed":
+      return ANSI.green
+    case "failed":
+    case "rejected":
+      return ANSI.red
+    case "pending":
+    case "edge":
+    case "edgeLabel":
+      return ANSI.dim
+    default:
+      return undefined
+  }
+}
+
+function paintTone(context: Context, tone: GraphTone | undefined, text: string): string {
+  const code = toneAnsi(tone)
+  return code === undefined ? text : ansi(context, code, text)
+}
+
+function nodeTone(node: ReturnType<typeof buildRunGraph>["nodes"][number]): GraphTone {
+  if (node.state === "completed" && node.routedBack === true) return "failed"
+  return node.state
+}
+
+function graphDiagramLines(context: Context, graph: ReturnType<typeof buildRunGraph>): string[] {
+  const width = Math.max(40, Math.min(process.stdout.columns ?? 100, 160))
+  let diagram: ReturnType<typeof renderRunGraphDiagram>
+  try {
+    diagram = renderRunGraphDiagram(graph, { width, maxLines: 200 })
+  } catch (error) {
+    return [ansi(context, ANSI.red, `Unable to draw the workflow graph: ${errorMessage(error)}`)]
+  }
+  if ("lines" in diagram) {
+    return diagram.lines.map((line) => line.map((span) => paintTone(context, span.tone, span.text)).join(""))
+  }
+  const lines: string[] = []
+  for (const node of graph.nodes) {
+    const marker = node.state === "completed" && node.routedBack === true
+      ? "✗"
+      : node.state === "active"
+        ? "▶"
+        : node.state === "completed"
+          ? "✓"
+          : node.state === "failed"
+            ? "✗"
+            : node.state === "paused"
+              ? "⏸"
+              : "○"
+    const detail = node.agent
+      ? ` (${node.agent})`
+      : node.workflow
+        ? ` (${node.workflow})`
+        : node.human
+          ? " (human)"
+          : node.join
+            ? ` (join at ${node.join})`
+            : ""
+    lines.push(paintTone(context, nodeTone(node), `${marker} ${node.label}${detail} · ${node.stepCount} step(s)`))
+    for (const edge of graph.edges.filter((item) => item.from === node.nodeID)) {
+      lines.push(ansi(context, ANSI.dim, `    ${edge.outcome === undefined ? "→" : `${edge.outcome} →`} ${edge.to}`))
+    }
+  }
+  lines.push(ansi(context, ANSI.dim, `Compact view: ${diagram.reason}.`))
   return lines
 }
 
@@ -694,7 +778,9 @@ async function runGraph(context: Context): Promise<number> {
     jsonLine(context, cliGraph(graph))
     return 0
   }
-  for (const line of graphLines(graph)) write(context, line)
+  for (const line of graphLines(context, graph)) write(context, line)
+  write(context, "")
+  for (const line of graphDiagramLines(context, graph)) write(context, line)
   return 0
 }
 

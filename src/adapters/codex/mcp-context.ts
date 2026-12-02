@@ -7,6 +7,7 @@ export const SANDBOX_LAUNCHER = "codex/sandbox-launcher"
 
 export const CODEX_MCP_CAPABILITIES = {
   tools: {},
+  resources: {},
   experimental: {
     [SANDBOX_STATE]: {},
     [SANDBOX_STATE_META]: {},

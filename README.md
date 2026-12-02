@@ -11,7 +11,7 @@ FlowGraph is a portable workflow engine with OpenCode and Codex adapters. Both h
 
 ## Codex alpha
 
-FlowGraph `1.2.0-alpha.2` (`@alvarolorentedev/opencode-flowgraph@1.2.0-alpha.2`) packages a Codex Desktop plugin, onboarding skills, and a bundled local MCP server. Alpha.2 fixes Codex sandbox metadata negotiation for verified project discovery. Matching version tags publish to npm with provenance and create a GitHub release through the repository's release workflow. See the [customer installation guide](docs/codex-alpha.md) for Desktop, first-run, Remote, OpenCode, update, and removal steps.
+FlowGraph `1.2.0-alpha.3` (`@alvarolorentedev/opencode-flowgraph@1.2.0-alpha.3`) packages a Codex Desktop plugin, onboarding skills, and a bundled local MCP server. Alpha.3 fixes Codex correction turns and adds a read-only FlowGraph conversation panel for live workflow progress. Matching version tags publish to npm with provenance and create a GitHub release through the repository's release workflow. See the [customer installation guide](docs/codex-alpha.md) for Desktop, first-run, Remote, OpenCode, update, and removal steps.
 
 <img width="400" height="500" alt="Screenshot 2026-11-05 at 12 32 50" src="https://github.com/user-attachments/assets/c94a1795-a283-432c-ae3a-8f51c38f621e" />
 <img width="300" height="500" alt="Screenshot 2026-11-05 at 12 33 17" src="https://github.com/user-attachments/assets/464fbb78-3d71-4853-a4d7-2c4a439233b6" />
@@ -24,7 +24,7 @@ FlowGraph `1.2.0-alpha.2` (`@alvarolorentedev/opencode-flowgraph@1.2.0-alpha.2`)
 - **Human gates.** Mark a node `human: true` to wait for an approval or decision. The chosen outcome and feedback route into the graph like any agent result.
 - **Runs that survive interruptions.** Checkpoints are persisted after every transition. Restart the server and completed work is not redone; ambiguous work is blocked, never silently re-run.
 - **Parallel and reusable workflows.** Fork into concurrent branches, join their results, and call another workflow by name. Start multiple runs in the same checkout.
-- **Visibility and control.** Follow active steps in the TUI or Desktop graph, open their sessions, and pause, resume, or cancel a run.
+- **Visibility and control.** Follow active steps in the TUI or Desktop graph, open their sessions, and pause, resume, or cancel a run. The Codex alpha adds a read-only FlowGraph tab beside the conversation with the live graph, active agent, node states, blockers, and pending permissions.
 - **Local workflow state.** FlowGraph has no hosted workflow backend; project files and run state stay on your machine. Model requests use the provider configured in the active harness.
 - **Guardrails that respect you.** Native permissions still apply. The plugin never auto-approves, never edits your agents, and blocks workflow edits to your OpenCode and flowgraph configuration.
 
@@ -162,8 +162,10 @@ flowgraph graph <run-id>
 ```
 
 Workflow inspection, validation, and CLI-state inspection need no adapter.
-`validate` reports structural validity separately from agent resolution and
-never claims a workflow is fully valid without a native agent check.
+`flowgraph graph` prints the workflow diagram with node-state colors on a TTY
+and falls back to a compact node list when the graph does not fit. `validate`
+reports structural validity separately from agent resolution and never claims a
+workflow is fully valid without a native agent check.
 
 Execution and run control need an explicitly configured, trusted local adapter
 module:

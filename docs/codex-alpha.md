@@ -2,7 +2,7 @@
 
 FlowGraph Alpha runs locally in Codex Desktop and uses the same versioned
 workflow runtime as the OpenCode npm plugin. The Git-backed **FlowGraph Alpha**
-marketplace pins version `1.2.0-alpha.2`; matching version tags publish to npm's
+marketplace pins version `1.2.0-alpha.3`; matching version tags publish to npm's
 `alpha` tag through the repository's release workflow.
 
 ## Requirements
@@ -19,7 +19,7 @@ FlowGraph does not require Bun or a FlowGraph source checkout.
 In Terminal, register the FlowGraph GitHub marketplace at the alpha tag:
 
 ```sh
-codex plugin marketplace add alvarolorentedev/opencode-flowgraph --ref v1.2.0-alpha.2
+codex plugin marketplace add alvarolorentedev/opencode-flowgraph --ref v1.2.0-alpha.3
 ```
 
 This adds the Git-backed marketplace catalog to Codex. FlowGraph itself is
@@ -46,11 +46,28 @@ In the project conversation, ask:
 > `FlowGraph alpha verified`, then have the reviewer verify the exact contents.
 
 If the project has no starter workflow, FlowGraph explains what it will create
-and asks first. After setup, repeat the request. Follow progress by asking
-`Show the FlowGraph status`; FlowGraph reports the workflow and result in plain
-language. A failed prerequisite or unavailable approval/decision stays blocked
-and includes the next action. FlowGraph never approves a permission or chooses
-a human decision automatically.
+and asks first. After setup, repeat the request. A failed prerequisite or
+unavailable approval/decision stays blocked and includes the next action.
+FlowGraph never approves a permission or chooses a human decision
+automatically.
+
+## Follow the live graph
+
+Alpha.3 adds a read-only **FlowGraph** tab beside the conversation, next to
+**Sources**. Open the tab after starting a run to see the workflow graph, the
+active agent, node states, blockers, and pending permissions. The panel refreshes
+while it is visible and stops updating when the run reaches a terminal state.
+
+The panel is read-only in this release. Use the conversation to pause, resume,
+cancel, or answer a human step. It does not approve permissions or choose a
+workflow outcome. Calling a FlowGraph tool does not guarantee that Codex focuses
+the panel, so open the FlowGraph tab yourself. The panel keeps the run it opened
+with; close and reopen the tab to follow a different run.
+
+If the tab is unavailable in the current Codex build, or you are supervising from
+mobile, ask `Show the FlowGraph status`; FlowGraph reports the workflow and
+result in plain language. Desktop panel rendering and focus behavior are
+version-dependent and still require manual acceptance testing.
 
 Project setup files live under `.flowgraph/workflows/` and `.codex/agents/`.
 They are regular project files and are not deleted when the plugin is removed.
@@ -68,20 +85,20 @@ workspace. The FlowGraph alpha's mobile path has not yet been device-validated.
 
 ## Update or uninstall
 
-- **Move from alpha.1 to alpha.2:** replace the marketplace snapshot pinned to
+- **Move from alpha.2 to alpha.3:** replace the marketplace snapshot pinned to
   the old tag and reinstall FlowGraph:
 
   ```sh
   codex plugin remove flowgraph@flowgraph-alpha
   codex plugin marketplace remove flowgraph-alpha
-  codex plugin marketplace add alvarolorentedev/opencode-flowgraph --ref v1.2.0-alpha.2
+  codex plugin marketplace add alvarolorentedev/opencode-flowgraph --ref v1.2.0-alpha.3
   codex plugin add flowgraph@flowgraph-alpha
   ```
 
   Reopen a project conversation so Codex starts a fresh MCP connection, then
   ask FlowGraph to list the workflows and agents.
 
-- **Refresh a marketplace already pinned to alpha.2:**
+- **Refresh a marketplace already pinned to alpha.3:**
   `codex plugin marketplace upgrade flowgraph-alpha`.
 - **Uninstall:** open **Plugins Directory → Installed**, select FlowGraph, and
   choose **Remove**.
@@ -99,7 +116,7 @@ OpenCode keeps the standard npm plugin experience. Pin the alpha in
 ```jsonc
 {
   "$schema": "https://opencode.ai/config.json",
-  "plugins": ["@alvarolorentedev/opencode-flowgraph@1.2.0-alpha.2"]
+  "plugins": ["@alvarolorentedev/opencode-flowgraph@1.2.0-alpha.3"]
 }
 ```
 

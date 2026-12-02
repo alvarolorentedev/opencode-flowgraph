@@ -30,7 +30,7 @@ function containsPath(root: string, candidate: string): boolean {
 
 export class CodexHarness implements HarnessAdapter {
   readonly capabilities = {
-    id: "codex-app-server", displayName: "Codex App Server", version: "1.2.0-alpha.2",
+    id: "codex-app-server", displayName: "Codex App Server", version: "1.2.0-alpha.3",
     agents: { discovery: "configured" as const }, sessions: { runScope: false, adoptLegacyRuns: false },
     results: { mechanism: "structured_output" as const, corrections: true },
     permissions: { survivesRestart: false, approval: "none" as const },
@@ -181,12 +181,19 @@ export class CodexHarness implements HarnessAdapter {
       filesystem[path.join(this.input.project, relative)] = "read"
     }
     filesystem[protectedRoot] = "deny"
+    const correctionFilesystem: Record<string, "read" | "write" | "deny"> = {
+      ...filesystem,
+      [this.input.project]: "read",
+    }
     const started = await this.app.send("thread/start", {
       cwd: this.input.project, serviceName: "flowgraph", developerInstructions: profile.instructions,
       ephemeral: false, permissions: "flowgraph_worker", approvalPolicy: "on-request",
       config: {
         default_permissions: "flowgraph_worker",
-        permissions: { flowgraph_worker: { filesystem, network: { enabled: false } } },
+        permissions: {
+          flowgraph_worker: { filesystem, network: { enabled: false } },
+          flowgraph_correction: { filesystem: correctionFilesystem, network: { enabled: false } },
+        },
         features: { apps: false, plugins: false, hooks: false, memories: false, multi_agent: false },
         agents: { enabled: false },
         web_search: "disabled",
@@ -218,7 +225,7 @@ export class CodexHarness implements HarnessAdapter {
       disabledPluginIds: [this.input.pluginID],
       input: [{ type: "text", text: input.text }], outputSchema: NodeResultJsonSchema,
       approvalPolicy: correction ? "never" : "on-request",
-      ...(correction ? { permissions: "read-only" } : { permissions: "flowgraph_worker" }),
+      ...(correction ? { permissions: "flowgraph_correction" } : { permissions: "flowgraph_worker" }),
       ...(session.profile.codexModel ? { model: session.profile.codexModel } : {}),
       ...(session.profile.effort ? { effort: session.profile.effort } : {}),
     })

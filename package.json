@@ -1,6 +1,6 @@
 {
   "name": "@alvarolorentedev/opencode-flowgraph",
-  "version": "1.2.0-alpha.2",
+  "version": "1.2.0-alpha.3",
   "description": "Portable FlowGraph workflow engine with OpenCode and Codex adapters.",
   "author": "Alvaro Lorente",
   "type": "module",
