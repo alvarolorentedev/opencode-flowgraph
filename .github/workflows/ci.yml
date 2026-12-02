@@ -39,7 +39,7 @@ jobs:
         run: bun run test:integration:pinned
 
       - name: Build package
-        run: bun run build:gui
+        run: bun run build
 
       - name: Verify packed install
         run: bun run verify:pack
