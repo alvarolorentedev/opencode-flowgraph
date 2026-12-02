@@ -11,7 +11,7 @@ FlowGraph is a portable workflow engine with OpenCode and Codex adapters. Both h
 
 ## Codex alpha
 
-FlowGraph `1.2.0-alpha.1` (`@alvarolorentedev/opencode-flowgraph@1.2.0-alpha.1`) packages a Codex Desktop plugin, onboarding skills, and a bundled local MCP server. The versioned npm artifact is installable from the Git-backed **FlowGraph Alpha** marketplace. See the [customer installation guide](docs/codex-alpha.md) for Desktop, first-run, Remote, OpenCode, update, and removal steps. Public npm and GitHub release publication is a separate release action.
+FlowGraph `1.2.0-alpha.2` (`@alvarolorentedev/opencode-flowgraph@1.2.0-alpha.2`) packages a Codex Desktop plugin, onboarding skills, and a bundled local MCP server. Alpha.2 fixes Codex sandbox metadata negotiation for verified project discovery. Matching version tags publish to npm with provenance and create a GitHub release through the repository's release workflow. See the [customer installation guide](docs/codex-alpha.md) for Desktop, first-run, Remote, OpenCode, update, and removal steps.
 
 <img width="400" height="500" alt="Screenshot 2026-11-05 at 12 32 50" src="https://github.com/user-attachments/assets/c94a1795-a283-432c-ae3a-8f51c38f621e" />
 <img width="300" height="500" alt="Screenshot 2026-11-05 at 12 33 17" src="https://github.com/user-attachments/assets/464fbb78-3d71-4853-a4d7-2c4a439233b6" />

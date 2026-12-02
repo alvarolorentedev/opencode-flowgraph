@@ -3,15 +3,13 @@ import { randomUUID } from "node:crypto"
 import { homedir } from "node:os"
 import { constants as fsConstants, promises as fs } from "node:fs"
 import path from "node:path"
-import { fileURLToPath } from "node:url"
 import { FileSystemStoragePort } from "../../storage/index.js"
 import { createFlowgraphRuntime, type FlowgraphRuntime } from "../../runtime/create.js"
 import { sha256 } from "../../util/hash.js"
+import { CODEX_MCP_CAPABILITIES, projectContextFromToolParams } from "./mcp-context.js"
 import { CodexHarness } from "./harness.js"
 
-const VERSION = "1.2.0-alpha.1"
-const SANDBOX_STATE = "codex/sandbox-state"
-const SANDBOX_LAUNCHER = "codex/sandbox-launcher"
+const VERSION = "1.2.0-alpha.2"
 const tools = [
   { name: "flowgraph_list", description: "Discover project workflows and Codex agent profiles.", inputSchema: { type: "object", properties: {}, additionalProperties: false } },
   { name: "flowgraph_setup", description: "Create the FlowGraph starter workflow and missing developer and reviewer profiles without replacing existing files.", inputSchema: { type: "object", properties: {}, additionalProperties: false } },
@@ -49,19 +47,9 @@ function clientRequest(method: string, params: Message, timeoutMs = 120_000): Pr
   })
 }
 
-function projectPathFromSandboxState(value: unknown): string {
-  if (!value || typeof value !== "object") throw new Error("FlowGraph could not verify the open project. Update Codex CLI to version 0.172.0 or later and reopen the project.")
-  const cwd = (value as Message).sandboxCwd
-  if (typeof cwd !== "string") throw new Error("FlowGraph could not read the open project path from Codex. Reopen the project in Codex Desktop and try again.")
-  if (cwd.startsWith("file:")) return fileURLToPath(cwd)
-  if (!path.isAbsolute(cwd)) throw new Error("FlowGraph received an unverified project path from Codex and stopped safely.")
-  return path.normalize(cwd)
-}
-
-async function executionContext(metadata: Message | undefined): Promise<ExecutionContext> {
-  const projectPath = projectPathFromSandboxState(metadata?.[SANDBOX_STATE])
-  const launcher = metadata?.[SANDBOX_LAUNCHER]
-  const codex = launcher && typeof launcher === "object" ? launcher.codexExecutable : undefined
+async function executionContext(params: Message | undefined): Promise<ExecutionContext> {
+  const { projectPath, codexExecutable } = projectContextFromToolParams(params)
+  const codex = codexExecutable
   if (typeof codex !== "string" || !path.isAbsolute(codex)) {
     throw new Error("FlowGraph needs Codex 0.172.0 or later to provide its verified local runtime. Update Codex and reopen this project.")
   }
@@ -118,8 +106,8 @@ async function createRuntime(context: ExecutionContext): Promise<FlowgraphRuntim
   }
 }
 
-async function runtimeFor(metadata: Message | undefined): Promise<FlowgraphRuntime> {
-  const context = await executionContext(metadata)
+async function runtimeFor(params: Message | undefined): Promise<FlowgraphRuntime> {
+  const context = await executionContext(params)
   let pending = runtimes.get(context.projectID)
   if (!pending) {
     pending = createRuntime(context)
@@ -279,7 +267,7 @@ async function handle(message: Message): Promise<void> {
     clientCapabilities = message.params?.capabilities ?? {}
     reply(message.id, {
       protocolVersion: message.params?.protocolVersion ?? "2024-11-05",
-      capabilities: { tools: {}, extensions: { [SANDBOX_STATE]: {}, [SANDBOX_LAUNCHER]: {} } },
+      capabilities: CODEX_MCP_CAPABILITIES,
       serverInfo: { name: "flowgraph", version: VERSION },
     })
     return
@@ -289,7 +277,7 @@ async function handle(message: Message): Promise<void> {
   if (message.method === "tools/list") { reply(message.id, { tools }); return }
   if (message.method === "tools/call") {
     try {
-      const runtime = await runtimeFor(message.params?._meta)
+      const runtime = await runtimeFor(message.params)
       reply(message.id, await callTool(String(message.params?.name), message.params?.arguments ?? {}, runtime))
     } catch (error) {
       reply(message.id, text({ error: error instanceof Error ? error.message : String(error) }, true))

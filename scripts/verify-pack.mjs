@@ -123,8 +123,10 @@ try {
   assert.equal("flowgraph-codex" in installedPackage.bin, false, "development-oriented Codex installer must not be exposed as a bin")
   const pluginManifest = JSON.parse(readFileSync(path.join(installedDir, "plugin.json"), "utf8"))
   const mcpManifest = JSON.parse(readFileSync(path.join(installedDir, "mcp.json"), "utf8"))
+  const marketplaceManifest = JSON.parse(readFileSync(path.join(root, ".agents", "plugins", "marketplace.json"), "utf8"))
   assert.equal(pluginManifest.name, "flowgraph")
   assert.equal(pluginManifest.version, VERSION)
+  assert.equal(marketplaceManifest.plugins.find((plugin) => plugin.name === "flowgraph")?.source.version, VERSION)
   assert.equal(pluginManifest.extensions["com.openai"].interface.displayName, "FlowGraph")
   assert.equal(pluginManifest.extensions["com.openai"].interface.developerName, "Alvaro Lorente")
   assert.equal(mcpManifest.mcpServers.flowgraph.command, "node")
@@ -204,6 +206,7 @@ import { spawn } from "node:child_process"
 import { existsSync, readFileSync } from "node:fs"
 import path from "node:path"
 import { createInterface } from "node:readline"
+import { pathToFileURL } from "node:url"
 const [server, codex, project, codexHome, pluginRoot] = process.argv.slice(2)
 const child = spawn(process.execPath, [server], { cwd: project, env: { ...process.env, CODEX_HOME: codexHome, FLOWGRAPH_PLUGIN_ID: "flowgraph@flowgraph-alpha", FLOWGRAPH_PLUGIN_ROOT: pluginRoot }, stdio: ["pipe", "pipe", "inherit"] })
 const reader = createInterface({ input: child.stdout })
@@ -222,17 +225,18 @@ try {
   child.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) + String.fromCharCode(10))
   const listed = await request("tools/list")
   assert.ok(listed.tools.some((tool) => tool.name === "flowgraph_run"))
-  assert.ok(initialized.capabilities.extensions["codex/sandbox-state"])
-  assert.ok(initialized.capabilities.extensions["codex/sandbox-launcher"])
+  assert.ok(initialized.capabilities.experimental["codex/sandbox-state"])
+  assert.ok(initialized.capabilities.experimental["codex/sandbox-state-meta"])
+  assert.equal(initialized.capabilities.experimental["codex/sandbox-launcher"], undefined)
   const result = await request("tools/call", { name: "flowgraph_list", arguments: {}, _meta: {
-    "codex/sandbox-state": { sandboxCwd: project },
+    "codex/sandbox-state-meta": { sandboxCwd: pathToFileURL(project).href },
     "codex/sandbox-launcher": { codexExecutable: codex },
   } })
   const value = JSON.parse(result.content[0].text)
   assert.ok(value.workflows.some((workflow) => workflow.id === "sample"))
   assert.ok(value.agents.some((agent) => agent.id === "developer"))
   const setup = await request("tools/call", { name: "flowgraph_setup", arguments: {}, _meta: {
-    "codex/sandbox-state": { sandboxCwd: project },
+    "codex/sandbox-state-meta": { sandboxCwd: pathToFileURL(project).href },
     "codex/sandbox-launcher": { codexExecutable: codex },
   } })
   const setupResult = JSON.parse(setup.content[0].text)
@@ -242,7 +246,7 @@ try {
   assert.ok(existsSync(path.join(project, ".codex/agents/reviewer.toml")))
   assert.ok(existsSync(path.join(project, ".flowgraph/workflows/development.yaml")))
   const setupAgain = await request("tools/call", { name: "flowgraph_setup", arguments: {}, _meta: {
-    "codex/sandbox-state": { sandboxCwd: project },
+    "codex/sandbox-state-meta": { sandboxCwd: pathToFileURL(project).href },
     "codex/sandbox-launcher": { codexExecutable: codex },
   } })
   assert.deepEqual(JSON.parse(setupAgain.content[0].text).created, [])

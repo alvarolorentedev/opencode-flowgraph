@@ -1,9 +1,9 @@
 # Install FlowGraph Alpha
 
 FlowGraph Alpha runs locally in Codex Desktop and uses the same versioned
-workflow runtime as the OpenCode npm plugin. Version `1.2.0-alpha.1` is
-published on npm under the `alpha` tag and is listed by the Git-backed
-**FlowGraph Alpha** marketplace.
+workflow runtime as the OpenCode npm plugin. The Git-backed **FlowGraph Alpha**
+marketplace pins version `1.2.0-alpha.2`; matching version tags publish to npm's
+`alpha` tag through the repository's release workflow.
 
 ## Requirements
 
@@ -19,7 +19,7 @@ FlowGraph does not require Bun or a FlowGraph source checkout.
 In Terminal, register the FlowGraph GitHub marketplace at the alpha tag:
 
 ```sh
-codex plugin marketplace add alvarolorentedev/opencode-flowgraph --ref v1.2.0-alpha.1
+codex plugin marketplace add alvarolorentedev/opencode-flowgraph --ref v1.2.0-alpha.2
 ```
 
 This adds the Git-backed marketplace catalog to Codex. FlowGraph itself is
@@ -68,9 +68,21 @@ workspace. The FlowGraph alpha's mobile path has not yet been device-validated.
 
 ## Update or uninstall
 
-- **Refresh the marketplace:** `codex plugin marketplace upgrade flowgraph-alpha`
-- **Install a newer alpha:** open **Plugins Directory → FlowGraph Alpha** and
-  choose **Update** for FlowGraph.
+- **Move from alpha.1 to alpha.2:** replace the marketplace snapshot pinned to
+  the old tag and reinstall FlowGraph:
+
+  ```sh
+  codex plugin remove flowgraph@flowgraph-alpha
+  codex plugin marketplace remove flowgraph-alpha
+  codex plugin marketplace add alvarolorentedev/opencode-flowgraph --ref v1.2.0-alpha.2
+  codex plugin add flowgraph@flowgraph-alpha
+  ```
+
+  Reopen a project conversation so Codex starts a fresh MCP connection, then
+  ask FlowGraph to list the workflows and agents.
+
+- **Refresh a marketplace already pinned to alpha.2:**
+  `codex plugin marketplace upgrade flowgraph-alpha`.
 - **Uninstall:** open **Plugins Directory → Installed**, select FlowGraph, and
   choose **Remove**.
 
@@ -87,7 +99,7 @@ OpenCode keeps the standard npm plugin experience. Pin the alpha in
 ```jsonc
 {
   "$schema": "https://opencode.ai/config.json",
-  "plugins": ["@alvarolorentedev/opencode-flowgraph@1.2.0-alpha.1"]
+  "plugins": ["@alvarolorentedev/opencode-flowgraph@1.2.0-alpha.2"]
 }
 ```
 
