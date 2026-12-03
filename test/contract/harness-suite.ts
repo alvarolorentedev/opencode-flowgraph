@@ -6,7 +6,7 @@ import type { HarnessAdapter, HarnessCapabilities } from "../../src/execution/ha
 import type { InvocationRegistry } from "../../src/execution/report-intake.js"
 import type { ReportIntake } from "../../src/execution/report-intake.js"
 import type { WorkflowRunner } from "../../src/execution/runner.js"
-import { NotResumableError } from "../../src/execution/runner.js"
+import { AmbiguousResumeError, NotResumableError } from "../../src/execution/runner.js"
 import type { WorkflowStore } from "../../src/state/store.js"
 import type { NodeResult } from "../../src/workflow/schema.js"
 import { parseWorkflowSource } from "../../src/workflow/loader.js"
@@ -120,10 +120,11 @@ nodes:
 
 const slow = `version: 1
 name: slow
-entry: developer
-limits: { max_steps: 2, node_timeout_seconds: 1 }
+entry: prep
+limits: { max_steps: 4, timeout_seconds: 60, node_timeout_seconds: 1 }
 nodes:
-  developer: { agent: developer, next: complete }
+  prep: { agent: developer, next: work }
+  work: { agent: developer, next: complete }
 `
 
 const single = `version: 1
@@ -333,22 +334,49 @@ nodes:
       expect(step?.status).toBe("interrupted")
     })
 
-    it("fails an active node at its timeout without re-prompting", async () => {
+    it("requires confirmation to retry a timed-out node in a fresh session", async () => {
       const { store, runner, harness } = create({
-        scenario: () => ({ delayMs: 60_000 }),
-        now: () => Date.now(),
+        scenario: (input, count) => input.nodeID === "work" && count === 1
+          ? {
+              delayMs: 60_000,
+              usage: { input: 41, output: 13, reasoning: 0, cacheRead: 0, cacheWrite: 0, costUSD: 0.02, estimated: true, enforced: false, source: "provider_reported", complete: true },
+              audit: { toolCalls: [{ name: "shell", status: "completed", at: 1_500, mutating: true, nativeID: "timeout-shell" }], mutatingToolCalls: 1 },
+            }
+          : { report: { outcome: "done", summary: input.nodeID === "prep" ? "preserved preparation" : "finished", feedback: "", evidence: [] } },
       })
       const run = await store.createRun(makeRunRecord({
         workflowID: "slow",
         workflowSnapshot: parsed(slow, "slow"),
-        maxSteps: 2,
-        nextNode: "developer",
+        maxSteps: 4,
+        nextNode: "prep",
         deadlineAt: Date.now() + 60_000,
       }))
       await runner.start("prj_1", run.runID)
-      const final = await waitForRun(store, "prj_1", run.runID, (item) => item.status === "failed", 6_000)
-      expect(final.failure?.code).toBe("node_timeout")
-      expect((harness as { prompts?: unknown[] }).prompts).toHaveLength(1)
+      const active = await waitForRun(store, "prj_1", run.runID, (item) => item.activeStep?.nodeID === "work")
+      await store.mutateRun("prj_1", run.runID, active.revision, (draft) => {
+        draft.execution!.branches.find((branch) => branch.active?.nodeID === "work")!.active!.startedAt = 0
+      })
+      const blocked = await waitForRun(store, "prj_1", run.runID, (item) => item.status === "blocked")
+      expect(blocked.blocker?.type).toBe("node_interrupted")
+      const timedOut = await store.getStep("prj_1", run.runID, blocked.steps.find((step) => step.nodeID === "work")!.stepID)
+      expect(timedOut).toMatchObject({ status: "interrupted", usage: { input: 41, output: 13 }, audit: { mutatingToolCalls: 1 } })
+      await expect(runner.resume("prj_1", run.runID, blocked.revision, "timeout-no-confirm", false))
+        .rejects.toBeInstanceOf(AmbiguousResumeError)
+
+      await runner.resume("prj_1", run.runID, blocked.revision, "timeout-confirm", true)
+      const final = await waitForRun(store, "prj_1", run.runID, (item) => item.status === "completed")
+      const prompts = (harness as unknown as { prompts: Array<{ nodeID: string; sessionID: string; text: string }> }).prompts
+      const workPrompts = prompts.filter((prompt) => prompt.nodeID === "work")
+      expect(final.steps.filter((step) => step.nodeID === "prep")).toHaveLength(1)
+      expect(final.steps.filter((step) => step.nodeID === "work").map((step) => step.status)).toEqual(["abandoned", "completed"])
+      expect(final.runSessionID).toBe(run.runSessionID)
+      expect(final.project.directory).toBe(run.project.directory)
+      expect(prompts.filter((prompt) => prompt.nodeID === "prep")).toHaveLength(1)
+      expect(workPrompts).toHaveLength(2)
+      expect(workPrompts[0]!.sessionID).not.toBe(workPrompts[1]!.sessionID)
+      expect(workPrompts[1]!.text).toContain("preserved preparation")
+      expect(final.usage.input).toBeGreaterThan(41)
+      expect(final.audit.mutatingToolCalls).toBe(1)
     })
 
     it("blocks a node that finished after restart without a report", async () => {

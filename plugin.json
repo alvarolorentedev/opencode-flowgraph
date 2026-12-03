@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "flowgraph",
-  "version": "1.2.0-alpha.4",
+  "version": "1.2.0-alpha.5",
   "description": "Run and supervise multi-agent workflows in Codex Desktop.",
   "author": {
     "name": "Alvaro Lorente",

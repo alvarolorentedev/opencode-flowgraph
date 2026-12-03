@@ -130,7 +130,7 @@ nodes:
 |---|---|---|
 | `max_steps` | required | Agent executions and human decisions, including repetitions |
 | `timeout_seconds` | `3600` | Wall-clock run deadline |
-| `node_timeout_seconds` | unset | Bound for one node; the runner interrupts its session on timeout |
+| `node_timeout_seconds` | unset | Bound for one node; timeout interrupts the native session and blocks for an explicitly confirmed retry |
 | `max_result_retries` | `2` | Correction turns after a missing report |
 | `max_recovery_attempts` | `3` | Restart reconciliation attempts |
 | `max_repeat_transitions` | `5` | Stops a repeated transition sequence that makes no progress |

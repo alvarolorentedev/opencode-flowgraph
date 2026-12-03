@@ -20,7 +20,7 @@ import {
   latestRunID,
 } from "./graph-view.js"
 
-const VERSION = "1.2.0-alpha.4"
+const VERSION = "1.2.0-alpha.5"
 const tools = [
   { name: "flowgraph_list", description: "Discover project workflows and Codex agent profiles.", inputSchema: { type: "object", properties: {}, additionalProperties: false } },
   { name: "flowgraph_setup", description: "Create the FlowGraph starter workflow and missing developer and reviewer profiles without replacing existing files.", inputSchema: { type: "object", properties: {}, additionalProperties: false } },

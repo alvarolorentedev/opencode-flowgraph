@@ -290,6 +290,7 @@ completion state cannot be proven.
 | Native terminal state unknown | `inspect` returns `unknown` or idle without an outcome | Block `ambiguous_node` after the recovery grace | Retry the node |
 | Native failure | `inspect` returns `failed` | Fail with `native_failure` | Retry automatically |
 | Interrupted or cancelled | `inspect` returns `interrupted`/`cancelled` | Block `node_interrupted`; retry only with `confirmRetry` | Re-prompt automatically |
+| Node timeout | The engine's node deadline expires while execution is active | Cancel, then inspect; block as `node_interrupted` when stopped or `ambiguous_node` when stop is unconfirmed. Retry only with `confirmRetry`; the absolute workflow deadline is unchanged | Retry before termination is confirmed or reset the run deadline |
 | Missing admission after restart | `submissionState` returns `not_admitted` | Abandon the prepared step and admit it again | Send a second prompt in the old session |
 
 `test/execution/runner.test.ts` and the contract suite cover these transitions.

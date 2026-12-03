@@ -718,6 +718,41 @@ nodes:
     expect(failed.audit).toEqual(runAudit)
   })
 
+  it("does not reset the absolute run deadline on a confirmed timeout retry", async () => {
+    const timed = single.replace("node_timeout_seconds: 30", "node_timeout_seconds: 1")
+    const { store, native, runner } = setup(() => ({ delayMs: 10_000, usage, audit }))
+    const run = await createRun(store, {}, timed)
+    await runner.start("prj_1", run.runID)
+    const active = await waitForRun(store, "prj_1", run.runID, (item) => item.activeStep !== null)
+    await store.mutateRun("prj_1", run.runID, active.revision, (draft) => {
+      draft.execution!.branches[0]!.active!.startedAt = 0
+    })
+    const blocked = await waitForRun(store, "prj_1", run.runID, (item) => item.status === "blocked")
+    expect(blocked.blocker?.type).toBe("node_interrupted")
+    await store.mutateRun("prj_1", run.runID, blocked.revision, (draft) => { draft.deadlineAt = 0 })
+    await runner.resume("prj_1", run.runID, (await store.getRun("prj_1", run.runID))!.revision, "timeout-after-deadline", true)
+    const failed = await waitForRun(store, "prj_1", run.runID, (item) => item.status === "failed")
+    expect(failed.failure?.code).toBe("run_timeout")
+    expect(failed.deadlineAt).toBe(0)
+    expect(native.prompts).toHaveLength(1)
+  })
+
+  it("reconciles a successful report that races timeout cancellation", async () => {
+    const timed = single.replace("node_timeout_seconds: 30", "node_timeout_seconds: 1")
+    const { store, native, runner } = setup(() => ({ delayMs: 10_000, completeOnCancel: report, usage, audit }))
+    const run = await createRun(store, {}, timed)
+    await runner.start("prj_1", run.runID)
+    const active = await waitForRun(store, "prj_1", run.runID, (item) => item.activeStep !== null)
+    await store.mutateRun("prj_1", run.runID, active.revision, (draft) => {
+      draft.execution!.branches[0]!.active!.startedAt = 0
+    })
+    const completed = await waitForRun(store, "prj_1", run.runID, (item) => item.status === "completed")
+    expect(native.prompts).toHaveLength(1)
+    expect(completed.steps.map((step) => step.status)).toEqual(["completed"])
+    expect(completed.usage).toEqual(usage)
+    expect(completed.audit).toEqual(runAudit)
+  })
+
   it("fails closed when repeated recovery exceeds max_recovery_attempts", async () => {
     const limited = single.replace("node_timeout_seconds: 30", "node_timeout_seconds: 30, max_recovery_attempts: 0")
     const { store, native, runner, newRunner } = setup(() => ({ unknownTerminal: true, usage, audit }))
@@ -809,12 +844,13 @@ nodes:
     await store.mutateRun("prj_1", run.runID, active.revision, (draft) => {
       draft.execution!.branches[0]!.active!.startedAt = 0
     })
-    const failed = await waitForRun(store, "prj_1", run.runID, (item) => item.status === "failed")
-    const step = await store.getStep("prj_1", run.runID, failed.steps[0]!.stepID)
-    expect(failed.failure?.code).toBe("node_timeout")
-    expect(step).toMatchObject({ status: "ambiguous", error: { code: "background_work_uncontrolled" }, usage, audit })
-    expect(failed.blocker?.message).toMatch(/background terminal/)
-    expect(failed.activeStep?.stepID).toBe(active.activeStep!.stepID)
+    const blocked = await waitForRun(store, "prj_1", run.runID, (item) => item.status === "blocked")
+    const step = await store.getStep("prj_1", run.runID, blocked.steps[0]!.stepID)
+    expect(blocked.failure).toBeNull()
+    expect(blocked.blocker?.type).toBe("ambiguous_node")
+    expect(step).toMatchObject({ status: "ambiguous", usage, audit })
+    expect(blocked.blocker?.message).toMatch(/background terminal/)
+    expect(blocked.activeStep?.stepID).toBe(active.activeStep!.stepID)
   })
 
   it("marks a cancelled node ambiguous when background cleanup fails", async () => {
@@ -1227,10 +1263,11 @@ nodes:
     await store.mutateRun("prj_1", run.runID, active.revision, (draft) => {
       draft.execution!.branches[0]!.active!.startedAt = 0
     })
-    const failed = await waitForRun(store, "prj_1", run.runID, (item) => item.status === "failed")
-    const step = await store.getStep("prj_1", run.runID, failed.steps[0]!.stepID)
-    expect(failed.failure?.code).toBe("node_timeout")
-    expect(step).toMatchObject({ status: "ambiguous", error: { code: "native_cleanup_unconfirmed" } })
+    const blocked = await waitForRun(store, "prj_1", run.runID, (item) => item.status === "blocked")
+    const step = await store.getStep("prj_1", run.runID, blocked.steps[0]!.stepID)
+    expect(blocked.failure).toBeNull()
+    expect(blocked.blocker?.type).toBe("ambiguous_node")
+    expect(step).toMatchObject({ status: "ambiguous", usage, audit })
   })
 
   it("preserves accounting for a failed branch while cancelling its sibling", async () => {

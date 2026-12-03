@@ -2,7 +2,7 @@
 
 FlowGraph Alpha runs locally in Codex Desktop and uses the same versioned
 workflow runtime as the OpenCode npm plugin. The Git-backed **FlowGraph Alpha**
-marketplace pins version `1.2.0-alpha.4`; matching version tags publish to npm's
+marketplace pins version `1.2.0-alpha.5`; matching version tags publish to npm's
 `alpha` tag through the repository's release workflow.
 
 ## Requirements
@@ -19,7 +19,7 @@ FlowGraph does not require Bun or a FlowGraph source checkout.
 In Terminal, register the FlowGraph GitHub marketplace at the alpha tag:
 
 ```sh
-codex plugin marketplace add alvarolorentedev/opencode-flowgraph --ref v1.2.0-alpha.4
+codex plugin marketplace add alvarolorentedev/opencode-flowgraph --ref v1.2.0-alpha.5
 ```
 
 This adds the Git-backed marketplace catalog to Codex. FlowGraph itself is
@@ -92,7 +92,7 @@ workspace. The FlowGraph alpha's mobile path has not yet been device-validated.
   ```sh
   codex plugin remove flowgraph@flowgraph-alpha
   codex plugin marketplace remove flowgraph-alpha
-  codex plugin marketplace add alvarolorentedev/opencode-flowgraph --ref v1.2.0-alpha.4
+  codex plugin marketplace add alvarolorentedev/opencode-flowgraph --ref v1.2.0-alpha.5
   codex plugin add flowgraph@flowgraph-alpha
   ```
 
@@ -117,7 +117,7 @@ OpenCode keeps the standard npm plugin experience. Pin the alpha in
 ```jsonc
 {
   "$schema": "https://opencode.ai/config.json",
-  "plugins": ["@alvarolorentedev/opencode-flowgraph@1.2.0-alpha.4"]
+  "plugins": ["@alvarolorentedev/opencode-flowgraph@1.2.0-alpha.5"]
 }
 ```
 

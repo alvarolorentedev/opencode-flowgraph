@@ -119,6 +119,7 @@ type Observation =
   | { type: "correction"; observation: NativeObservation }
   | { type: "completed"; step: StepRecord & { result: NonNullable<StepRecord["result"]> } }
   | { type: "failed"; failure: FailureInfo; observation?: NativeObservation }
+  | { type: "timeout" }
   | { type: "blocked"; blocker: Blocker; observation?: NativeObservation }
 
 const TERMINAL = new Set<RunStatus>(["completed", "failed", "cancelled"])
@@ -611,21 +612,21 @@ export class WorkflowRunner {
 
     const limits = definitionOf(run, branch.workflowID).limits
     const nodeLimit = limits.node_timeout_seconds ?? Math.min(900, limits.timeout_seconds)
-    if (this.now() >= active.startedAt + nodeLimit * 1_000) {
-      return { type: "failed", failure: { code: "node_timeout", message: `node "${nodeID}" exceeded its ${nodeLimit}s timeout`, nodeID, stepID } }
-    }
+    const timedOut = this.now() >= active.startedAt + nodeLimit * 1_000
 
-    const permissions = await this.harness.pendingPermissions(sessionID).catch(() => ({ state: "unknown" as const }))
-    if (permissions.state === "unknown") {
-      return blocked("ambiguous_node", `could not determine pending permissions for node "${nodeID}"`)
-    }
-    if (permissions.state === "pending") {
-      const items = permissions.items.slice(0, 50)
-      const previous = branch.permissions ?? []
-      if (items.length !== previous.length || items.some((item, index) => item.requestID !== previous[index]?.requestID)) {
-        return { type: "permissions", permissions: items }
+    if (!timedOut) {
+      const permissions = await this.harness.pendingPermissions(sessionID).catch(() => ({ state: "unknown" as const }))
+      if (permissions.state === "unknown") {
+        return blocked("ambiguous_node", `could not determine pending permissions for node "${nodeID}"`)
       }
-      return
+      if (permissions.state === "pending") {
+        const items = permissions.items.slice(0, 50)
+        const previous = branch.permissions ?? []
+        if (items.length !== previous.length || items.some((item, index) => item.requestID !== previous[index]?.requestID)) {
+          return { type: "permissions", permissions: items }
+        }
+        return
+      }
     }
 
     let snapshot: ExecutionSnapshot
@@ -634,6 +635,7 @@ export class WorkflowRunner {
     } catch (error) {
       // Keep the step observable and accounting intact; an unavailable native
       // session is ambiguous, not a confirmed failure or zero usage.
+      if (timedOut) return { type: "timeout" }
       return blocked(
         "ambiguous_node",
         `node "${nodeID}" could not be inspected: ${errorMessage(error)}`,
@@ -641,12 +643,16 @@ export class WorkflowRunner {
       )
     }
 
-    const background = this.backgroundBlocker(snapshot, active)
-    if (background) return { type: "blocked", blocker: background, observation: snapshot }
     if (isStale(snapshot, active)) {
       // A terminal snapshot from before this prompt is stale.
+      if (timedOut) return { type: "timeout" }
       return
     }
+    if (timedOut && (snapshot.state === "running" || snapshot.state === "starting" || snapshot.state === "unknown")) {
+      return { type: "timeout" }
+    }
+    const background = this.backgroundBlocker(snapshot, active)
+    if (background) return { type: "blocked", blocker: background, observation: snapshot }
     if (snapshot.state === "running" || snapshot.state === "starting") {
       if (recovering && Date.now() - recoveredAt >= this.options.recoveryGraceMs) {
         return blocked("ambiguous_node", `node "${nodeID}" did not report a terminal outcome after restart`, snapshot)
@@ -763,6 +769,58 @@ export class WorkflowRunner {
         }
         await this.fail(run, observation.failure)
         return
+      }
+      case "timeout": {
+        const inspectCurrent = async () => {
+          const snapshot = await this.harness.inspect(active.sessionID).catch(() => undefined)
+          return isStale(snapshot, active) ? undefined : snapshot
+        }
+        let snapshot = await inspectCurrent()
+        if (!isStopped(snapshot)) {
+          await this.harness.cancel(active.sessionID).catch(() => false)
+          snapshot = (await inspectCurrent()) ?? snapshot
+        }
+        const background = snapshot === undefined ? undefined : this.backgroundBlocker(snapshot, active)
+        if (background !== undefined) {
+          return this.applyObservation(run, branch, active, { type: "blocked", blocker: background, observation: snapshot })
+        }
+        if (snapshot?.state === "succeeded") {
+          const report = await this.store.getReport(projectID, run.runID, active.stepID)
+          if (report?.sessionID === active.sessionID) {
+            const existing = await this.store.getStep(projectID, run.runID, active.stepID)
+            const step = {
+              ...stepRecord(run, active, snapshot, true, existing),
+              status: "completed" as const,
+              result: report.result,
+              nativeOutcome: "succeeded" as const,
+              completedAt: snapshot.finishedAt ?? this.now(),
+            }
+            return this.applyObservation(run, branch, active, { type: "completed", step })
+          }
+          return this.applyObservation(run, branch, active, {
+            type: "blocked",
+            blocker: {
+              type: "missing_report",
+              message: `node "${active.nodeID}" succeeded around its timeout without a structured report`,
+              since: this.now(), nodeID: active.nodeID, stepID: active.stepID,
+            },
+            observation: snapshot,
+          })
+        }
+        if (snapshot?.state === "failed") {
+          return this.applyObservation(run, branch, active, { type: "failed", observation: snapshot, failure: {
+            code: "native_failure", message: errorMessage(snapshot.error?.message, "native agent execution failed"),
+            nodeID: active.nodeID, stepID: active.stepID, nativeErrorType: snapshot.error?.type,
+          } })
+        }
+        const stopped = isStopped(snapshot)
+        return this.applyObservation(run, branch, active, { type: "blocked", blocker: {
+          type: stopped ? "node_interrupted" : "ambiguous_node",
+          message: stopped
+            ? `node "${active.nodeID}" exceeded its timeout and was interrupted; resume with explicit confirmation to retry it`
+            : `node "${active.nodeID}" exceeded its timeout but native execution could not be confirmed stopped`,
+          since: this.now(), nodeID: active.nodeID, stepID: active.stepID,
+        }, ...(snapshot === undefined ? {} : { observation: snapshot }) })
       }
       case "blocked": {
         const existing = await this.store.getStep(projectID, run.runID, active.stepID)

@@ -248,6 +248,7 @@ Harness identity remains outside `RunRecord`. Newer builds add only optional fie
 Portable recovery remains conservative:
 - A succeeded node without a report blocks with `missing_report`; it is never re-prompted automatically.
 - An unknown admission, permission, or terminal state blocks.
+- A node timeout cancels and inspects the native session; a confirmed stop blocks as `node_interrupted` and requires an explicit retry confirmation, while an unconfirmed stop remains `ambiguous_node`. The absolute run deadline is preserved across retry.
 - `resume` refuses when permission state cannot be confirmed unless the user explicitly confirms a retry; confirmed retry cancels and verifies the affected execution stopped before abandoning it.
 - A foreign harness’s run is read-only and cannot be resumed or controlled.
 - A user pause drain is not restart reconciliation and does not consume `max_recovery_attempts`; an interrupted or retried pause stays `pausing`.
