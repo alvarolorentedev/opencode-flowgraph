@@ -33,6 +33,8 @@ describe("WorkflowRepository", () => {
     const repo = new WorkflowRepository(project)
     const created = await repo.save("sample", valid, null)
     expect(created.id).toBe("sample")
+    expect(repo.relativeRoot).toBe(".flowgraph")
+    expect(await fs.readFile(path.join(project, ".flowgraph", "sample.yaml"), "utf8")).toBe(valid)
 
     const read = await repo.read("sample")
     expect(read.hash).toBe(created.hash)
@@ -63,7 +65,7 @@ describe("WorkflowRepository", () => {
     const project = await tempProject()
     const root = path.join(project, ".opencode", "workflows")
     await fs.mkdir(root, { recursive: true })
-    const repo = new WorkflowRepository(project)
+    const repo = new WorkflowRepository(project, { root: ".opencode/workflows" })
     await expect(repo.read("../escape")).rejects.toMatchObject({ code: "invalid_workflow_id" })
 
     const outside = path.join(project, "outside.yaml")
@@ -77,7 +79,7 @@ describe("WorkflowRepository", () => {
 
   it("rejects directories at workflow file paths for read, save, and delete", async () => {
     const project = await tempProject()
-    const root = path.join(project, ".flowgraph", "workflows")
+    const root = path.join(project, ".flowgraph")
     await fs.mkdir(path.join(root, "sample.yaml"), { recursive: true })
     const repo = new WorkflowRepository(project)
 
@@ -100,7 +102,7 @@ describe("WorkflowRepository", () => {
     const project = await tempProject()
     const repo = new WorkflowRepository(project)
     await repo.save("sample", valid, null)
-    const file = await fs.realpath(path.join(project, ".flowgraph", "workflows", "sample.yaml"))
+    const file = await fs.realpath(path.join(project, ".flowgraph", "sample.yaml"))
     const realpath = fs.realpath.bind(fs)
     vi.spyOn(fs, "realpath").mockImplementation((async (...args: Parameters<typeof fs.realpath>) => {
       if (String(args[0]) === file) {
@@ -116,7 +118,7 @@ describe("WorkflowRepository", () => {
     const project = await tempProject()
     const repo = new WorkflowRepository(project)
     await repo.save("sample", valid, null)
-    const file = await fs.realpath(path.join(project, ".flowgraph", "workflows", "sample.yaml"))
+    const file = await fs.realpath(path.join(project, ".flowgraph", "sample.yaml"))
     const realpath = fs.realpath.bind(fs)
     const realpathSpy = vi.spyOn(fs, "realpath").mockImplementation((async (...args: Parameters<typeof fs.realpath>) => {
       if (String(args[0]) === file) {

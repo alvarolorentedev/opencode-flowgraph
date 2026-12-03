@@ -49,7 +49,7 @@ describe("workflow tool hooks", () => {
       /protected configuration path "\.opencode"/,
     )
     expect(() => hook(event("write", { path: "opencode.json", content: "{}" }))).toThrow(/protected configuration path/)
-    expect(() => hook(event("write", { path: ".flowgraph/workflows/development.yaml", content: "" }))).toThrow(
+    expect(() => hook(event("write", { path: ".flowgraph/development.yaml", content: "" }))).toThrow(
       /protected configuration path "\.flowgraph"/,
     )
     expect(() => hook(event("write", { path: ".flowgraph/state/record.json", content: "" }))).toThrow(

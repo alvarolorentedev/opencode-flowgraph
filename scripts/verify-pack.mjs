@@ -114,7 +114,7 @@ try {
   assert.equal(installedPackage.version, VERSION, "installed package version differs from the source package")
   assert.equal(installedPackage.engines?.bun, undefined, "end users must not need Bun to install the package")
 
-  for (const file of ["index.ts", "rpc.ts", "src/index.ts", "dist/core.js", "dist/runtime.js", "dist/storage.js", "dist/cli.js", "dist/codex-mcp.js", "plugin.json", "mcp.json", "skills/flowgraph/SKILL.md", "skills/flowgraph-setup/SKILL.md", "assets/flowgraph-icon.png", "examples/codex/workflows/development.yaml", "examples/codex/agents/developer.toml", "examples/codex/agents/reviewer.toml", "dist/gui-experimental.cjs"]) {
+  for (const file of ["index.ts", "rpc.ts", "src/index.ts", "dist/core.js", "dist/runtime.js", "dist/storage.js", "dist/cli.js", "dist/codex-mcp.js", "plugin.json", "mcp.json", "skills/flowgraph/SKILL.md", "skills/flowgraph-setup/SKILL.md", "assets/flowgraph-icon.png", "examples/.flowgraph/development.yaml", "examples/codex/.flowgraph/development.yaml", "examples/codex/agents/developer.toml", "examples/codex/agents/reviewer.toml", "dist/gui-experimental.cjs"]) {
     assert.ok(existsSync(path.join(installedDir, file)), `installed package is missing ${file}`)
   }
   for (const forbidden of ["spikes", "spikes/codex-m3", "spikes/codex-m4", "codex-plugin", "scripts", "scripts/install-codex-plugin.mjs"]) {
@@ -177,9 +177,9 @@ console.log(JSON.stringify({ resolved }))
   const mcpProject = path.join(staging, "codex-mcp-project")
   const codexHome = path.join(staging, "codex-home")
   mkdirSync(codexHome, { recursive: true })
-  mkdirSync(path.join(mcpProject, ".flowgraph", "workflows"), { recursive: true })
+  mkdirSync(path.join(mcpProject, ".flowgraph"), { recursive: true })
   mkdirSync(path.join(mcpProject, ".codex", "agents"), { recursive: true })
-  writeFileSync(path.join(mcpProject, ".flowgraph", "workflows", "sample.yaml"), `version: 1
+  writeFileSync(path.join(mcpProject, ".flowgraph", "sample.yaml"), `version: 1
 name: sample
 entry: developer
 limits: { max_steps: 1 }
@@ -258,11 +258,11 @@ try {
     "codex/sandbox-launcher": { codexExecutable: codex },
   } })
   const setupResult = JSON.parse(setup.content[0].text)
-  assert.ok(setupResult.created.includes(".flowgraph/workflows/development.yaml"))
+  assert.ok(setupResult.created.includes(".flowgraph/development.yaml"))
   assert.ok(setupResult.alreadyPresent.includes(".codex/agents/developer.toml"))
   assert.match(readFileSync(path.join(project, ".codex/agents/developer.toml"), "utf8"), /Fixture developer/u)
   assert.ok(existsSync(path.join(project, ".codex/agents/reviewer.toml")))
-  assert.ok(existsSync(path.join(project, ".flowgraph/workflows/development.yaml")))
+  assert.ok(existsSync(path.join(project, ".flowgraph/development.yaml")))
   const setupAgain = await request("tools/call", { name: "flowgraph_setup", arguments: {}, _meta: {
     "codex/sandbox-state-meta": { sandboxCwd: pathToFileURL(project).href },
     "codex/sandbox-launcher": { codexExecutable: codex },
@@ -285,9 +285,9 @@ try {
   run(node, [mcpSmoke, path.join(pluginCache, "dist", "codex-mcp.js"), fakeCodex, mcpProject, codexHome, pluginCache], { cwd: project, timeout: 30_000 })
 
   const workflowProject = path.join(project, "workflow-project")
-  mkdirSync(path.join(workflowProject, ".flowgraph", "workflows"), { recursive: true })
+  mkdirSync(path.join(workflowProject, ".flowgraph"), { recursive: true })
   writeFileSync(
-    path.join(workflowProject, ".flowgraph", "workflows", "sample.yaml"),
+    path.join(workflowProject, ".flowgraph", "sample.yaml"),
     `version: 1
 name: sample
 entry: developer

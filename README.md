@@ -11,7 +11,7 @@ FlowGraph is a portable workflow engine with OpenCode and Codex adapters. Both h
 
 ## Codex alpha
 
-FlowGraph `1.2.0-alpha.3` (`@alvarolorentedev/opencode-flowgraph@1.2.0-alpha.3`) packages a Codex Desktop plugin, onboarding skills, and a bundled local MCP server. Alpha.3 fixes Codex correction turns and adds a read-only FlowGraph conversation panel for live workflow progress. Matching version tags publish to npm with provenance and create a GitHub release through the repository's release workflow. See the [customer installation guide](docs/codex-alpha.md) for Desktop, first-run, Remote, OpenCode, update, and removal steps.
+FlowGraph `1.2.0-alpha.4` (`@alvarolorentedev/opencode-flowgraph@1.2.0-alpha.4`) packages a Codex Desktop plugin, onboarding skills, and a bundled local MCP server. Alpha.3 fixes Codex correction turns and adds a read-only FlowGraph conversation panel for live workflow progress; alpha.4 puts reusable workflow definitions directly in `.flowgraph/` across supported harnesses. Matching version tags publish to npm with provenance and create a GitHub release through the repository's release workflow. See the [customer installation guide](docs/codex-alpha.md) for Desktop, first-run, Remote, OpenCode, update, and removal steps.
 
 <img width="400" height="500" alt="Screenshot 2026-11-05 at 12 32 50" src="https://github.com/user-attachments/assets/c94a1795-a283-432c-ae3a-8f51c38f621e" />
 <img width="300" height="500" alt="Screenshot 2026-11-05 at 12 33 17" src="https://github.com/user-attachments/assets/464fbb78-3d71-4853-a4d7-2c4a439233b6" />
@@ -33,7 +33,7 @@ FlowGraph `1.2.0-alpha.3` (`@alvarolorentedev/opencode-flowgraph@1.2.0-alpha.3`)
 You bring two things:
 
 1. **Agents** — native agents owned by the active harness. OpenCode uses Markdown files in `.opencode/agents`; Codex uses TOML profiles in `.codex/agents`.
-2. **A workflow** — a YAML graph in `.flowgraph/workflows/*.yaml`, owned by this plugin. Existing `.opencode/workflows/*.yaml` files keep working.
+2. **A workflow** — a harness-independent YAML graph in `.flowgraph/*.yaml`. Existing workflow definitions remain reusable across OpenCode, Codex, and other supported harnesses.
 
 The plugin validates the graph, then runs one node at a time. Agent nodes use fresh native sessions from the active harness; human nodes wait for a decision. Each node reports an outcome. The validated graph — not the agent — decides where the run goes next. State is checkpointed after every step, so runs can pause and recover without losing completed work.
 
@@ -41,14 +41,15 @@ FlowGraph is split into a portable workflow core and a harness adapter. The core
 
 ### Workflow directory
 
-One resolver is shared by the plugin and the CLI:
+One resolver is shared by the plugin, Codex adapter, and CLI:
 
 1. an explicit workflow directory (`--workflow-dir`);
-2. an existing `.flowgraph/workflows/`;
-3. a legacy `.opencode/workflows/` when the neutral directory does not exist;
-4. otherwise `.flowgraph/workflows/` for new installations.
+2. supported workflow files directly inside `.flowgraph/`;
+3. the previous `.flowgraph/workflows/` directory;
+4. `.opencode/workflows/`;
+5. `.flowgraph/` for new installations.
 
-If both directories exist, `.flowgraph/workflows/` wins and the legacy directory is ignored. Files are never merged or moved automatically; a warning tells you how to move them. See [migration](docs/operations.md#migrating-workflows-to-flowgraphworkflows).
+The existence of `.flowgraph/` alone does not shadow workflows in either old directory; it may contain only runtime state. One directory is selected at a time, definitions are not merged, and a warning identifies legacy or competing definitions. FlowGraph never moves files automatically. See [migration](docs/operations.md#migrating-workflows-to-flowgraph).
 
 ## Onboarding
 
@@ -89,7 +90,7 @@ Review the change. Report findings in severity order.
 
 ### 3. Define a workflow
 
-Create `.flowgraph/workflows/development.yaml` (existing `.opencode/workflows/` files still work):
+Create `.flowgraph/development.yaml` (existing `.flowgraph/workflows/` and `.opencode/workflows/` files still work):
 
 ```yaml
 version: 1
@@ -249,7 +250,7 @@ Mermaid, and validation helpers.
 
 ## Ready-made examples
 
-[`examples/.opencode`](examples/.opencode) contains agents and four workflows you can copy and adapt, including `parallel-review` for forks, joins, and calls.
+[`examples/.opencode`](examples/.opencode) contains OpenCode agent profiles, while [`examples/.flowgraph`](examples/.flowgraph) contains reusable workflows you can copy and adapt, including `parallel-review` for forks, joins, and calls. The Codex-specific profiles and starter workflow are under [`examples/codex`](examples/codex).
 
 ## Documentation
 

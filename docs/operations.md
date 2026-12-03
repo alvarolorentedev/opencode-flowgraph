@@ -52,7 +52,7 @@ v1/workflow-backups/<projectID>/<workflowID>/<hash>
 v1/idem/<projectID>/<sha256(requestID)>
 ```
 
-Workflow definitions are YAML files in `.flowgraph/workflows` (legacy `.opencode/workflows` is used only when the neutral directory is absent). OpenCode runtime checkpoints stay in OpenCode plugin storage and are never written into the repository. The standalone CLI keeps its state in `.flowgraph/state`, which lives inside the checkout and can contain objectives and native session references; add it to `.gitignore`, and do not commit or share it. OpenCode keeps its plugin storage as before.
+Workflow definitions are harness-independent YAML files directly in `.flowgraph/`. The resolver falls back to an existing `.flowgraph/workflows/` directory, then an existing `.opencode/workflows/` directory; the existence of `.flowgraph/` alone never shadows them. OpenCode runtime checkpoints stay in OpenCode plugin storage and are never written into the repository. The standalone CLI keeps its state in `.flowgraph/state`, which lives inside the checkout and can contain objectives and native session references; add it to `.gitignore`, and do not commit or share it. State files and nested directories are not workflow definitions. OpenCode keeps its plugin storage as before.
 
 The `run-harness` sidecar records which adapter created a run. `RunRecord` is unchanged, so existing runs and older binaries remain compatible; older binaries simply ignore the sidecar. No migration is required. A run without a sidecar is a legacy run: OpenCode adopts it; a different adapter refuses to resume it. This prevents one harness from controlling another harness's native sessions. Foreign run views use the stored sidecar and permissions only; they never query the other harness's live session.
 
@@ -60,21 +60,33 @@ Storage has no transactions or compare-and-swap. A host-local file lock protects
 
 The CLI uses the runtime default recovery grace (`recoveryGraceMs: 5_000`); if an adapter needs longer before it can report admission or a terminal outcome after an interrupt or restart, the run blocks `ambiguous_node` (or a permission/terminal wait) instead of guessing, and `resume --confirm-retry` retries ambiguous nodes after they are confirmed stopped.
 
-### Migrating workflows to `.flowgraph/workflows`
+### Migrating workflows to `.flowgraph`
 
-Move files; do not copy them into both directories. If both exist, the neutral
-directory wins and the legacy one is ignored, not merged. No automatic migration
-runs and no user file is overwritten.
+Move supported workflow files directly into `.flowgraph/`. FlowGraph does not
+move or delete existing definitions. It selects one directory at a time and
+warns when using an old location or when multiple locations contain definitions.
+If two directories contain the same workflow name, resolve that conflict before
+moving files; FlowGraph does not merge or overwrite them.
 
+For files in the previous nested directory, move them one level up:
 ```sh
-mkdir -p .flowgraph/workflows
-git mv .opencode/workflows/*.yaml .flowgraph/workflows/
+mkdir -p .flowgraph
+git mv .flowgraph/workflows/*.yaml .flowgraph/
 ```
+
+For files in `.opencode/workflows/`, move them into `.flowgraph/` instead:
+```sh
+mkdir -p .flowgraph
+git mv .opencode/workflows/*.yaml .flowgraph/
+```
+
+Run only the command for the source directory you use. Keep `.flowgraph/state/`
+in place; it is runtime storage and requires no migration.
 
 Workflow file stems and `name` fields do not change. Existing runs keep their
 embedded workflow snapshot, so moving the YAML file does not invalidate them.
-The plugin logs one warning, and the CLI prints it to stderr, until the legacy
-directory is gone.
+The plugin logs a warning, Codex includes it with discovery and setup results,
+and the CLI prints it to stderr until the old definitions are moved.
 
 Add `.flowgraph/state/` to `.gitignore` before starting a CLI run. It holds run
 records, objectives, and native session references and must not be committed.
@@ -126,4 +138,4 @@ Node sessions are child sessions of the workflow-run session. OpenCode's native 
 - Workflow nodes cannot modify protected configuration paths: `.opencode`, `.flowgraph`, `opencode.json`, `opencode.jsonc`, `AGENTS.md`, `.git`, and `.github`. This covers workflow definitions and CLI state. Known file tools (`edit`, `write`, `patch`, `apply_patch`) are blocked directly; shell commands are matched by a best-effort command-text guard. Reads remain allowed.
 - Add project-specific protected paths with the plugin option `protectedPaths: ["infra", ".env"]`. The reported capability is `security.protectedPaths: "best_effort"`, not `"tool_hook"`.
 - The shell guard is heuristic, not a sandbox. It can miss interpreters and scripts (`python -c`, `node -e`, a checked-in script), commands it cannot classify, tools other than the named file tools, and symlinked paths; it can also reject a harmless command that reads a protected path next to a redirect. Native OpenCode permissions remain the security boundary. A full filesystem sandbox or native restriction would be a separate architectural change.
-- Workflow file writes are restricted to the resolved workflow directory (`.flowgraph/workflows` or the legacy `.opencode/workflows`), reject symlinks/path traversal, use atomic replacement, and require the current content hash.
+- Workflow file writes are restricted to the resolved workflow directory (`.flowgraph`, the previous `.flowgraph/workflows`, or legacy `.opencode/workflows`), reject symlinks/path traversal, use atomic replacement, and require the current content hash.

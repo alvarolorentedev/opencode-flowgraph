@@ -31,7 +31,7 @@ Review the change. Report findings in severity order.
 
 ## Workflow files
 
-Workflows live in `.flowgraph/workflows/*.yaml`. The file stem must match `name`: `development.yaml` → `name: development`. Existing `.opencode/workflows/*.yaml` files keep working when the neutral directory is absent; if both exist, `.flowgraph/workflows` wins and the legacy directory is ignored, not merged.
+Workflows live directly in `.flowgraph/*.yaml`, independent of the active harness. The file stem must match `name`: `development.yaml` → `name: development`. Existing `.flowgraph/workflows/*.yaml` and `.opencode/workflows/*.yaml` definitions remain supported by the resolver. `.flowgraph/state/` and other subdirectories are never searched. FlowGraph selects one directory, warns about legacy or competing definitions, and does not merge or move files automatically.
 
 ```yaml
 version: 1
@@ -160,10 +160,11 @@ The tool is registered for the whole location because OpenCode plugin tools are 
 
 ## Examples
 
-Runnable examples live in [`examples/.opencode`](../examples/.opencode):
+Runnable workflows live in [`examples/.flowgraph`](../examples/.flowgraph), with OpenCode profiles in [`examples/.opencode/agents`](../examples/.opencode/agents):
 
-- `agents/` — developer, reviewer, security, tester, designer, and product owner agents
-- `workflows/development.yaml` — development, review, security, and human signoff loop
-- `workflows/review.yaml` — a smaller two-stage review loop
-- `workflows/product-delivery.yaml` — product, design, build, and review flow
-- `workflows/parallel-review.yaml` — parallel security and review branches with a workflow call and a join
+- `development.yaml` — development, review, security, and human signoff loop
+- `review.yaml` — a smaller two-stage review loop
+- `product-delivery.yaml` — product, design, build, and review flow
+- `parallel-review.yaml` — parallel security and review branches with a workflow call and a join
+
+Codex profile and workflow examples are under [`examples/codex`](../examples/codex).

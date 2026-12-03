@@ -7,6 +7,10 @@ description: Discover, run, and supervise FlowGraph workflows in the current pro
 
 Use the FlowGraph tools for workflow discovery and execution.
 
+Workflow definitions are reusable across supported harnesses and normally live
+directly in `.flowgraph/`. Summarize any directory warning returned by discovery;
+FlowGraph uses one directory at a time and never moves definitions for the user.
+
 - Start with `flowgraph_list` to find workflows and Codex agent profiles. If setup is needed, explain that it creates only missing starter files and ask before calling `flowgraph_setup`.
 - If a workflow needs an agent that is not configured, name the missing Codex profile and explain that it belongs in `.codex/agents/`.
 - Before starting a run, confirm the chosen workflow exists and its configured agents are available. Explain missing agents in direct, actionable terms.

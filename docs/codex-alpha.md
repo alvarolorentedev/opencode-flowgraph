@@ -2,7 +2,7 @@
 
 FlowGraph Alpha runs locally in Codex Desktop and uses the same versioned
 workflow runtime as the OpenCode npm plugin. The Git-backed **FlowGraph Alpha**
-marketplace pins version `1.2.0-alpha.3`; matching version tags publish to npm's
+marketplace pins version `1.2.0-alpha.4`; matching version tags publish to npm's
 `alpha` tag through the repository's release workflow.
 
 ## Requirements
@@ -19,7 +19,7 @@ FlowGraph does not require Bun or a FlowGraph source checkout.
 In Terminal, register the FlowGraph GitHub marketplace at the alpha tag:
 
 ```sh
-codex plugin marketplace add alvarolorentedev/opencode-flowgraph --ref v1.2.0-alpha.3
+codex plugin marketplace add alvarolorentedev/opencode-flowgraph --ref v1.2.0-alpha.4
 ```
 
 This adds the Git-backed marketplace catalog to Codex. FlowGraph itself is
@@ -69,7 +69,8 @@ mobile, ask `Show the FlowGraph status`; FlowGraph reports the workflow and
 result in plain language. Desktop panel rendering and focus behavior are
 version-dependent and still require manual acceptance testing.
 
-Project setup files live under `.flowgraph/workflows/` and `.codex/agents/`.
+Project workflows live directly under `.flowgraph/`; Codex profiles live under
+`.codex/agents/`.
 They are regular project files and are not deleted when the plugin is removed.
 
 ## Supervise from mobile
@@ -85,20 +86,20 @@ workspace. The FlowGraph alpha's mobile path has not yet been device-validated.
 
 ## Update or uninstall
 
-- **Move from alpha.2 to alpha.3:** replace the marketplace snapshot pinned to
+- **Move from alpha.3 to alpha.4:** replace the marketplace snapshot pinned to
   the old tag and reinstall FlowGraph:
 
   ```sh
   codex plugin remove flowgraph@flowgraph-alpha
   codex plugin marketplace remove flowgraph-alpha
-  codex plugin marketplace add alvarolorentedev/opencode-flowgraph --ref v1.2.0-alpha.3
+  codex plugin marketplace add alvarolorentedev/opencode-flowgraph --ref v1.2.0-alpha.4
   codex plugin add flowgraph@flowgraph-alpha
   ```
 
   Reopen a project conversation so Codex starts a fresh MCP connection, then
   ask FlowGraph to list the workflows and agents.
 
-- **Refresh a marketplace already pinned to alpha.3:**
+- **Refresh a marketplace already pinned to alpha.4:**
   `codex plugin marketplace upgrade flowgraph-alpha`.
 - **Uninstall:** open **Plugins Directory → Installed**, select FlowGraph, and
   choose **Remove**.
@@ -116,7 +117,7 @@ OpenCode keeps the standard npm plugin experience. Pin the alpha in
 ```jsonc
 {
   "$schema": "https://opencode.ai/config.json",
-  "plugins": ["@alvarolorentedev/opencode-flowgraph@1.2.0-alpha.3"]
+  "plugins": ["@alvarolorentedev/opencode-flowgraph@1.2.0-alpha.4"]
 }
 ```
 

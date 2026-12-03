@@ -66,7 +66,7 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
     roots.push(root)
     const project = path.join(root, "project")
     const agents = path.join(project, ".codex", "agents")
-    const workflows = path.join(project, ".flowgraph", "workflows")
+    const workflows = path.join(project, ".flowgraph")
     const state = path.join(root, "state")
     const protectedState = path.join(root, "protected-state")
     const sessions = path.join(protectedState, "sessions")

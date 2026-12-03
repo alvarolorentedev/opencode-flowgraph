@@ -49,7 +49,7 @@ describe("createFlowgraphRuntime", () => {
     expect(runtime.intake).toBe(harnessContext().intake)
     expect(runtime.invocations).toBe(harnessContext().invocations)
     expect(runtime.service).toBeDefined()
-    expect(runtime.repo.root).toBe(path.join(runtime.project.directory, ".flowgraph", "workflows"))
+    expect(runtime.repo.root).toBe(path.join(runtime.project.directory, ".flowgraph"))
     expect(runtime.workflowRoot).toBe(runtime.repo.root)
   })
 
@@ -65,7 +65,7 @@ describe("createFlowgraphRuntime", () => {
     const { runtime, project } = await setup()
     await runtime.start()
     await runtime.service.saveWorkflow("sample", source, null)
-    expect(await fs.readdir(path.join(project.directory, ".flowgraph", "workflows"))).toEqual(["sample.yaml"])
+    expect(await fs.readdir(path.join(project.directory, ".flowgraph"))).toEqual(["sample.yaml"])
 
     const started = await runtime.service.startRun("sample", "implement it", "request-runtime")
     const final = await waitForRun(runtime.store, project.id, started.runID, (run) => run.status === "completed")

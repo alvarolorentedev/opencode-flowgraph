@@ -156,17 +156,17 @@ describe("flowgraph CLI", () => {
 
   it("lists workflows with structural validation only", async () => {
     const project = await tempProject()
-    await writeWorkflow(project, ".flowgraph/workflows", "sample")
+    await writeWorkflow(project, ".flowgraph", "sample")
     const result = await run(["list"], project)
     expect(result.code).toBe(0)
-    expect(result.out).toContain("Workflows (1) — .flowgraph/workflows")
+    expect(result.out).toContain("Workflows (1) — .flowgraph")
     expect(result.out).toContain("- sample (structurally valid; agents unchecked)")
     expect(result.err).toBe("")
   })
 
   it("keeps parse diagnostics separate from read failures in workflow summaries", async () => {
     const project = await tempProject()
-    const root = path.join(project, ".flowgraph", "workflows")
+    const root = path.join(project, ".flowgraph")
     await fs.mkdir(root, { recursive: true })
     await fs.writeFile(path.join(root, "broken.yaml"), "version: [\n")
     await fs.writeFile(path.join(root, "large.yaml"), "x".repeat(HARD_LIMITS.maxWorkflowBytes + 1))
@@ -181,12 +181,12 @@ describe("flowgraph CLI", () => {
     const project = await tempProject()
     const result = await run(["list"], project)
     expect(result.code).toBe(0)
-    expect(result.out).toBe("No workflows found in .flowgraph/workflows.\n")
+    expect(result.out).toBe("No workflows found in .flowgraph.\n")
   })
 
   it("validates structurally without claiming agent compatibility", async () => {
     const project = await tempProject()
-    await writeWorkflow(project, ".flowgraph/workflows", "sample")
+    await writeWorkflow(project, ".flowgraph", "sample")
     const result = await run(["validate", "sample"], project)
     expect(result.code).toBe(0)
     expect(result.out).toBe("Structurally valid; agent compatibility not checked (no execution adapter).\n")
@@ -198,7 +198,7 @@ describe("flowgraph CLI", () => {
 
   it("reports structural errors with a nonzero exit", async () => {
     const project = await tempProject()
-    await writeWorkflow(project, ".flowgraph/workflows", "broken", workflow("broken", "missing"))
+    await writeWorkflow(project, ".flowgraph", "broken", workflow("broken", "missing"))
     const result = await run(["validate", "broken"], project)
     expect(result.code).toBe(1)
     expect(result.out).toContain('Invalid workflow "broken":')
@@ -207,7 +207,7 @@ describe("flowgraph CLI", () => {
 
   it("checks missing and recursive referenced workflows without an adapter", async () => {
     const missingProject = await tempProject()
-    await writeWorkflow(missingProject, ".flowgraph/workflows", "parent", [
+    await writeWorkflow(missingProject, ".flowgraph", "parent", [
       "version: 1",
       "name: parent",
       "entry: start",
@@ -224,7 +224,7 @@ describe("flowgraph CLI", () => {
     expect(listed.out).toContain("- parent (invalid:")
 
     const recursiveProject = await tempProject()
-    await writeWorkflow(recursiveProject, ".flowgraph/workflows", "parent", [
+    await writeWorkflow(recursiveProject, ".flowgraph", "parent", [
       "version: 1",
       "name: parent",
       "entry: check",
@@ -233,7 +233,7 @@ describe("flowgraph CLI", () => {
       "  check: { workflow: child, routes: { complete: complete, pause: complete } }",
       "",
     ].join("\n"))
-    await writeWorkflow(recursiveProject, ".flowgraph/workflows", "child", [
+    await writeWorkflow(recursiveProject, ".flowgraph", "child", [
       "version: 1",
       "name: child",
       "entry: loop",
@@ -251,7 +251,7 @@ describe("flowgraph CLI", () => {
 
   it("shows the workflow YAML", async () => {
     const project = await tempProject()
-    await writeWorkflow(project, ".flowgraph/workflows", "sample")
+    await writeWorkflow(project, ".flowgraph", "sample")
     const result = await run(["show", "sample"], project)
     expect(result.code).toBe(0)
     expect(result.out).toContain("name: sample")
@@ -263,18 +263,18 @@ describe("flowgraph CLI", () => {
     await writeWorkflow(project, ".opencode/workflows", "legacy")
     const result = await run(["list"], project)
     expect(result.code).toBe(0)
-    expect(result.err).toContain(".flowgraph/workflows not found; using legacy .opencode/workflows")
+    expect(result.err).toContain('Using legacy workflow directory ".opencode/workflows"')
     expect(result.out).toContain("Workflows (1) — .opencode/workflows")
     expect(result.out).toContain("- legacy (structurally valid; agents unchecked)")
   })
 
-  it("prefers the neutral directory and warns when both exist", async () => {
+  it("prefers canonical definitions and warns when legacy definitions compete", async () => {
     const project = await tempProject()
-    await writeWorkflow(project, ".flowgraph/workflows", "shared")
+    await writeWorkflow(project, ".flowgraph", "shared")
     await writeWorkflow(project, ".opencode/workflows", "legacy-only")
     const result = await run(["list"], project)
     expect(result.code).toBe(0)
-    expect(result.err).toContain("both dirs exist; using .flowgraph/workflows")
+    expect(result.err).toContain('Workflow definitions also exist in ".opencode/workflows"')
     expect(result.out).toContain("- shared")
     expect(result.out).not.toContain("legacy-only")
   })
@@ -345,7 +345,7 @@ describe("flowgraph CLI", () => {
 
   it("fails clearly when execution needs an adapter", async () => {
     const project = await tempProject()
-    await writeWorkflow(project, ".flowgraph/workflows", "sample")
+    await writeWorkflow(project, ".flowgraph", "sample")
     const result = await run(["run", "sample", "do it"], project)
     expect(result.code).toBe(3)
     expect(result.err).toContain("No execution adapter configured")
@@ -365,7 +365,7 @@ describe("flowgraph CLI", () => {
 
   it("rejects an invalid adapter module without executing it as a run", async () => {
     const project = await tempProject()
-    await writeWorkflow(project, ".flowgraph/workflows", "sample")
+    await writeWorkflow(project, ".flowgraph", "sample")
     const empty = path.join(project, "empty.mjs")
     await fs.writeFile(empty, "export const nope = 1\n")
     const result = await run(["--adapter-module", empty, "run", "sample", "do it"], project)
@@ -376,7 +376,7 @@ describe("flowgraph CLI", () => {
 
   it("validates agent resolution when an adapter is supplied", async () => {
     const project = await tempProject()
-    await writeWorkflow(project, ".flowgraph/workflows", "sample")
+    await writeWorkflow(project, ".flowgraph", "sample")
     const module = await adapterModule(project)
     const result = await run(["--adapter-module", module, "validate", "sample"], project)
     expect(result.code).toBe(0)
@@ -385,7 +385,7 @@ describe("flowgraph CLI", () => {
 
   it("runs a workflow in the foreground and persists inspectable state", async () => {
     const project = await tempProject()
-    await writeWorkflow(project, ".flowgraph/workflows", "sample")
+    await writeWorkflow(project, ".flowgraph", "sample")
     const module = await adapterModule(project)
     const result = await run(["--adapter-module", module, "run", "sample", "implement it"], project)
     expect(result.code).toBe(0)
@@ -427,7 +427,7 @@ describe("flowgraph CLI", () => {
       "      approved: complete",
       "",
     ].join("\n")
-    await writeWorkflow(project, ".flowgraph/workflows", "routed", routed)
+    await writeWorkflow(project, ".flowgraph", "routed", routed)
     const module = await adapterModule(project, "wrong")
     const result = await run(["--adapter-module", module, "run", "routed", "fail it"], project)
     expect(result.code).toBe(1)
@@ -436,7 +436,7 @@ describe("flowgraph CLI", () => {
 
   it("prints workflow diagnostics when a run fails validation", async () => {
     const project = await tempProject()
-    await writeWorkflow(project, ".flowgraph/workflows", "ghost", [
+    await writeWorkflow(project, ".flowgraph", "ghost", [
       "version: 1",
       "name: ghost",
       "entry: developer",
@@ -469,7 +469,7 @@ describe("flowgraph CLI", () => {
       "      rejected: complete",
       "",
     ].join("\n")
-    await writeWorkflow(project, ".flowgraph/workflows", "approval", human)
+    await writeWorkflow(project, ".flowgraph", "approval", human)
     const module = await adapterModule(project)
     const result = await run(["--adapter-module", module, "run", "approval", "ship it"], project)
     expect(result.code).toBe(0)
@@ -480,7 +480,7 @@ describe("flowgraph CLI", () => {
 
   it("prints NDJSON for a JSON run without native session references", async () => {
     const project = await tempProject()
-    await writeWorkflow(project, ".flowgraph/workflows", "sample")
+    await writeWorkflow(project, ".flowgraph", "sample")
     const module = await adapterModule(project)
     const result = await run(["--json", "--adapter-module", module, "run", "sample", "implement it"], project)
     expect(result.code).toBe(0)
@@ -529,7 +529,7 @@ describe("flowgraph CLI", () => {
 
   it("answers a human step through respond", async () => {
     const project = await tempProject()
-    await writeWorkflow(project, ".flowgraph/workflows", "humanflow", [
+    await writeWorkflow(project, ".flowgraph", "humanflow", [
       "version: 1",
       "name: humanflow",
       "entry: approve",
@@ -557,7 +557,7 @@ describe("flowgraph CLI", () => {
 
   it("pauses an interrupted run whose owning process is gone", async () => {
     const project = await tempProject()
-    await writeWorkflow(project, ".flowgraph/workflows", "sample")
+    await writeWorkflow(project, ".flowgraph", "sample")
     const hanging = await adapterModule(project, "hang")
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), 400)
@@ -576,7 +576,7 @@ describe("flowgraph CLI", () => {
 
   it("prints the resume confirmation hint for an ambiguous node", async () => {
     const project = await tempProject()
-    await writeWorkflow(project, ".flowgraph/workflows", "sample")
+    await writeWorkflow(project, ".flowgraph", "sample")
     const module = await adapterModule(project, "unknown")
     const result = await run(["--adapter-module", module, "run", "sample", "ambiguous"], project)
     expect(result.code).toBe(0)
@@ -586,7 +586,7 @@ describe("flowgraph CLI", () => {
 
   it("refuses to pause a run waiting for a native permission decision", async () => {
     const project = await tempProject()
-    await writeWorkflow(project, ".flowgraph/workflows", "sample")
+    await writeWorkflow(project, ".flowgraph", "sample")
     const module = await adapterModule(project, "permission")
     const started = await run(["--adapter-module", module, "run", "sample", "needs permission"], project)
     expect(started.code).toBe(0)
@@ -612,7 +612,7 @@ describe("flowgraph CLI", () => {
       "  merge: { agent: developer, routes: { done: complete } }",
       "",
     ].join("\n")
-    await writeWorkflow(project, ".flowgraph/workflows", "fork", fork)
+    await writeWorkflow(project, ".flowgraph", "fork", fork)
     const module = await adapterModule(project, "fork")
     const started = await run(["--adapter-module", module, "run", "fork", "split"], project)
     expect(started.code).toBe(0)
@@ -626,7 +626,7 @@ describe("flowgraph CLI", () => {
 
   it("stops a pause drain when a native permission appears after the request", async () => {
     const project = await tempProject()
-    await writeWorkflow(project, ".flowgraph/workflows", "sample")
+    await writeWorkflow(project, ".flowgraph", "sample")
     const hanging = await adapterModule(project, "hang")
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), 400)
@@ -653,7 +653,7 @@ describe("flowgraph CLI", () => {
 
   it("keeps an interrupted pause resumable across repeated attempts", async () => {
     const project = await tempProject()
-    await writeWorkflow(project, ".flowgraph/workflows", "sample")
+    await writeWorkflow(project, ".flowgraph", "sample")
     const module = await adapterModule(project, "running")
     const first = new AbortController()
     const firstTimer = setTimeout(() => first.abort(), 400)
@@ -678,7 +678,7 @@ describe("flowgraph CLI", () => {
 
   it("does not claim a checkpoint when interrupted before the run or action starts", async () => {
     const project = await tempProject()
-    await writeWorkflow(project, ".flowgraph/workflows", "sample")
+    await writeWorkflow(project, ".flowgraph", "sample")
     const module = await adapterModule(project)
     const controller = new AbortController()
     controller.abort()
@@ -698,7 +698,7 @@ describe("flowgraph CLI", () => {
 
   it("interrupts a foreground run through runtime shutdown", async () => {
     const project = await tempProject()
-    await writeWorkflow(project, ".flowgraph/workflows", "sample")
+    await writeWorkflow(project, ".flowgraph", "sample")
     const module = await adapterModule(project, "hang")
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), 400)

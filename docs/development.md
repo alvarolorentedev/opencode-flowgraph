@@ -4,7 +4,7 @@
 
 - OpenCode owns agents, sessions, permissions, models, and tools.
 - The plugin owns workflow YAML parsing, graph validation, orchestration, run state, recovery, and Mermaid generation.
-- Workflow definitions live in `.flowgraph/workflows` (legacy `.opencode/workflows` is read when the neutral directory is absent). See [workflow directory resolution](architecture.md#workflow-directory).
+- New workflow definitions live directly in `.flowgraph`; the resolver also reads the previous `.flowgraph/workflows` and legacy `.opencode/workflows` locations. See [workflow directory resolution](architecture.md#workflow-directory).
 - OpenCode runtime state stays in OpenCode plugin storage, keyed by project.
 - The standalone CLI keeps its state in `.flowgraph/state`.
 
@@ -181,9 +181,9 @@ A local plugin entry needs a root `index.ts` (server) and `rpc.ts` (shared contr
 
 ### Development workflows
 
-The project's `.opencode/agents` and `.opencode/workflows` run flowgraph on
-itself. The workflows stay in the legacy directory for this repository, so the
-plugin logs the one legacy-directory warning. `opencode.jsonc` loads `./`, so
+The project's `.opencode/agents` and `.opencode/workflows` run FlowGraph on
+itself. The project workflows remain in the legacy directory as a compatibility
+fixture, so the plugin logs a migration warning. `opencode.jsonc` loads `./`, so
 the project runs the plugin source in the current checkout rather than a stale
 published package version.
 

@@ -138,21 +138,28 @@ objectives and native session references.
 
 ## Workflow directory
 
-`src/workflow/root.ts` is the shared resolver used by the plugin, the CLI, and
-`WorkflowRepository`:
+`src/workflow/root.ts` is the shared resolver used by OpenCode, Codex, the CLI,
+and `WorkflowRepository`:
 
 1. explicit `workflowDir`;
-2. existing `.flowgraph/workflows/`;
-3. legacy `.opencode/workflows/` only when the neutral directory is absent;
-4. `.flowgraph/workflows/` for new installations.
+2. supported workflow files directly inside `.flowgraph/`;
+3. an existing previous `.flowgraph/workflows/` directory;
+4. an existing legacy `.opencode/workflows/` directory;
+5. `.flowgraph/` for new installations.
 
-If both directories exist, the neutral directory wins. Files are never merged.
-The resolver returns one warning; the plugin logs it at setup and the CLI writes
-it to stderr. An explicit, neutral, or legacy directory must resolve inside the
-real project path, or the repository rejects it as an unsafe path. Resolution
-walks the nearest existing ancestor, so a symlinked parent cannot redirect reads
-or the first save outside the project. Read-only discovery never creates a
-directory; the first save creates the resolved root.
+The canonical `.flowgraph/` candidate wins only when it contains a supported
+`.yaml` file directly; the previous and OpenCode locations retain their
+directory-presence precedence. This means `.flowgraph/` containing only runtime
+state does not shadow legacy workflows. After resolving, discovery checks
+supported `.yaml` files directly in that one directory and never recurses;
+definitions are never merged. The resolver returns one migration or competing
+definitions warning; OpenCode logs it at setup, Codex includes it in discovery
+and setup results, and the CLI writes it to stderr. An explicit or resolved
+directory must resolve inside the real project path, or the repository rejects
+it as an unsafe path. Resolution walks the nearest existing ancestor, so a
+symlinked parent cannot redirect reads or the first save outside the project.
+Read-only discovery never creates a directory; the first save creates the
+resolved root.
 
 ## Filesystem storage and concurrency
 

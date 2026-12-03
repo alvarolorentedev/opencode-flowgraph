@@ -1,5 +1,6 @@
-import { promises as fs, statSync } from "node:fs"
+import { promises as fs, readdirSync, realpathSync, statSync } from "node:fs"
 import path from "node:path"
+import { WorkflowIdSchema } from "./schema.js"
 
 export type WorkflowRootSource = "explicit" | "neutral" | "legacy"
 
@@ -10,7 +11,8 @@ export type ResolvedWorkflowRoot = {
   warning?: string
 }
 
-export const NEUTRAL_WORKFLOW_DIR = ".flowgraph/workflows"
+export const NEUTRAL_WORKFLOW_DIR = ".flowgraph"
+export const PREVIOUS_WORKFLOW_DIR = ".flowgraph/workflows"
 export const LEGACY_WORKFLOW_DIR = ".opencode/workflows"
 
 export function isInside(parent: string, child: string): boolean {
@@ -49,14 +51,32 @@ function isDirectory(target: string): boolean {
   }
 }
 
+function hasWorkflowFiles(projectDirectory: string, target: string): boolean {
+  if (!isDirectory(target)) return false
+  try {
+    const projectReal = realpathSync(projectDirectory)
+    const targetReal = realpathSync(target)
+    // Let the repository reject an unsafe candidate without reading outside it.
+    if (!isInside(projectReal, targetReal)) return true
+    return readdirSync(targetReal, { withFileTypes: true }).some((entry) => {
+      if (!entry.isFile() || !entry.name.endsWith(".yaml")) return false
+      return WorkflowIdSchema.safeParse(entry.name.slice(0, -".yaml".length)).success
+    })
+  } catch {
+    // Preserve fail-closed behavior for unreadable or unsafe workflow roots.
+    return true
+  }
+}
+
 function relative(projectDirectory: string, target: string): string {
   return (path.relative(projectDirectory, target) || ".").split(path.sep).join("/")
 }
 
 /**
- * Precedence: explicit override, existing neutral directory, legacy directory,
- * then the neutral directory for new installs. The two directories are never
- * merged; the legacy one only supplies a warning so users can move files.
+ * Precedence: explicit override, definitions directly in .flowgraph, the
+ * previous .flowgraph/workflows location, .opencode/workflows, then .flowgraph
+ * for new installs. Canonical selection requires a direct supported YAML file;
+ * the previous directories retain their directory-presence precedence.
  */
 export function resolveWorkflowRoot(input: {
   projectDirectory: string
@@ -65,36 +85,50 @@ export function resolveWorkflowRoot(input: {
   const projectDirectory = path.resolve(input.projectDirectory)
   if (input.workflowDir !== undefined) {
     const root = path.resolve(projectDirectory, input.workflowDir)
-    return { root, relativeRoot: relative(projectDirectory, root), source: "explicit" }
-  }
-
-  const neutral = path.join(projectDirectory, NEUTRAL_WORKFLOW_DIR)
-  const legacy = path.join(projectDirectory, LEGACY_WORKFLOW_DIR)
-  const neutralExists = isDirectory(neutral)
-  const legacyExists = isDirectory(legacy)
-
-  if (neutralExists) {
+    const competitors = [NEUTRAL_WORKFLOW_DIR, PREVIOUS_WORKFLOW_DIR, LEGACY_WORKFLOW_DIR]
+      .filter((directory) => path.resolve(projectDirectory, directory) !== root)
+      .filter((directory) => hasWorkflowFiles(projectDirectory, path.join(projectDirectory, directory)))
     return {
-      root: neutral,
-      relativeRoot: NEUTRAL_WORKFLOW_DIR,
-      source: "neutral",
-      ...(legacyExists
-        ? {
-            warning:
-              "both dirs exist; using .flowgraph/workflows. .opencode/workflows is ignored, not merged.",
-          }
+      root,
+      relativeRoot: relative(projectDirectory, root),
+      source: "explicit",
+      ...(competitors.length > 0
+        ? { warning: `Workflow definitions also exist in ${competitors.map((directory) => `"${directory}"`).join(", ")}; using explicit directory "${relative(projectDirectory, root)}" only. Directories are not merged.` }
         : {}),
     }
   }
-  if (legacyExists) {
-    return {
-      root: legacy,
-      relativeRoot: LEGACY_WORKFLOW_DIR,
-      source: "legacy",
-      warning:
-        ".flowgraph/workflows not found; using legacy .opencode/workflows. " +
-        "Move workflow files to .flowgraph/workflows to share them (files are not merged).",
-    }
+
+  const candidates = [
+    { relativeRoot: NEUTRAL_WORKFLOW_DIR, source: "neutral" as const },
+    { relativeRoot: PREVIOUS_WORKFLOW_DIR, source: "legacy" as const },
+    { relativeRoot: LEGACY_WORKFLOW_DIR, source: "legacy" as const },
+  ].map((candidate) => ({
+    ...candidate,
+    root: path.join(projectDirectory, candidate.relativeRoot),
+    hasWorkflows: hasWorkflowFiles(projectDirectory, path.join(projectDirectory, candidate.relativeRoot)),
+  }))
+
+  const selectedIndex = candidates.findIndex((candidate, index) =>
+    index === 0 ? candidate.hasWorkflows : isDirectory(candidate.root),
+  )
+  if (selectedIndex === -1) {
+    return { root: path.join(projectDirectory, NEUTRAL_WORKFLOW_DIR), relativeRoot: NEUTRAL_WORKFLOW_DIR, source: "neutral" }
   }
-  return { root: neutral, relativeRoot: NEUTRAL_WORKFLOW_DIR, source: "neutral" }
+
+  const selected = candidates[selectedIndex]!
+  const competing = candidates.slice(selectedIndex + 1).filter((candidate) => candidate.hasWorkflows)
+  const warnings: string[] = []
+  if (selected.source === "legacy") {
+    warnings.push(`Using legacy workflow directory "${selected.relativeRoot}". Move its definitions directly to "${NEUTRAL_WORKFLOW_DIR}/" to migrate.`)
+  }
+  if (competing.length > 0) {
+    warnings.push(`Workflow definitions also exist in ${competing.map((candidate) => `"${candidate.relativeRoot}"`).join(", ")}; only "${selected.relativeRoot}" is used. Directories are not merged.`)
+  }
+
+  return {
+    root: selected.root,
+    relativeRoot: selected.relativeRoot,
+    source: selected.source,
+    ...(warnings.length > 0 ? { warning: warnings.join(" ") } : {}),
+  }
 }

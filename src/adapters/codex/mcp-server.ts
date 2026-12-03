@@ -20,7 +20,7 @@ import {
   latestRunID,
 } from "./graph-view.js"
 
-const VERSION = "1.2.0-alpha.3"
+const VERSION = "1.2.0-alpha.4"
 const tools = [
   { name: "flowgraph_list", description: "Discover project workflows and Codex agent profiles.", inputSchema: { type: "object", properties: {}, additionalProperties: false } },
   { name: "flowgraph_setup", description: "Create the FlowGraph starter workflow and missing developer and reviewer profiles without replacing existing files.", inputSchema: { type: "object", properties: {}, additionalProperties: false } },
@@ -143,8 +143,18 @@ async function runtimeFor(params: Message | undefined): Promise<FlowgraphRuntime
   return pending
 }
 
-async function ensureStarterDirectories(project: string): Promise<void> {
-  for (const relative of [".codex", ".codex/agents", ".flowgraph", ".flowgraph/workflows"]) {
+async function ensureStarterDirectories(project: string, workflowRoot: string): Promise<void> {
+  const workflowDirectory = path.relative(project, workflowRoot)
+  if (!workflowDirectory || workflowDirectory.startsWith("..") || path.isAbsolute(workflowDirectory)) {
+    throw new Error("FlowGraph will not initialize a workflow directory outside this project.")
+  }
+  const workflowDirectories: string[] = []
+  let current = ""
+  for (const component of workflowDirectory.split(path.sep)) {
+    current = path.join(current, component)
+    workflowDirectories.push(current)
+  }
+  for (const relative of [".codex", ".codex/agents", ...workflowDirectories]) {
     const directory = path.join(project, relative)
     try {
       const info = await fs.lstat(directory)
@@ -208,32 +218,39 @@ const starterWorkflow = [
 
 async function setup(runtime: FlowgraphRuntime): Promise<Message> {
   const project = runtime.project.directory
-  await ensureStarterDirectories(project)
+  await ensureStarterDirectories(project, runtime.workflowRoot)
   const created: string[] = []
   const alreadyPresent: string[] = []
   for (const file of starterFiles) {
     const result = await createIfMissing(project, file.path, file.contents)
     ;(result === "created" ? created : alreadyPresent).push(file.path)
   }
-  const workflowPath = path.join(project, ".flowgraph/workflows/development.yaml")
+  const workflowRelative = path.join(path.relative(project, runtime.workflowRoot), "development.yaml")
+  const workflowPath = path.join(project, workflowRelative)
   let existingWorkflow: string | undefined
   try {
     const info = await fs.lstat(workflowPath)
-    if (info.isSymbolicLink() || !info.isFile()) throw new Error("FlowGraph will not replace a non-file project entry: .flowgraph/workflows/development.yaml")
+    if (info.isSymbolicLink() || !info.isFile()) throw new Error(`FlowGraph will not replace a non-file project entry: ${workflowRelative}`)
     existingWorkflow = await fs.readFile(workflowPath, "utf8")
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error
   }
   const validation = await runtime.service.validateWorkflowSource(existingWorkflow ?? starterWorkflow, "development")
   if (!validation.valid) throw new Error(`The starter workflow is not ready because its Codex profiles or project configuration are invalid: ${validation.errors.map((error) => `${error.path}: ${error.message}`).join("; ")}`)
-  const workflow = await createIfMissing(project, ".flowgraph/workflows/development.yaml", starterWorkflow)
+  const workflow = await createIfMissing(project, workflowRelative, starterWorkflow)
   if (workflow === "existing" && existingWorkflow === undefined) {
     const racedWorkflow = await fs.readFile(workflowPath, "utf8")
     const racedValidation = await runtime.service.validateWorkflowSource(racedWorkflow, "development")
     if (!racedValidation.valid) throw new Error(`A development workflow appeared during setup but is not ready: ${racedValidation.errors.map((error) => `${error.path}: ${error.message}`).join("; ")}`)
   }
-  ;(workflow === "created" ? created : alreadyPresent).push(".flowgraph/workflows/development.yaml")
-  return { workflowID: "development", created, alreadyPresent, next: "Ask FlowGraph to run development with your objective." }
+  ;(workflow === "created" ? created : alreadyPresent).push(workflowRelative)
+  return {
+    workflowID: "development",
+    created,
+    alreadyPresent,
+    ...(runtime.repo.warning === undefined ? {} : { warning: runtime.repo.warning }),
+    next: "Ask FlowGraph to run development with your objective.",
+  }
 }
 
 async function elicit(message: string, outcomes: string[]): Promise<string> {
@@ -253,7 +270,12 @@ async function callTool(name: string, args: Message, runtime: FlowgraphRuntime):
   switch (name) {
     case "flowgraph_list": {
       const [workflows, agents] = await Promise.all([api.listWorkflows(), runtime.harness.listAgents()])
-      return text({ ...workflows, agents, ...(workflows.workflows.length === 0 || agents.length === 0 ? { setupAvailable: true, guidance: "Ask FlowGraph to set up a starter developer and reviewer workflow for this project." } : {}) })
+      return text({
+        ...workflows,
+        agents,
+        ...(runtime.repo.warning === undefined ? {} : { warning: runtime.repo.warning }),
+        ...(workflows.workflows.length === 0 || agents.length === 0 ? { setupAvailable: true, guidance: "Ask FlowGraph to set up a starter developer and reviewer workflow for this project." } : {}),
+      })
     }
     case "flowgraph_setup": return text(await setup(runtime))
     case "flowgraph_run": return text(await api.startRun(String(args.workflowID), String(args.objective), String(args.requestID)))

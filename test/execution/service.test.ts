@@ -263,7 +263,7 @@ nodes:
 
   it("preserves workflow read error codes in service summaries", async () => {
     const { directory, service } = await setup()
-    const root = path.join(directory, ".flowgraph", "workflows")
+    const root = path.join(directory, ".flowgraph")
     await fs.mkdir(root, { recursive: true })
     await fs.writeFile(path.join(root, "broken.yaml"), "version: [\n")
     await fs.writeFile(path.join(root, "large.yaml"), "x".repeat(HARD_LIMITS.maxWorkflowBytes + 1))
