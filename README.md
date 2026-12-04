@@ -160,7 +160,11 @@ Open **Codex Desktop → Plugins Directory → FlowGraph Alpha → FlowGraph →
 
 > Use FlowGraph to set up a development workflow with a developer and reviewer.
 
-Then ask:\n\n> Use the development workflow to implement my next feature and have the reviewer validate it.\n\nOpen the **FlowGraph** conversation tab on supported Desktop builds to watch progress, or ask `Show the FlowGraph status`. [Full Codex installation and update guide](https://github.com/alvarolorentedev/opencode-flowgraph/blob/main/docs/codex-alpha.md).
+Then ask:
+
+> Use the development workflow to implement my next feature and have the reviewer validate it.
+
+Open the **FlowGraph** conversation tab on supported Desktop builds to watch progress, or ask `Show the FlowGraph status`. [Full Codex installation and update guide](https://github.com/alvarolorentedev/opencode-flowgraph/blob/main/docs/codex-alpha.md).
 
 OpenCode is the established integration. Codex is early access; the read-only conversation graph depends on Desktop support. Check the [requirements and limitations](docs/reference.md#honest-limits) before use.
 
