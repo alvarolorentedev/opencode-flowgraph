@@ -1,7 +1,7 @@
 {
   "name": "@alvarolorentedev/opencode-flowgraph",
   "version": "1.2.0",
-  "description": "Portable FlowGraph workflow engine with OpenCode and Codex adapters.",
+  "description": "Open-source AI agent workflow orchestration for OpenCode and Codex. Reusable YAML workflows, automated code reviews, human decisions, visual progress, and durable execution.",
   "author": "Alvaro Lorente",
   "type": "module",
   "license": "Apache-2.0",
@@ -97,15 +97,27 @@
     "vitest": "^4.1.11"
   },
   "keywords": [
+    "ai-agents",
+    "agentic-ai",
+    "agentic-coding",
+    "multi-agent",
+    "multi-agent-systems",
+    "agent-orchestration",
+    "ai-coding",
+    "coding-agents",
     "opencode",
     "opencode-plugin",
     "codex",
     "codex-plugin",
-    "agents",
-    "workflow",
+    "workflow-automation",
+    "workflow-engine",
+    "human-in-the-loop",
+    "code-review",
+    "developer-tools",
+    "mcp",
     "yaml",
     "mermaid",
-    "multi-agent"
+    "llm"
   ],
   "repository": {
     "type": "git",
