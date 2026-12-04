@@ -9,6 +9,12 @@ Define your development loop once — plan, build, review, secure, ship — as a
 
 FlowGraph is a portable workflow engine with OpenCode and Codex adapters. Both harnesses use the same engine for validation, scheduling, persistence, recovery, and transitions. The standalone `flowgraph` CLI can inspect and validate workflows; executing from the CLI requires a separately configured adapter module.
 
+## From GitHub issues to workflows
+
+Want your workflows to run against your backlog? **[OpenCode Taskfeed](https://github.com/alvarolorentedev/opencode-taskfeed)** schedules authorized GitHub issues in isolated worktrees, invokes your Flowgraph workflow in OpenCode and publishes the committed result as a draft PR for review. Taskfeed handles scheduling; Flowgraph handles the workflow. The integration is experimental.
+
+Follow your OpenCode sessions away from your desk with [OpenCode Mobile](https://github.com/alvarolorentedev/opencode-mobile).
+
 ## Codex alpha
 
 FlowGraph `1.2.0` (`@alvarolorentedev/opencode-flowgraph@1.2.0`) packages a Codex Desktop plugin, onboarding skills, and a bundled local MCP server. It fixes Codex correction turns and adds a read-only FlowGraph conversation panel for live workflow progress, puts reusable workflow definitions directly in `.flowgraph/` across supported harnesses, and makes node timeouts recoverable through confirmed interruption retries. Matching version tags publish to npm's `latest` tag with provenance and create a GitHub release through the repository's release workflow. See the [customer installation guide](docs/codex-alpha.md) for Desktop, first-run, Remote, OpenCode, update, and removal steps.
