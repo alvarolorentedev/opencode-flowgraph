@@ -27,99 +27,11 @@ The existence of `.flowgraph/` alone does not shadow workflows in either old dir
 
 ## Onboarding
 
-### 1. Install the plugin
+Follow the [complete OpenCode quick start](../README.md#opencode) or the [Codex installation guide](codex-alpha.md) for plugin installation, agent profiles, the first workflow, execution and live monitoring.
 
-Add it to `opencode.jsonc`:
+For reproducible OpenCode installations, pin the desired published version in `opencode.jsonc`. Agents must be primary (or `all`), resolve to a configured model and have access to the tools they need. The workflow file stem must match `name`; every node must be reachable from `entry`. Agent nodes define exactly one of `next` or `routes`; human nodes define `routes`. See the [workflow guide](guide.md) for the full schema and limits.
 
-```jsonc
-{
-  "$schema": "https://opencode.ai/config.json",
-  "plugins": ["@alvarolorentedev/opencode-flowgraph"]
-}
-```
-
-Pin a version when reproducibility matters:
-
-```jsonc
-{
-  "plugins": ["@alvarolorentedev/opencode-flowgraph@1.0.2"]
-}
-```
-
-OpenCode loads the published package directly. No clone or build required.
-
-### 2. Define an agent
-
-Create `.opencode/agents/reviewer.md`. It must be a primary (or `all`) agent with a model and tool access:
-
-```md
----
-description: Reviews changes for correctness and missing tests
-mode: primary
-model: opencode-go/deepseek-v4.1-flash
----
-
-Review the change. Report findings in severity order.
-```
-
-### 3. Define a workflow
-
-Create `.flowgraph/development.yaml` (existing `.flowgraph/workflows/` and `.opencode/workflows/` files still work):
-
-```yaml
-version: 1
-name: development
-description: Development with iterative quality checks
-
-entry: developer
-
-limits:
-  max_steps: 12
-  timeout_seconds: 3600
-
-nodes:
-  developer:
-    agent: developer
-    next: reviewer
-
-  reviewer:
-    agent: reviewer
-    routes:
-      approved: signoff
-      changes_requested: developer
-      blocked: pause
-
-  signoff:
-    human: true
-    label: Approve the release
-    routes:
-      approved: complete
-      rejected: developer
-```
-
-The file stem must match `name`. Every node must be reachable from `entry`. An agent node defines exactly one of `next` or `routes`; a human node defines `routes`. See the [workflow guide](guide.md) for the full schema and limits.
-
-### 4. Run it
-
-In the TUI:
-
-```text
-/flowgraph run development "Add retry handling to the API client"
-```
-
-Or open the palette and choose **Flowgraph** to browse runs and workflows. In OpenCode Desktop, use the **Workflow** command to pick a run; the experimental GUI panel renders its graph. A run owned by another harness, or an unadopted legacy run, opens read-only in the current session's Workflow panel.
-
-### 5. Watch and steer
-
-- **TUI** — `/flowgraph` opens the live graph. Use `enter` for the primary active session, `s` to pick a session, and `p` to pause, resume, or answer a human step.
-- **Desktop** — the **Workflow** command opens a run picker; click nodes to inspect their sessions, or use **Respond** for a human step.
-- **RPC** — `harnessCapabilities`, `getRun`, `getRunGraph`, `pauseRun`, `resumeRun`, `respondRun`, `cancelRun`, and the `runUpdated` event.
-
-The TUI and Desktop show the active harness, its capability summary, and any
-honest security warning. OpenCode reports protected paths as `best_effort`:
-known file tools are intercepted and shell commands are inspected
-heuristically, while native permissions remain the security boundary. A run
-owned by another harness is labeled and read-only in this client.
+The TUI and Desktop show the active harness, its capability summary and any security warning. OpenCode reports protected paths as `best_effort`: known file tools are intercepted and shell commands are inspected heuristically, while native permissions remain the security boundary. A run owned by another harness is labeled and read-only in this client. See [interfaces](interfaces.md) for RPC and advanced controls.
 
 ## Standalone CLI
 
