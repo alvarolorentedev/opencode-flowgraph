@@ -54,21 +54,99 @@ Your agents. Your models. Your development process. No hosted workflow backend.
 
 ### OpenCode
 
-Add FlowGraph to the `plugins` array in your `opencode.jsonc`:
+**1. Install FlowGraph**
 
-```json
+Add FlowGraph to the existing `plugins` array in your project's `opencode.jsonc`:
+
+```jsonc
 {
   "plugins": ["@alvarolorentedev/opencode-flowgraph"]
 }
 ```
 
-Restart OpenCode. Add the [development workflow and agent profiles](https://github.com/alvarolorentedev/opencode-flowgraph/tree/main/examples) to your project, then run:
+**2. Define your agents**
 
-```text
-/flowgraph run development "Implement my next feature"
+Create `.opencode/agents/developer.md`:
+
+```md
+---
+description: Implements the requested feature
+mode: primary
+---
+
+Implement the requested change and run relevant tests.
 ```
 
-Open `/flowgraph` to follow the live graph. [Full OpenCode setup and workflow guide](docs/reference.md#onboarding).
+Create `.opencode/agents/reviewer.md`:
+
+```md
+---
+description: Reviews changes for correctness and missing tests
+mode: primary
+permissions:
+  - action: edit
+    resource: "*"
+    effect: deny
+---
+
+Review the change. Report findings in severity order.
+Return changes_requested if fixes are needed, or approved when ready.
+```
+
+Both agents use your configured OpenCode model. Set a `model:` in each profile if you want different models for implementation and review. Agents must be primary (or `all`) and have the tools needed for their role.
+
+**3. Define your workflow**
+
+Create `.flowgraph/development.yaml`:
+
+```yaml
+version: 1
+name: development
+description: Development with iterative quality checks
+entry: developer
+
+limits:
+  max_steps: 12
+  timeout_seconds: 3600
+
+nodes:
+  developer:
+    agent: developer
+    next: reviewer
+
+  reviewer:
+    agent: reviewer
+    routes:
+      approved: signoff
+      changes_requested: developer
+      blocked: pause
+
+  signoff:
+    human: true
+    label: Approve the release
+    routes:
+      approved: complete
+      rejected: developer
+```
+
+The developer implements, the reviewer sends back findings, and you decide when the work is ready. Save the file with the same name as the workflow. [More workflow examples](https://github.com/alvarolorentedev/opencode-flowgraph/tree/main/examples).
+
+**4. Run it**
+
+Restart OpenCode in your project and enter:
+
+```text
+/flowgraph run development "Add retry handling to the API client"
+```
+
+**5. Watch and steer**
+
+| Interface | How to follow the workflow |
+|---|---|
+| TUI | Open `/flowgraph`. Press `enter` to inspect the active session, `s` to select a session, or `p` to access workflow controls and human decisions. |
+| Desktop | Open **Workflow** from the command palette and select your run. In the experimental graph panel, inspect nodes and use **Respond** at a human step. |
+
+[Full OpenCode setup and workflow guide](docs/reference.md#onboarding) · [Workflow syntax](https://github.com/alvarolorentedev/opencode-flowgraph/blob/main/docs/guide.md) · [RPC and advanced controls](https://github.com/alvarolorentedev/opencode-flowgraph/blob/main/docs/interfaces.md).
 
 ### Codex
 
@@ -82,7 +160,7 @@ Open **Codex Desktop → Plugins Directory → FlowGraph Alpha → FlowGraph →
 
 > Use FlowGraph to set up a development workflow with a developer and reviewer.
 
-Then ask it to run the workflow for your next feature. [Full Codex installation and update guide](https://github.com/alvarolorentedev/opencode-flowgraph/blob/main/docs/codex-alpha.md).
+Then ask:\n\n> Use the development workflow to implement my next feature and have the reviewer validate it.\n\nOpen the **FlowGraph** conversation tab on supported Desktop builds to watch progress, or ask `Show the FlowGraph status`. [Full Codex installation and update guide](https://github.com/alvarolorentedev/opencode-flowgraph/blob/main/docs/codex-alpha.md).
 
 OpenCode is the established integration. Codex is early access; the read-only conversation graph depends on Desktop support. Check the [requirements and limitations](docs/reference.md#honest-limits) before use.
 
