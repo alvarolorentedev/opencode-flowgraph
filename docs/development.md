@@ -220,14 +220,7 @@ Update the plugin entry in `opencode.json(c)` and any agent prompts that call th
 
 Releases are published to the public npm registry from GitHub Actions using npm Trusted Publishing (OIDC). There is no long-lived npm token in the repository.
 
-`1.0.2` is the next patch. It carries the portable runtime, standalone CLI,
-filesystem persistence, neutral workflow directory, packed-install verification,
-and the repaired native development workflows. Do not move or republish any
-existing tag: bump, commit, tag `v1.0.2`, and let the release workflow publish.
-Code may be committed and reviewed before the tag; tagging and publishing remain
-separate gates. Release notes live in `docs/releases/v1.0.2.md`; the release
-workflow derives `docs/releases/<tag>.md` and falls back to generated notes when
-that file is absent.
+Every release is published under npm's `latest` dist-tag; the `alpha`, `beta`, and `next` tags are no longer used. Do not move or republish an existing tag: bump, commit, tag `v<version>`, and let the release workflow publish exactly that tagged commit. Code may be committed and reviewed before the tag; tagging and publishing remain separate gates. Release notes live in `docs/releases/<tag>.md`, and the workflow falls back to generated notes when that file is absent.
 
 ### Prerequisites
 
@@ -313,22 +306,26 @@ The workflow's version-exists check is only for idempotent reruns. It does not v
 
 ```sh
 # 1. Bump the version (choose patch/minor/major) and set the same value in
-# src/version.ts
+# src/version.ts, plugin.json, .agents/plugins/marketplace.json, and the Codex
+# adapter version strings.
 npm version patch --no-git-tag-version
 
 # 2. Commit the version bump and release notes
-git add package.json src/version.ts README.md docs/development.md docs/releases/v1.0.2.md
-git commit -m "release: v1.0.2"
+git add package.json plugin.json .agents/plugins/marketplace.json src/version.ts \
+  src/adapters/codex/app-server.ts src/adapters/codex/harness.ts \
+  src/adapters/codex/mcp-server.ts README.md docs/development.md \
+  docs/releases/v1.2.0.md
+git commit -m "release: v1.2.0"
 git push
 
 # 3. Tag and push the tag
-git tag v1.0.2
-git push origin v1.0.2
+git tag v1.2.0
+git push origin v1.2.0
 ```
 
 The tag must match `package.json`:
 
-- tag `v1.0.2` → version `1.0.2`
+- tag `v1.2.0` → version `1.2.0`
 
 The workflow runs typecheck and tests, builds and verifies the packed package,
 publishes with OIDC and automatic provenance, and creates a GitHub release. It

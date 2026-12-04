@@ -91,18 +91,12 @@ jobs:
 
       # No NODE_AUTH_TOKEN. npm exchanges the GitHub OIDC token for a
       # short-lived publish credential using the package's trusted publisher.
-      # The version check makes the bootstrap/tag flow idempotent.
+      # Every release publishes to the latest dist-tag, and the version check
+      # makes the bootstrap/tag flow idempotent.
       - name: Publish to npm with trusted publishing
         run: |
           set -euo pipefail
           PKG_VERSION="$(node -p "require('./package.json').version")"
-          case "$PKG_VERSION" in
-            *-alpha.*) NPM_TAG=alpha ;;
-            *-beta.*) NPM_TAG=beta ;;
-            *-rc.*) NPM_TAG=next ;;
-            *-*) echo "Unsupported prerelease version: $PKG_VERSION" >&2; exit 1 ;;
-            *) NPM_TAG=latest ;;
-          esac
           if ! npm view @alvarolorentedev/opencode-flowgraph version >/dev/null 2>&1; then
             echo "@alvarolorentedev/opencode-flowgraph is not on npm yet. Complete the first-publish bootstrap in docs/development.md." >&2
             exit 1
@@ -110,7 +104,7 @@ jobs:
           if npm view "@alvarolorentedev/opencode-flowgraph@${PKG_VERSION}" version >/dev/null 2>&1; then
             echo "@alvarolorentedev/opencode-flowgraph@${PKG_VERSION} is already published; skipping publish."
           else
-            npm publish --ignore-scripts --provenance --access public --tag "$NPM_TAG"
+            npm publish --ignore-scripts --provenance --access public --tag latest
           fi
 
       - name: Create GitHub release
