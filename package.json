@@ -1,6 +1,6 @@
 {
   "name": "@alvarolorentedev/opencode-flowgraph",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "description": "Open-source AI agent workflow orchestration for OpenCode and Codex. Reusable YAML workflows, automated code reviews, human decisions, visual progress, and durable execution.",
   "author": "Alvaro Lorente",
   "type": "module",
