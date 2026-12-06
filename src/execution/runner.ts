@@ -291,8 +291,22 @@ export class WorkflowRunner {
 
   private async release(key: string, owner: OwnedRun): Promise<void> {
     if (owners.get(key) !== owner) return
+    const run = await this.store.getRun(owner.projectID, owner.runID).catch(() => undefined)
+    if (run) await this.finalizeRunScope(run)
     await owner.lock.release().catch(() => undefined)
     owners.delete(key)
+  }
+
+  /**
+   * A run scope is only a grouping session. OpenCode reports each child node's
+   * completion back into it, which can start (or retry) an unrelated turn. Stop
+   * that turn when the workflow no longer has active execution so the session
+   * does not remain running after completion, failure, cancellation or pause.
+   */
+  private async finalizeRunScope(run: RunRecord): Promise<void> {
+    if (!run.runSessionID || activeSteps(run).length > 0) return
+    if (!TERMINAL.has(run.status) && run.status !== "paused") return
+    await this.harness.cancel(run.runSessionID).catch(() => false)
   }
 
   async start(projectID: string, runID: string, options: { recovery?: boolean } = {}): Promise<void> {
@@ -1358,6 +1372,9 @@ export class WorkflowRunner {
       )
       return access.owned ? run : undefined
     }))).filter((run): run is RunRecord => run !== undefined)
+    const settled = runs.filter((run) =>
+      (TERMINAL.has(run.status) || run.status === "paused") && run.runSessionID !== null && activeSteps(run).length === 0)
+    await Promise.allSettled(settled.map((run) => this.finalizeRunScope(run)))
     const outcomes = await Promise.allSettled(owned.map(async (run) => {
       try {
         await this.start(projectID, run.runID, { recovery: true })

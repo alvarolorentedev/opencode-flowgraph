@@ -77,6 +77,7 @@ type SessionState = {
 }
 
 export class FakeHarness implements HarnessAdapter {
+  readonly cancelled: SessionRef[] = []
   readonly agents: AgentDescriptor[] = [
     { id: "developer", name: "Developer", selectable: true, mode: "primary", hidden: false },
     { id: "reviewer", name: "Reviewer", selectable: true, mode: "all", hidden: false },
@@ -280,6 +281,7 @@ export class FakeHarness implements HarnessAdapter {
   }
 
   async cancel(sessionID: SessionRef): Promise<boolean> {
+    this.cancelled.push(sessionID)
     const session = this.sessions.get(sessionID)
     if (!session || session.idle !== undefined || this.options.cancelFails === true) return false
     const keepsRunning = session.behavior?.cancelAcceptedWithoutStopping ?? (this.options.cancelAcceptedWithoutStopping === true)

@@ -1530,3 +1530,55 @@ nodes:
   expect(native.prompts.map((prompt) => prompt.nodeID)).toEqual(["left", "right", "security", "merge", "publish"])
   expect(native.prompts.at(-1)?.text).toMatch(/<summary>merge<\/summary>[\s\S]*<summary>security<\/summary>/)
 })
+
+it("finalizes the run scope when a workflow completes", async () => {
+  const { store, native, runner } = setup((input, callIndex) => {
+    if (input.agent === "developer") return { report: { outcome: "done", summary: "implemented", feedback: "", evidence: [] } }
+    return { report: { outcome: callIndex === 1 ? "changes_requested" : "approved", summary: "ok", feedback: "", evidence: [] } }
+  })
+  const run = await createRun(store)
+  await runner.start("prj_1", run.runID)
+  const final = await waitForRun(store, "prj_1", run.runID, (item) => item.status === "completed")
+  expect(final.runSessionID).not.toBeNull()
+  expect(native.cancelled).toContain(final.runSessionID!)
+})
+
+it("finalizes the run scope when a workflow fails", async () => {
+  const { store, native, runner } = setup(() => ({ report: { outcome: "again", summary: "same", feedback: "", evidence: [] } }))
+  const workflow = `version: 1
+name: sample
+entry: loop
+limits: { max_steps: 3, timeout_seconds: 60, max_repeat_transitions: 10 }
+nodes:
+  loop:
+    agent: developer
+    routes: { again: loop, done: complete }
+`
+  const run = await createRun(store, {}, workflow)
+  await runner.start("prj_1", run.runID)
+  const final = await waitForRun(store, "prj_1", run.runID, (item) => item.status === "failed")
+  expect(native.cancelled).toContain(final.runSessionID!)
+})
+
+it("finalizes the run scope when a workflow is cancelled", async () => {
+  const { store, native, runner } = setup(() => ({ delayMs: 10_000 }))
+  const run = await createRun(store)
+  await runner.start("prj_1", run.runID)
+  const active = await waitForRun(store, "prj_1", run.runID, (item) => activeSteps(item).length > 0)
+  await runner.cancel("prj_1", run.runID, active.revision, "cancel-run-scope")
+  const final = await waitForRun(store, "prj_1", run.runID, (item) => item.status === "cancelled")
+  await expect.poll(() => native.cancelled.includes(final.runSessionID!)).toBe(true)
+})
+
+it("finalizes terminal run scopes when a project is recovered after restart", async () => {
+  const { store, native, runner } = setup((input, callIndex) => {
+    if (input.agent === "developer") return { report: { outcome: "done", summary: "implemented", feedback: "", evidence: [] } }
+    return { report: { outcome: callIndex === 1 ? "changes_requested" : "approved", summary: "ok", feedback: "", evidence: [] } }
+  })
+  const run = await createRun(store)
+  await runner.start("prj_1", run.runID)
+  const final = await waitForRun(store, "prj_1", run.runID, (item) => item.status === "completed")
+  native.cancelled.length = 0
+  await runner.recoverProject("prj_1")
+  expect(native.cancelled).toContain(final.runSessionID!)
+})
