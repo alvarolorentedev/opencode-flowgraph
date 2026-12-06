@@ -297,6 +297,13 @@ export class WorkflowRunner {
     owners.delete(key)
   }
 
+  private canFinalizeRunScope(run: RunRecord): boolean {
+    if (!run.runSessionID || activeSteps(run).length > 0) return false
+    const blockers = blockersOf(run)
+    return TERMINAL.has(run.status) || run.status === "paused" ||
+      (run.status === "blocked" && blockers.length > 0 && blockers.every((blocker) => blocker.type === "human_input"))
+  }
+
   /**
    * A run scope is only a grouping session. OpenCode reports each child node's
    * completion back into it, which can start (or retry) an unrelated turn. Stop
@@ -304,9 +311,9 @@ export class WorkflowRunner {
    * does not remain running after completion, failure, cancellation or pause.
    */
   private async finalizeRunScope(run: RunRecord): Promise<void> {
-    if (!run.runSessionID || activeSteps(run).length > 0) return
-    if (!TERMINAL.has(run.status) && run.status !== "paused") return
-    await this.harness.cancel(run.runSessionID).catch(() => false)
+    if (run.runSessionID && this.canFinalizeRunScope(run)) {
+      await this.harness.cancel(run.runSessionID).catch(() => false)
+    }
   }
 
   async start(projectID: string, runID: string, options: { recovery?: boolean } = {}): Promise<void> {
@@ -386,6 +393,7 @@ export class WorkflowRunner {
       }
     })
 
+    let finalizedReviewRevision: number | undefined
     while (!signal.aborted) {
       const run = await gate.run(key, async () => {
         let run = await this.requireRun(projectID, runID)
@@ -419,6 +427,10 @@ export class WorkflowRunner {
           run = await this.update(run, (draft) => {
             projectCheckpoint(draft, this.now())
           })
+        }
+        if (run.status === "blocked" && this.canFinalizeRunScope(run) && finalizedReviewRevision !== run.revision) {
+          await this.finalizeRunScope(run)
+          finalizedReviewRevision = run.revision
         }
         if (TERMINAL.has(run.status) || run.status === "paused") await this.release(key, owner)
         return run
@@ -1373,8 +1385,8 @@ export class WorkflowRunner {
       return access.owned ? run : undefined
     }))).filter((run): run is RunRecord => run !== undefined)
     const settled = runs.filter((run) =>
-      (TERMINAL.has(run.status) || run.status === "paused") && run.runSessionID !== null && activeSteps(run).length === 0)
-    await Promise.allSettled(settled.map((run) => this.finalizeRunScope(run)))
+      (canonical === undefined || run.project.canonical === canonical) && this.canFinalizeRunScope(run))
+    await Promise.allSettled(settled.map((run) => this.reconcileRunScope(run)))
     const outcomes = await Promise.allSettled(owned.map(async (run) => {
       try {
         await this.start(projectID, run.runID, { recovery: true })
@@ -1385,6 +1397,18 @@ export class WorkflowRunner {
     }))
     const errors = outcomes.flatMap((outcome) => outcome.status === "rejected" ? [outcome.reason] : [])
     if (errors.length > 0) throw new AggregateError(errors, "could not recover workflow runs")
+  }
+
+  private async reconcileRunScope(saved: RunRecord): Promise<void> {
+    const key = ownershipKey(saved)
+    await gate.run(key, async () => {
+      if (owners.has(key)) return
+      const run = await this.requireRun(saved.project.id, saved.runID)
+      if (!this.canFinalizeRunScope(run)) return
+      await this.assertHarness(run)
+      const owner = await this.claim(key, run)
+      await this.release(key, owner)
+    })
   }
 
   private async retryRecovery(run: RunRecord): Promise<void> {
