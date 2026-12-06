@@ -475,7 +475,7 @@ export class WorkflowService {
   }
 
   async recover(): Promise<void> {
-    await this.runner.recoverProject(this.project.id, this.project.canonical)
+    await this.runner.recoverProject(this.project.id, this.project.canonical, this.project.directory)
   }
 
   private async requireRun(runID: string): Promise<RunRecord> {

@@ -1371,11 +1371,12 @@ export class WorkflowRunner {
     })
   }
 
-  async recoverProject(projectID: string, canonical?: string): Promise<void> {
-    const runs = await this.store.listRuns(projectID)
+  async recoverProject(projectID: string, canonical?: string, directory?: string): Promise<void> {
+    const runs = (await this.store.listRuns(projectID)).filter((run) =>
+      (canonical === undefined || run.project.canonical === canonical) &&
+      (directory === undefined || run.project.directory === directory))
     const candidates = runs.filter((run) =>
-      (canonical === undefined || run.project.canonical === canonical) && run.status !== "paused" &&
-      (!TERMINAL.has(run.status) || activeSteps(run).length > 0),
+      run.status !== "paused" && (!TERMINAL.has(run.status) || activeSteps(run).length > 0),
     )
     const owned = (await Promise.all(candidates.map(async (run) => {
       const access = runHarnessAccess(
@@ -1384,8 +1385,7 @@ export class WorkflowRunner {
       )
       return access.owned ? run : undefined
     }))).filter((run): run is RunRecord => run !== undefined)
-    const settled = runs.filter((run) =>
-      (canonical === undefined || run.project.canonical === canonical) && this.canFinalizeRunScope(run))
+    const settled = runs.filter((run) => this.canFinalizeRunScope(run))
     await Promise.allSettled(settled.map((run) => this.reconcileRunScope(run)))
     const outcomes = await Promise.allSettled(owned.map(async (run) => {
       try {

@@ -1605,3 +1605,17 @@ nodes:
   expect(completed.runSessionID).toBe(waiting.runSessionID)
   expect(native.prompts).toHaveLength(1)
 })
+
+it("recovers runs only from the mounted location when worktrees share project storage", async () => {
+  const { store, native, runner } = setup(({ agent }) => ({
+    report: { outcome: agent === "developer" ? "done" : "approved", summary: "work", feedback: "", evidence: [] },
+  }))
+  const project = { id: "prj_1", canonical: "/tmp/flowgraph-shared-project" }
+  const first = await createRun(store, { runID: "run_first", project: { ...project, directory: "/tmp/first-worktree" } })
+  const second = await createRun(store, { runID: "run_second", project: { ...project, directory: "/tmp/second-worktree" } })
+  await runner.recoverProject(project.id, project.canonical, first.project.directory)
+  await waitForRun(store, project.id, first.runID, (run) => run.status === "completed")
+
+  expect(native.prompts).toHaveLength(2)
+  expect(await store.getRun(project.id, second.runID)).toEqual(second)
+})
