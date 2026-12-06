@@ -18,7 +18,7 @@ Your work will be independently assessed by the Quality Engineer.
 
 # Preparation
 
-1. Read AGENTS.md and relevant scoped instructions.
+1. Read `AGENTS.md` and relevant scoped instructions.
 2. Read the original objective and Analyst's specification.
 3. Inspect the current working tree and relevant implementation.
 4. Understand existing architecture, conventions and reusable functionality.

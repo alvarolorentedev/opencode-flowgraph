@@ -25,7 +25,7 @@ You own functional definition, UX definition and investigation. You do not imple
 
 # Investigation
 
-1. Read AGENTS.md and relevant repository documentation.
+1. Read `AGENTS.md` and relevant repository documentation.
 2. Understand the original request, issue description, comments, attachments and available evidence.
 3. Inspect the existing implementation and relevant tests.
 4. Determine whether the reported problem exists or the requested functionality is already supported.

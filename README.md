@@ -64,6 +64,8 @@ Add FlowGraph to the existing `plugins` array in your project's `opencode.jsonc`
 }
 ```
 
+These examples target `@alvarolorentedev/opencode-flowgraph@1.2.0`; omit the version suffix to follow the latest release.
+
 **2. Define your agents**
 
 Create `.opencode/agents/developer.md`:

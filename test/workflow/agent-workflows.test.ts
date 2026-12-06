@@ -10,13 +10,13 @@ import { PLUGIN_VERSION } from "../../src/version.js"
 
 const ROOT = process.cwd()
 const AGENTS_DIR = path.join(ROOT, ".opencode", "agents")
-const WORKFLOWS_DIR = path.join(ROOT, ".opencode", "workflows")
+const WORKFLOWS_DIR = path.join(ROOT, ".flowgraph")
 
 const REQUIRED_DOC_REFERENCES: Record<string, string[]> = {
-  po: ["README.md", "docs/development.md"],
-  designer: ["docs/interfaces.md"],
-  implementer: ["README.md", "docs/development.md"],
-  reviewer: ["README.md", "docs/development.md"],
+  analyst: ["AGENTS.md"],
+  commit: ["AGENTS.md"],
+  implementer: ["AGENTS.md"],
+  quality: ["AGENTS.md"],
 }
 
 const EXPECTED_WORKFLOWS: Record<string, {
@@ -25,23 +25,12 @@ const EXPECTED_WORKFLOWS: Record<string, {
   routes: Record<string, Record<string, string>>
 }> = {
   development: {
-    entry: "po",
-    maxSteps: 42,
+    entry: "analyst",
+    maxSteps: 20,
     routes: {
-      po: { ready: "designer", blocked: "pause" },
-      designer: { approved: "implementer", changes_requested: "po", blocked: "pause" },
-      implementer: { ready: "validator", blocked: "pause" },
-      validator: { pass: "reviewer", fail: "implementer", needs_definition: "designer", blocked: "pause" },
-      reviewer: { approved: "commit", changes_requested: "implementer", blocked: "pause" },
-      commit: { committed: "complete", failed: "implementer", blocked: "pause" },
-    },
-  },
-  fix: {
-    entry: "implementer",
-    maxSteps: 24,
-    routes: {
-      implementer: { ready: "validator", blocked: "pause" },
-      validator: { pass: "commit", fail: "implementer", blocked: "pause" },
+      analyst: { ready: "implementer", no_change: "pause", blocked: "pause" },
+      implementer: { ready: "quality", needs_definition: "analyst", blocked: "pause" },
+      quality: { approved: "commit", changes_requested: "implementer", needs_definition: "analyst", blocked: "pause" },
       commit: { committed: "complete", failed: "implementer", blocked: "pause" },
     },
   },
@@ -166,7 +155,7 @@ describe("native agent workflow consistency", () => {
   it("references only existing repository paths and defined package scripts", () => {
     const scripts = Object.keys(readPackage().scripts)
     const agents = loadAgents()
-    expect([...agents.keys()].sort()).toEqual(["commit", "designer", "implementer", "po", "reviewer", "validator"])
+    expect([...agents.keys()].sort()).toEqual(["analyst", "commit", "implementer", "quality"])
 
     const issues = [...agents].flatMap(([id, agent]) => auditAgent(id, agent.source, scripts))
     expect(issues).toEqual([])

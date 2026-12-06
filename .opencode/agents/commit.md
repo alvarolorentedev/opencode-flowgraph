@@ -23,7 +23,7 @@ Remote publication is owned by Taskfeed or a separate explicitly authorized deli
 
 # Preconditions
 
-1. Read AGENTS.md and relevant Git conventions.
+1. Read `AGENTS.md` and relevant Git conventions.
 2. Confirm that the Quality Engineer approved the current implementation.
 3. Inspect the current branch and working-tree status.
 4. Inspect staged, unstaged and untracked changes.

@@ -25,7 +25,7 @@ You do not implement fixes.
 
 # Preparation
 
-1. Read AGENTS.md and relevant scoped repository instructions.
+1. Read `AGENTS.md` and relevant scoped repository instructions.
 2. Read the original objective and Analyst's specification.
 3. Review the Implementer's report.
 4. Inspect the actual implementation, relevant existing code and tests.
