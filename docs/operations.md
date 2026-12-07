@@ -5,6 +5,8 @@
 Statuses: `running`, `pausing`, `paused`, `blocked`, `completed`, `failed`, `cancelled`.
 
 `blocked` means all remaining branches need a native permission decision, a human decision, or explicit retry. While a sibling can make progress, the run stays `running` and exposes the blocked step separately.
+Flowgraph settles the grouping session when every remaining branch is waiting for human review and no node is active. The run stays available for the review decision. Restart reconciliation observes runs at their recorded location and checks harness ownership before settling a paused or completed grouping session.
+
 
 - Each run has a stable root session. Agent steps use fresh native child sessions, including steps from called workflows. Human steps use no session; their decision is recorded against the root session.
 - Separate runs in the same checkout can execute concurrently. They share the files and can conflict if agents write the same paths.

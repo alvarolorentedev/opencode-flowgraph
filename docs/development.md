@@ -314,18 +314,18 @@ npm version patch --no-git-tag-version
 git add package.json plugin.json .agents/plugins/marketplace.json src/version.ts \
   src/adapters/codex/app-server.ts src/adapters/codex/harness.ts \
   src/adapters/codex/mcp-server.ts README.md docs/development.md \
-  docs/releases/v1.3.0.md
-git commit -m "release: v1.3.0"
+  docs/releases/v1.3.1.md
+git commit -m "release: v1.3.1"
 git push
 
 # 3. Tag and push the tag
-git tag v1.3.0
-git push origin v1.3.0
+git tag v1.3.1
+git push origin v1.3.1
 ```
 
 The tag must match `package.json`:
 
-- tag `v1.3.0` → version `1.3.0`
+- tag `v1.3.1` → version `1.3.1`
 
 The workflow runs typecheck and tests, builds and verifies the packed package,
 publishes with OIDC and automatic provenance, and creates a GitHub release. It

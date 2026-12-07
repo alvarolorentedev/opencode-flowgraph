@@ -1582,3 +1582,40 @@ it("finalizes terminal run scopes when a project is recovered after restart", as
   await runner.recoverProject("prj_1")
   expect(native.cancelled).toContain(final.runSessionID!)
 })
+
+it("settles the grouping session while review is waiting, preserving the resumable run", async () => {
+  const { store, native, runner } = setup(() => ({
+    report: { outcome: "done", summary: "implemented", feedback: "", evidence: [] },
+  }))
+  const workflow = `version: 1
+name: sample
+entry: implementation
+limits: { max_steps: 3 }
+nodes:
+  implementation: { agent: developer, next: review }
+  review: { human: true, routes: { approved: complete } }
+`
+  const run = await createRun(store, {}, workflow)
+  await runner.start("prj_1", run.runID)
+  const waiting = await waitForRun(store, "prj_1", run.runID, (item) => item.blocker?.type === "human_input")
+  await expect.poll(() => native.cancelled.includes(waiting.runSessionID!)).toBe(true)
+  expect(native.cancelled).not.toContain(waiting.steps[0]!.sessionID)
+  await runner.respond("prj_1", run.runID, waiting.revision, "approved", { outcome: "approved" })
+  const completed = await waitForRun(store, "prj_1", run.runID, (item) => item.status === "completed")
+  expect(completed.runSessionID).toBe(waiting.runSessionID)
+  expect(native.prompts).toHaveLength(1)
+})
+
+it("recovers runs only from the mounted location when worktrees share project storage", async () => {
+  const { store, native, runner } = setup(({ agent }) => ({
+    report: { outcome: agent === "developer" ? "done" : "approved", summary: "work", feedback: "", evidence: [] },
+  }))
+  const project = { id: "prj_1", canonical: "/tmp/flowgraph-shared-project" }
+  const first = await createRun(store, { runID: "run_first", project: { ...project, directory: "/tmp/first-worktree" } })
+  const second = await createRun(store, { runID: "run_second", project: { ...project, directory: "/tmp/second-worktree" } })
+  await runner.recoverProject(project.id, project.canonical, first.project.directory)
+  await waitForRun(store, project.id, first.runID, (run) => run.status === "completed")
+
+  expect(native.prompts).toHaveLength(2)
+  expect(await store.getRun(project.id, second.runID)).toEqual(second)
+})
