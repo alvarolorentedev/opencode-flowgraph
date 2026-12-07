@@ -2,6 +2,7 @@ import { hostname } from "node:os"
 import { setTimeout as sleep } from "node:timers/promises"
 import { KeyedMutex } from "../util/mutex.js"
 import { errorMessage, errorType } from "../util/redact.js"
+import { TimeoutError, withTimeout } from "../util/timeout.js"
 import { newMessageID, newStepID } from "../util/ids.js"
 import { buildGraph, resolveTransition, validOutcomes } from "../workflow/graph.js"
 import { buildNodePrompt, buildReportCorrectionPrompt } from "./prompts.js"
@@ -20,10 +21,15 @@ import type { ActiveStep, Blocker, Branch, FailureInfo, PermissionSummary, RunRe
 import { RunOwnershipError, type RunLock, type RunLockManager } from "../state/concurrency.js"
 import { runHarnessAccess, type ExecutionSnapshot, type HarnessAdapter } from "./harness.js"
 import type { InvocationRegistry } from "./report-intake.js"
-import { activeSteps, advance, blockersOf, definitionOf, FrontierLimitError, initialize, projectCheckpoint, RepeatedTransitionError, reviewGateID, trackTransition } from "./checkpoint.js"
+import { activeSteps, advance, blockersOf, definitionOf, executionBudget, executionElapsed, FrontierLimitError, initialize, MAX_WALL_TIME_MS, nodeBudget, projectCheckpoint, RepeatedTransitionError, reviewGateID, trackTransition } from "./checkpoint.js"
+
+const OBSERVATION_MS = 5_000
+const NATIVE_REQUEST_MS = 20_000
+export const STOP_RECONCILIATION_MS = 30_000
+const RETRY_DELAY_MS = 5_000
 
 function checkRunDeadline(run: RunRecord, now: number): { code: "run_timeout"; message: string } | undefined {
-  if (now >= run.deadlineAt) {
+  if (now >= run.startedAt + MAX_WALL_TIME_MS || executionElapsed(run, now) >= executionBudget(run)) {
     return { code: "run_timeout", message: `workflow exceeded its ${run.workflowSnapshot.limits.timeout_seconds}s run timeout` }
   }
   return undefined
@@ -73,8 +79,8 @@ export class NotResumableError extends Error {
 }
 
 export class AmbiguousResumeError extends Error {
-  constructor() {
-    super("the active node is ambiguous; resume requires explicit confirmation")
+  constructor(message = "the active node is ambiguous; resume requires explicit confirmation") {
+    super(message)
     this.name = "AmbiguousResumeError"
   }
 }
@@ -114,11 +120,13 @@ type NativeObservation = Pick<ExecutionSnapshot, "usage" | "audit" | "turnAccoun
 
 type Observation =
   | { type: "permissions"; permissions: PermissionSummary[] }
+  | { type: "create" }
   | { type: "admitted"; at: number }
   | { type: "unadmitted" }
+  | { type: "observable" }
   | { type: "correction"; observation: NativeObservation }
   | { type: "completed"; step: StepRecord & { result: NonNullable<StepRecord["result"]> } }
-  | { type: "failed"; failure: FailureInfo; observation?: NativeObservation }
+  | { type: "failed"; failure: FailureInfo; observation?: NativeObservation; retryAfterMs?: number }
   | { type: "timeout" }
   | { type: "blocked"; blocker: Blocker; observation?: NativeObservation }
 
@@ -128,6 +136,16 @@ const gate = new KeyedMutex()
 
 function ownershipKey(run: RunRecord): string {
   return JSON.stringify([run.project.id, run.project.canonical, run.runID])
+}
+
+function reservesStep(run: RunRecord, active: ActiveStep): boolean {
+  return active.resultAttempts === 0 && active.promptedAt === undefined && active.phase !== "prompted" &&
+    !(active.phase === "ambiguous" && run.steps.some((step) => step.stepID === active.stepID))
+}
+
+function canAdmitStep(run: RunRecord): boolean {
+  const active = activeSteps(run)
+  return active.length === 0 || run.stepCount + active.filter((step) => reservesStep(run, step)).length < run.maxSteps
 }
 
 function stepSummary(step: StepRecord): StepSummary {
@@ -181,7 +199,16 @@ function isStopped(snapshot: ExecutionSnapshot | undefined): boolean {
 }
 
 function isStale(snapshot: ExecutionSnapshot | undefined, active: ActiveStep): boolean {
-  return snapshot?.finishedAt !== undefined && snapshot.finishedAt < (active.promptedAt ?? active.startedAt)
+  return snapshot !== undefined && (snapshot.sessionRef !== active.sessionID ||
+    (snapshot.finishedAt !== undefined && snapshot.finishedAt < (active.submittingAt ?? active.promptedAt ?? active.startedAt)))
+}
+
+function isTemporary(error: unknown): boolean {
+  if (error instanceof TimeoutError) return true
+  if (error === null || typeof error !== "object") return false
+  const { code, status, statusCode } = error as { code?: string; status?: number; statusCode?: number }
+  return ["ECONNRESET", "ECONNREFUSED", "ETIMEDOUT", "EAI_AGAIN"].includes(code ?? "") ||
+    [408, 429, 500, 502, 503, 504].includes(status ?? statusCode ?? 0)
 }
 
 function mergeAccounting(existing: StepRecord, observation: NativeObservation | undefined): StepRecord {
@@ -210,6 +237,8 @@ export class WorkflowRunner {
   private readonly options: RunnerOptions
   private readonly shutdownSignal = new AbortController()
   private readonly deferredRecovery = new Set<string>()
+  private readonly pauseDeadlines = new Map<string, ReturnType<typeof setTimeout>>()
+  private readonly nativeRequests = new Map<string, Promise<unknown>>()
 
   constructor(private readonly deps: RunnerDeps) {
     this.store = deps.store
@@ -220,6 +249,33 @@ export class WorkflowRunner {
       pollIntervalMs: deps.options?.pollIntervalMs ?? 1_000,
       recoveryGraceMs: deps.options?.recoveryGraceMs ?? 5_000,
     }
+  }
+
+  private native<T>(operation: string, identity: string, fn: () => Promise<T>, mutation = false): Promise<T> {
+    const key = JSON.stringify([operation, identity])
+    let request = this.nativeRequests.get(key) as Promise<T> | undefined
+    if (!request) {
+      request = Promise.resolve().then(fn).finally(() => { this.nativeRequests.delete(key) })
+      this.nativeRequests.set(key, request)
+    }
+    return withTimeout(request, mutation ? NATIVE_REQUEST_MS : OBSERVATION_MS, `native ${operation} timed out`)
+  }
+
+  private async inspect(active: ActiveStep): Promise<ExecutionSnapshot | undefined> {
+    const snapshot = await this.native("inspect", active.sessionID, () => this.harness.inspect(active.sessionID)).catch(() => undefined)
+    return isStale(snapshot, active) || (isStopped(snapshot) && this.submissionOutstanding(active)) ? undefined : snapshot
+  }
+
+  private submissionOutstanding(active: ActiveStep): boolean {
+    return this.nativeRequests.has(JSON.stringify(["submit", active.promptMessageID]))
+  }
+
+  private permissions(session: string) {
+    return this.native("permissions", session, () => this.harness.pendingPermissions(session)).catch(() => ({ state: "unknown" as const }))
+  }
+
+  private interrupt(session: string) {
+    return this.native("interrupt", session, () => this.harness.cancel(session), true)
   }
 
   private async requireRun(projectID: string, runID: string): Promise<RunRecord> {
@@ -291,17 +347,25 @@ export class WorkflowRunner {
 
   private async release(key: string, owner: OwnedRun): Promise<void> {
     if (owners.get(key) !== owner) return
-    const run = await this.store.getRun(owner.projectID, owner.runID).catch(() => undefined)
-    if (run) await this.finalizeRunScope(run)
-    await owner.lock.release().catch(() => undefined)
-    owners.delete(key)
+    try {
+      const run = await this.store.getRun(owner.projectID, owner.runID)
+      if (run) {
+        this.watchPausedDeadline(run)
+        await this.finalizeRunScope(run)
+      }
+    } finally {
+      try { await owner.lock.release() }
+      finally { owners.delete(key) }
+    }
   }
 
   private canFinalizeRunScope(run: RunRecord): boolean {
     if (!run.runSessionID || activeSteps(run).length > 0) return false
     const blockers = blockersOf(run)
     return TERMINAL.has(run.status) || run.status === "paused" ||
-      (run.status === "blocked" && blockers.length > 0 && blockers.every((blocker) => blocker.type === "human_input"))
+      (run.status === "blocked" && blockers.length > 0 &&
+        blockers.every((blocker) => blocker.type === "human_input" || blocker.type === "recovery") &&
+        !run.execution?.branches.some((branch) => branch.retryAt !== undefined))
   }
 
   /**
@@ -312,7 +376,10 @@ export class WorkflowRunner {
    */
   private async finalizeRunScope(run: RunRecord): Promise<void> {
     if (run.runSessionID && this.canFinalizeRunScope(run)) {
-      await this.harness.cancel(run.runSessionID).catch(() => false)
+      const session = run.runSessionID
+      const snapshot = await this.native("inspect", session, () => this.harness.inspect(session))
+      if (snapshot.sessionRef !== session) throw new Error("could not verify the grouping session identity")
+      if (!isStopped(snapshot)) await this.interrupt(session)
     }
   }
 
@@ -323,14 +390,15 @@ export class WorkflowRunner {
       if (owners.has(key)) return
       const run = await this.requireRun(projectID, runID)
       await this.assertHarness(run)
-      if (run.status === "paused" || (TERMINAL.has(run.status) && activeSteps(run).length === 0)) return
+      if ((run.status === "paused" && (run.pause?.reason === "route" || !checkRunDeadline(run, this.now()))) ||
+          (TERMINAL.has(run.status) && activeSteps(run).length === 0)) return
       const owner = await this.claim(key, run)
       this.launch(key, owner, run, options.recovery === true)
     })
   }
 
-  private launch(key: string, owner: OwnedRun, run: RunRecord, recovery: boolean, chargeRecovery = true): void {
-    owner.promise = this.runLoop(key, owner, run, recovery, chargeRecovery).catch(async (error: unknown) => {
+  private launch(key: string, owner: OwnedRun, run: RunRecord, recovery: boolean): void {
+    owner.promise = this.runLoop(key, owner, run, recovery).catch(async (error: unknown) => {
       if (owner.controller.signal.aborted) return
       await gate.run(key, async () => {
         const current = await this.requireRun(run.project.id, run.runID)
@@ -341,72 +409,76 @@ export class WorkflowRunner {
             ? { code: "no_progress", message: error.message, nodeID: error.nodeID }
             : { code: "internal_error", message: errorMessage(error) }
         await this.fail(current, failure)
-      }).catch(() => undefined)
+      }).catch((failure) => console.error("flowgraph: could not record runner failure", errorMessage(failure)))
     }).finally(() => gate.run(key, () => this.release(key, owner)))
+      .catch((error) => console.error("flowgraph: run finalization failed", errorMessage(error)))
   }
 
-  private async runLoop(key: string, owner: OwnedRun, initial: RunRecord, recovery: boolean, chargeRecovery: boolean): Promise<void> {
+  private async runLoop(key: string, owner: OwnedRun, initial: RunRecord, recovery: boolean): Promise<void> {
     const { id: projectID } = initial.project
     const { runID } = initial
     const { signal } = owner.controller
     const recoveredAt = Date.now()
     const recovering = new Set(recovery ? activeSteps(initial).map((step) => step.stepID) : [])
-    const recoveryObserved = new Set<string>()
 
     await gate.run(key, async () => {
       if (signal.aborted) return
       let run = await this.requireRun(projectID, runID)
       if (TERMINAL.has(run.status)) {
-        await this.cleanup(run)
+        for (const branch of initialize(run).branches) {
+          if (branch.active && branch.active.phase !== "creating") this.register(run, branch, branch.active)
+        }
         return
       }
-      if (run.status === "paused") return
+      if (run.status === "paused" && !checkRunDeadline(run, this.now())) return
       const instanceID = this.deps.instanceID
       if (!run.execution || recovering.size > 0 || (instanceID && run.owner.instanceID !== instanceID)) {
         run = await this.update(run, (draft) => {
           initialize(draft)
           if (instanceID) draft.owner = { instanceID, hostname: hostname(), pid: process.pid }
           projectCheckpoint(draft, this.now())
-          if (recovering.size > 0 && chargeRecovery && run.status !== "pausing") {
-            draft.recovery.attempts += 1
-            draft.recovery.lastAttemptAt = this.now()
-            draft.recovery.reason = "reconciling active nodes after restart"
-          }
         })
-        if (chargeRecovery && run.recovery.attempts > run.workflowSnapshot.limits.max_recovery_attempts) {
-          await this.fail(run, { code: "recovery_exhausted", message: "workflow exceeded its recovery attempt limit" })
-          return
-        }
         for (const branch of run.execution!.branches) {
-          if (branch.active && branch.active.phase !== "ambiguous") this.register(run, branch, branch.active)
-        }
-      }
-      if (!run.runSessionID && !checkRunDeadline(run, this.now()) && this.harness.capabilities.sessions.runScope) {
-        const createRunScope = this.harness.createRunScope
-        if (createRunScope) {
-          const session = await createRunScope.call(this.harness, {
-            title: `Workflow ${run.workflowID} ${run.runID}`,
-            metadata: { plugin: "flowgraph", kind: "workflow-run", runID, workflowID: run.workflowID },
-          })
-          await this.update(run, (draft) => { draft.runSessionID = session.ref })
+          if (branch.active && branch.active.phase !== "creating") this.register(run, branch, branch.active)
         }
       }
     })
 
-    let finalizedReviewRevision: number | undefined
+    let firstCleanup = true
+    let finalizationAttempted = false
     while (!signal.aborted) {
       const run = await gate.run(key, async () => {
         let run = await this.requireRun(projectID, runID)
         if (signal.aborted) return run
-        if (TERMINAL.has(run.status) || run.status === "paused") {
-          await this.release(key, owner)
+        if (TERMINAL.has(run.status)) {
+          const unresolved = activeSteps(run)
+          if (unresolved.length > 0 && (!unresolved.every((step) => step.stopRequestedAt !== undefined &&
+              this.now() - step.stopRequestedAt >= STOP_RECONCILIATION_MS) || firstCleanup)) {
+            run = await this.cleanup(run)
+            firstCleanup = false
+          }
           return run
         }
+        const dueRetry = run.execution?.branches.find((branch) => branch.retryAt !== undefined && this.now() >= branch.retryAt)
+        if (dueRetry && run.status !== "pausing" && this.now() < run.startedAt + MAX_WALL_TIME_MS) {
+          run = await this.releaseRetry(run, dueRetry)
+        }
         const timeout = checkRunDeadline(run, this.now())
-        if (timeout) return this.fail(run, timeout)
+        const stopping = activeSteps(run).some((step) => step.stopRequestedAt !== undefined &&
+          this.now() - step.stopRequestedAt < STOP_RECONCILIATION_MS) ||
+          run.execution?.branches.some((branch) => branch.retryAt !== undefined && !branch.active)
+        const waitingForRetry = run.waitingSince !== undefined && run.recoveryExtensionMs === undefined &&
+          blockersOf(run).some((blocker) => blocker.type === "node_interrupted" || blocker.type === "recovery")
+        if (timeout && ((!stopping && !waitingForRetry) || this.now() >= run.startedAt + MAX_WALL_TIME_MS)) return this.fail(run, timeout)
+        if (run.status === "paused") return run
+
+        if (!timeout && run.status === "running" && !run.runSessionID && this.harness.capabilities.sessions.runScope) {
+          run = await this.ensureRunScope(run)
+          if (!run.runSessionID && this.harness.createRunScope) return run
+        }
 
         if (run.status !== "pausing") {
-          const ready = run.execution!.branches.filter((branch) => !branch.active)
+          const ready = run.execution!.branches.filter((branch) => !branch.active && branch.blocker?.type !== "recovery")
           if (ready.some((branch) => {
             const node = definitionOf(run, branch.workflowID).nodes[branch.nodeID]
             if (!node) return true
@@ -416,8 +488,8 @@ export class WorkflowRunner {
           })) {
             run = await this.update(run, (draft) => advance(draft, this.now(), true))
           }
-          const branch = run.execution!.branches.find((item) => !item.active)
-          if (branch && run.status === "running") {
+          const branch = run.execution!.branches.find((item) => !item.active && !item.blocker)
+          if (branch && run.status === "running" && canAdmitStep(run) && !checkRunDeadline(run, this.now())) {
             const node = definitionOf(run, branch.workflowID).nodes[branch.nodeID]
             if (node && "agent" in node) run = await this.admit(run, branch)
           }
@@ -428,16 +500,28 @@ export class WorkflowRunner {
             projectCheckpoint(draft, this.now())
           })
         }
-        if (run.status === "blocked" && this.canFinalizeRunScope(run) && finalizedReviewRevision !== run.revision) {
-          await this.finalizeRunScope(run)
-          finalizedReviewRevision = run.revision
+        if (run.status === "blocked" && this.canFinalizeRunScope(run)) {
+          if (!finalizationAttempted) {
+            finalizationAttempted = true
+            await this.finalizeRunScope(run).catch((error) =>
+              console.error("flowgraph: review scope finalization failed", errorMessage(error)))
+            run = await this.requireRun(projectID, runID)
+          }
+        } else {
+          finalizationAttempted = false
         }
-        if (TERMINAL.has(run.status) || run.status === "paused") await this.release(key, owner)
         return run
       })
-      if (signal.aborted || TERMINAL.has(run.status) || run.status === "paused") return
-      if (run.status === "running" && run.execution!.branches.some((branch) => {
-        if (branch.active) return false
+      if (signal.aborted || run.status === "paused") return
+      if (TERMINAL.has(run.status)) {
+        if (activeSteps(run).every((step) => step.stopRequestedAt !== undefined &&
+            this.now() - step.stopRequestedAt >= STOP_RECONCILIATION_MS)) return
+        await sleep(this.options.pollIntervalMs, undefined, { signal, ref: false }).catch(() => undefined)
+        continue
+      }
+      if (run.status === "running" && canAdmitStep(run) && (!this.harness.createRunScope || run.runSessionID) &&
+          !checkRunDeadline(run, this.now()) && run.execution!.branches.some((branch) => {
+        if (branch.active || branch.blocker) return false
         const node = definitionOf(run, branch.workflowID).nodes[branch.nodeID]
         return node !== undefined && "agent" in node
       })) continue
@@ -446,15 +530,11 @@ export class WorkflowRunner {
       await Promise.all(run.execution!.branches.map(async (branch) => {
         const active = branch.active
         const isRecovering = recovering.has(active?.stepID ?? "")
-        if (!active || (active.phase === "ambiguous" && !isRecovering) || recoveryObserved.has(active.stepID)) return
+        if (!active) return
         const observation = await this.observe(run, branch, active, isRecovering, recoveredAt)
         if (!observation || signal.aborted) return
-        if (isRecovering && (observation.type === "blocked" || observation.type === "failed" || observation.type === "completed")) {
-          recoveryObserved.add(active.stepID)
-        }
         observations.push({ branchID: branch.id, active, observation })
       }))
-      let changed = false
       if (observations.length > 0) {
         // Observations are gathered in parallel but applied in one serialized
         // checkpoint pass, so one branch cannot overwrite a sibling's update.
@@ -464,13 +544,13 @@ export class WorkflowRunner {
             const current = await this.requireRun(projectID, runID)
             if (TERMINAL.has(current.status) || current.status === "paused") break
             const latest = current.execution!.branches.find((branch) => branch.id === item.branchID)
-            if (latest?.active?.stepID !== item.active.stepID) continue
+            if (latest?.active?.stepID !== item.active.stepID ||
+                latest.active.promptMessageID !== item.active.promptMessageID) continue
             await this.applyObservation(current, latest, item.active, item.observation)
-            changed = true
           }
         })
       }
-      if (!changed) await sleep(this.options.pollIntervalMs, undefined, { signal, ref: false }).catch(() => undefined)
+      await sleep(this.options.pollIntervalMs, undefined, { signal, ref: false }).catch(() => undefined)
     }
   }
 
@@ -479,6 +559,35 @@ export class WorkflowRunner {
       code: "max_steps_exhausted",
       message: `workflow reached max_steps (${run.maxSteps})${nodeID ? ` before executing node "${nodeID}"` : ""}`,
       nodeID,
+    }
+  }
+
+  private async ensureRunScope(run: RunRecord): Promise<RunRecord> {
+    const create = this.harness.createRunScope
+    if (!create) return run
+    const previous = run.pendingRunSessionID
+    const ref = previous ?? this.harness.reserveSessionRef?.()
+    const metadata = { plugin: "flowgraph", kind: "workflow-run", runID: run.runID, workflowID: run.workflowID }
+    if (previous !== undefined) {
+      const state = await this.native("recover session", previous, () =>
+        this.harness.recoverSession?.({ ref: previous, metadata }) ?? Promise.resolve("unknown")).catch(() => "unknown")
+      if (state === "created") return this.update(run, (draft) => {
+        draft.runSessionID = previous
+        delete draft.pendingRunSessionID
+      })
+      if (state !== "missing") return run
+    } else if (ref !== undefined) {
+      run = await this.update(run, (draft) => { draft.pendingRunSessionID = ref })
+    }
+    try {
+      const session = await this.native("create scope", run.runID, () => create.call(this.harness, {
+        title: `Workflow ${run.workflowID} ${run.runID}`, metadata, ...(ref === undefined ? {} : { ref }),
+      }), true)
+      if (ref !== undefined && session.ref !== ref) throw new Error("harness changed the reserved grouping session identity")
+      return this.update(run, (draft) => { draft.runSessionID = session.ref; delete draft.pendingRunSessionID })
+    } catch (error) {
+      if (ref && isTemporary(error)) return run
+      throw error
     }
   }
 
@@ -496,7 +605,13 @@ export class WorkflowRunner {
     const node = workflow.nodes[nodeID]
     if (!node || !("agent" in node)) throw new Error("expected an agent node")
 
-    const agent = await this.harness.resolveAgent(node.agent)
+    let agent
+    try {
+      agent = await this.native("resolve agent", node.agent, () => this.harness.resolveAgent(node.agent))
+    } catch (error) {
+      if (!isTemporary(error)) throw error
+      return this.queueRetry(run, branch, `Could not resolve agent "${node.agent}": ${errorMessage(error)}`)
+    }
     const selectable = agent?.selectable ?? (agent !== undefined && !agent.hidden && agent.mode !== "subagent")
     if (!agent || !selectable) {
       const message = agent?.reason?.message ?? `agent "${node.agent}" is unavailable or not selectable`
@@ -507,32 +622,72 @@ export class WorkflowRunner {
     let attempt = 1
     while (await this.store.getStep(run.project.id, run.runID, newStepID(stepIndex, attempt))) attempt += 1
     const stepID = newStepID(stepIndex, attempt)
-    const metadata = { runID: run.runID, workflowID: branch.workflowID, nodeID, stepID }
-    const previous = (await Promise.all(branch.previous.map((id) => this.store.getStep(run.project.id, run.runID, id))))
-      .filter((step): step is StepRecord => step !== undefined)
-
-    let sessionID: string
-    try {
-      const session = await this.harness.createSession({
-        agentRef: node.agent,
-        ...(run.runSessionID === null ? {} : { parent: run.runSessionID }),
-        title: `Workflow ${branch.workflowID} / ${nodeID} / step ${stepIndex}`,
-        metadata: { ...metadata, plugin: "flowgraph", kind: "workflow-node" },
-      })
-      sessionID = session.ref
-    } catch (error) {
-      return this.fail(run, { code: "session_create_failed", message: errorMessage(error), nodeID, nativeErrorType: errorType(error) })
-    }
-
+    const ref = this.harness.reserveSessionRef?.()
     const active: ActiveStep = {
-      stepID, stepIndex, attempt, nodeID, agentID: node.agent, sessionID,
+      stepID, stepIndex, attempt, nodeID, agentID: node.agent, sessionID: ref ?? "",
       promptMessageID: newMessageID(this.now()),
-      phase: "session_created", startedAt: this.now(), resultAttempts: 0,
+      phase: ref === undefined ? "session_created" : "creating", startedAt: this.now(), resultAttempts: 0,
       ...(branch.calls.length > 0 && { workflowID: branch.workflowID, callPath: branch.calls.map((frame) => frame.nodeID) }),
     }
+    if (ref !== undefined) run = await this.reserveStep(run, branch, active)
+    return this.createNodeSession(run, branch, active, false)
+  }
+
+  private reserveStep(run: RunRecord, branch: Branch, active: ActiveStep): Promise<RunRecord> {
+    return this.update(run, (draft) => {
+      draft.execution!.nextStep += 1
+      draft.execution!.branches.find((item) => item.id === branch.id)!.active = active
+      projectCheckpoint(draft, this.now())
+    })
+  }
+
+  private async createNodeSession(run: RunRecord, branch: Branch, active: ActiveStep, reconcile: boolean): Promise<RunRecord> {
+    const reserved = active.sessionID || undefined
+    const metadata = { runID: run.runID, workflowID: branch.workflowID, nodeID: active.nodeID,
+      stepID: active.stepID, plugin: "flowgraph", kind: "workflow-node" }
+    const identity = { metadata, ...(run.runSessionID === null ? {} : { parent: run.runSessionID }) }
+    let sessionID = reserved
+    try {
+      const state = reconcile && reserved ? await this.native("recover session", reserved, () =>
+        this.harness.recoverSession?.({ ref: reserved, ...identity }) ?? Promise.resolve("unknown")) : "missing"
+      if (state === "unknown") return run
+      if (state === "missing") {
+        const session = await this.native("create session", `${run.runID}/${active.stepID}`, () => this.harness.createSession({
+          ...identity, agentRef: active.agentID,
+          title: `Workflow ${branch.workflowID} / ${active.nodeID} / step ${active.stepIndex}`,
+          ...(reserved === undefined ? {} : { ref: reserved }),
+        }), true)
+        if (reserved !== undefined && session.ref !== reserved) throw new Error("harness changed the reserved session identity")
+        sessionID = session.ref
+      }
+    } catch (error) {
+      if (isTemporary(error) && reserved !== undefined) {
+        return this.queueRetry(run, branch, `Could not confirm creation for node "${active.nodeID}": ${errorMessage(error)}`, { preserveActive: true })
+      }
+      return this.fail(run, { code: "session_create_failed", message: errorMessage(error), nodeID: active.nodeID, nativeErrorType: errorType(error) })
+    }
+    if (!sessionID) throw new Error("harness did not return a session identity")
+    const created: ActiveStep = { ...active, sessionID, phase: "ready", startedAt: this.now() }
+    run = reserved === undefined ? await this.reserveStep(run, branch, created) : await this.update(run, (draft) => {
+      const current = draft.execution!.branches.find((item) => item.id === branch.id)!
+      current.active = created
+      delete current.blocker
+      projectCheckpoint(draft, this.now())
+    })
+    await this.store.putStep(run.project.id, stepRecord(run, created))
+    this.register(run, branch, created)
+    if (checkRunDeadline(run, this.now())) return run
+    return this.prompt(run, branch, created, await this.nodePrompt(run, branch, created))
+  }
+
+  private async nodePrompt(run: RunRecord, branch: Branch, active: ActiveStep): Promise<string> {
+    const { nodeID, sessionID } = active
+    const workflow = definitionOf(run, branch.workflowID)
     const graph = buildGraph(workflow)
     const outcomes = validOutcomes(graph, nodeID)
-    const prompt = buildNodePrompt({
+    const previous = (await Promise.all(branch.previous.map((id) => this.store.getStep(run.project.id, run.runID, id))))
+      .filter((step): step is StepRecord => step !== undefined)
+    return buildNodePrompt({
       workflow, graph, runID: run.runID, nodeID, stepIndex: run.stepCount + 1, maxSteps: run.maxSteps,
       objective: run.objective,
       ...(run.runSessionID === null ? {} : { runSessionID: run.runSessionID }),
@@ -546,14 +701,71 @@ export class WorkflowRunner {
       })),
     })
 
-    run = await this.update(run, (draft) => {
-      draft.execution!.nextStep += 1
-      draft.execution!.branches.find((item) => item.id === branch.id)!.active = active
-      projectCheckpoint(draft, this.now())
+  }
+
+  private extendRetryBudget(run: RunRecord, branch: Branch, now: number): void {
+    if (run.recoveryExtensionMs !== undefined) return
+    const remaining = Math.max(0, executionBudget(run) - executionElapsed(run, now))
+    const extension = nodeBudget(run, branch) - remaining
+    if (extension > 0) run.recoveryExtensionMs = extension
+  }
+
+  private async queueRetry(
+    run: RunRecord,
+    branch: Branch,
+    message: string,
+    options: { preserveActive?: boolean; step?: StepRecord; delay?: number } = {},
+  ): Promise<RunRecord> {
+    const now = this.now()
+    const retry = run.recovery.attempts < run.workflowSnapshot.limits.max_recovery_attempts && run.status !== "pausing"
+    const active = run.execution!.branches.find((current) => current.id === branch.id)!.active
+    const unusedSession = !retry && options.preserveActive && active?.phase === "ready" && active.resultAttempts === 0
+    let saved = options.step
+    if (unusedSession) {
+      saved = { ...stepRecord(run, active), status: "abandoned", completedAt: now }
+      await this.store.putStep(run.project.id, saved)
+      this.invocations.unregister(active.sessionID)
+    }
+    const accounting = saved ? await this.accountingForSteps(run, [saved]) : undefined
+    const delay = options.delay ?? RETRY_DELAY_MS
+    return this.update(run, (draft) => {
+      const current = draft.execution!.branches.find((item) => item.id === branch.id)!
+      const stepID = saved?.stepID ?? current.active?.stepID
+      if (!options.preserveActive || unusedSession) delete current.active
+      delete current.permissions
+      delete current.retryAt
+      if (saved) {
+        recordStep(draft, saved)
+        if (!unusedSession) current.previous = [...current.previous.slice(-2), saved.stepID]
+      }
+      if (accounting) { draft.usage = accounting.usage; draft.audit = accounting.audit }
+      current.blocker = { type: "recovery", nodeID: branch.nodeID, since: now,
+        message: retry ? message.slice(0, 1000) : `${message.slice(0, 880)} Retry requires confirmation.`,
+        ...(stepID === undefined ? {} : { stepID }) }
+      if (retry) current.retryAt = now + (Number.isFinite(delay) ? Math.ceil(delay) : RETRY_DELAY_MS)
+      projectCheckpoint(draft, now)
     })
-    await this.store.putStep(run.project.id, stepRecord(run, active))
-    this.register(run, branch, active)
-    return this.prompt(run, branch, active, prompt)
+  }
+
+  private async releaseRetry(run: RunRecord, branch: Branch): Promise<RunRecord> {
+    if (run.recovery.attempts >= run.workflowSnapshot.limits.max_recovery_attempts) {
+      return this.queueRetry(run, branch, branch.blocker?.message ?? "The node needs another attempt.", { preserveActive: branch.active !== undefined })
+    }
+    const now = this.now()
+    const updated = await this.update(run, (draft) => {
+      const current = draft.execution!.branches.find((item) => item.id === branch.id)!
+      delete current.retryAt
+      draft.recovery.attempts += 1
+      draft.recovery.lastAttemptAt = now
+      draft.recovery.reason = `retrying node "${branch.nodeID}"`
+      if (!current.active || (current.active.phase === "ready" && current.active.resultAttempts === 0)) {
+        this.extendRetryBudget(draft, current, now)
+        if (current.active) current.active.startedAt = now
+      }
+      delete current.blocker
+      projectCheckpoint(draft, now)
+    })
+    return updated
   }
 
   private register(run: RunRecord, branch: Branch, active: ActiveStep): void {
@@ -566,15 +778,20 @@ export class WorkflowRunner {
 
   private async prompt(run: RunRecord, branch: Branch, active: ActiveStep, text: string): Promise<RunRecord> {
     const at = this.now()
+    run = await this.update(run, (draft) => {
+      const current = draft.execution!.branches.find((item) => item.id === branch.id)!.active!
+      current.phase = "prompting"
+      current.submittingAt = at
+    })
     try {
-      await this.harness.submit({
+      await this.native("submit", active.promptMessageID, () => this.harness.submit({
         session: active.sessionID, submission: active.promptMessageID, text,
         metadata: { runID: run.runID, stepID: active.stepID, nodeID: active.nodeID, workflowID: branch.workflowID,
           ...(active.resultAttempts > 0 && { correction: "true" }) },
-      })
-    } catch (error) {
-      return this.fail(run, { code: "prompt_failed", message: errorMessage(error), nodeID: active.nodeID, stepID: active.stepID,
-        nativeErrorType: errorType(error) })
+      }), true)
+    } catch {
+      // The transport can fail after acceptance. Reconcile this exact submission.
+      return run
     }
     return this.markAdmitted(run, branch.id, at)
   }
@@ -582,9 +799,12 @@ export class WorkflowRunner {
   private async markAdmitted(run: RunRecord, branchID: string, at: number): Promise<RunRecord> {
     return this.update(run, (draft) => {
       const active = draft.execution!.branches.find((branch) => branch.id === branchID)!.active!
-      if (active.resultAttempts === 0 && active.phase !== "prompted") draft.stepCount += 1
+      if (reservesStep(draft, active)) draft.stepCount += 1
       active.phase = "prompted"
       active.promptedAt = at
+      delete active.submittingAt
+      const branch = draft.execution!.branches.find((item) => item.id === branchID)!
+      if (branch.blocker?.type === "ambiguous_node") delete branch.blocker
       projectCheckpoint(draft, this.now())
     })
   }
@@ -615,8 +835,9 @@ export class WorkflowRunner {
 
   private async observe(run: RunRecord, branch: Branch, active: ActiveStep, recovering: boolean, recoveredAt: number): Promise<Observation | undefined> {
     const { nodeID, stepID, sessionID } = active
-    const blocked = (type: Blocker["type"], message: string, observation?: NativeObservation): Observation =>
-      ({ type: "blocked", blocker: { type, message, since: this.now(), nodeID, stepID }, ...(observation === undefined ? {} : { observation }) })
+    const blocked = (type: Blocker["type"], message: string, observation?: NativeObservation): Observation | undefined =>
+      observation === undefined && branch.blocker?.type === type && branch.blocker.message === message ? undefined :
+        { type: "blocked", blocker: { type, message, since: this.now(), nodeID, stepID }, ...(observation === undefined ? {} : { observation }) }
 
     if (recovering) {
       const saved = await this.store.getStep(run.project.id, run.runID, stepID)
@@ -624,40 +845,58 @@ export class WorkflowRunner {
         return { type: "completed", step: { ...saved, result: saved.result } }
       }
     }
+    if (branch.blocker?.type === "recovery") return
+    if (active.phase === "ready") return { type: "unadmitted" }
 
-    if (active.phase === "prepared" || active.phase === "session_created" || active.phase === "prompting") {
-      if (this.harness.submissionState) {
-        const state = await this.harness.submissionState(sessionID, active.promptMessageID).catch(() => "unknown" as const)
-        if (state === "admitted") return { type: "admitted", at: active.startedAt }
-        if (state === "not_admitted" && active.resultAttempts === 0 && active.phase !== "prompting") {
-          return { type: "unadmitted" }
+    if (active.phase === "creating" && this.harness.recoverSession) {
+      const state = await this.native("recover session", sessionID, () => this.harness.recoverSession!({
+        ref: sessionID, ...(run.runSessionID === null ? {} : { parent: run.runSessionID }),
+        metadata: { runID: run.runID, workflowID: branch.workflowID, nodeID, stepID, plugin: "flowgraph", kind: "workflow-node" },
+      })).catch(() => "unknown")
+      if (state === "created" || state === "missing") return { type: "create" }
+      if (this.now() >= active.startedAt + nodeBudget(run, branch)) return { type: "timeout" }
+      return blocked("ambiguous_node", `could not reconcile session creation for node "${nodeID}"`)
+    }
+
+    const waiting = branch.blocker?.type === "permission" ? Math.max(0, this.now() - branch.blocker.since) : 0
+    const timedOut = this.now() - active.startedAt - (active.permissionWaitMs ?? 0) - waiting >= nodeBudget(run, branch)
+    if (branch.blocker?.type === "node_interrupted" && !active.retryAuthorized) {
+      const snapshot = await this.inspect(active)
+      if (snapshot?.state !== "succeeded") return snapshot === undefined ? undefined : {
+          type: "blocked", blocker: branch.blocker, observation: snapshot,
         }
+    }
+    if (active.stopRequestedAt !== undefined) return { type: "timeout" }
+
+    if (active.phase === "prepared" || active.phase === "session_created" || active.phase === "prompting" ||
+        (active.phase === "ambiguous" && active.promptedAt === undefined)) {
+      if (this.harness.submissionState) {
+        const state = await this.native("submission state", active.promptMessageID, () =>
+          this.harness.submissionState!(sessionID, active.promptMessageID)).catch(() => "unknown" as const)
+        if (state === "admitted") return { type: "admitted", at: active.submittingAt ?? active.startedAt }
+        if (state === "not_admitted" && !this.submissionOutstanding(active) &&
+            (active.phase !== "prompting" || active.submittingAt !== undefined)) return { type: "unadmitted" }
       }
+      if (timedOut) return { type: "timeout" }
       return blocked("ambiguous_node", `could not reconcile prompt admission for node "${nodeID}"`)
     }
 
     const limits = definitionOf(run, branch.workflowID).limits
-    const nodeLimit = limits.node_timeout_seconds ?? Math.min(900, limits.timeout_seconds)
-    const timedOut = this.now() >= active.startedAt + nodeLimit * 1_000
-
-    if (!timedOut) {
-      const permissions = await this.harness.pendingPermissions(sessionID).catch(() => ({ state: "unknown" as const }))
-      if (permissions.state === "unknown") {
-        return blocked("ambiguous_node", `could not determine pending permissions for node "${nodeID}"`)
-      }
-      if (permissions.state === "pending") {
+    const permissions = await this.permissions(sessionID)
+    if (permissions.state === "pending") {
         const items = permissions.items.slice(0, 50)
         const previous = branch.permissions ?? []
         if (items.length !== previous.length || items.some((item, index) => item.requestID !== previous[index]?.requestID)) {
           return { type: "permissions", permissions: items }
         }
         return
-      }
     }
+    if (permissions.state === "none" && branch.blocker?.type === "permission") return { type: "permissions", permissions: [] }
+    if (permissions.state === "unknown" && branch.blocker?.type === "permission") return
 
     let snapshot: ExecutionSnapshot
     try {
-      snapshot = await this.harness.inspect(sessionID)
+      snapshot = await this.native("inspect", sessionID, () => this.harness.inspect(sessionID))
     } catch (error) {
       // Keep the step observable and accounting intact; an unavailable native
       // session is ambiguous, not a confirmed failure or zero usage.
@@ -674,15 +913,16 @@ export class WorkflowRunner {
       if (timedOut) return { type: "timeout" }
       return
     }
+    if (permissions.state === "unknown" && !timedOut) {
+      return blocked("ambiguous_node", `could not determine pending permissions for node "${nodeID}"`, snapshot)
+    }
     if (timedOut && (snapshot.state === "running" || snapshot.state === "starting" || snapshot.state === "unknown")) {
       return { type: "timeout" }
     }
     const background = this.backgroundBlocker(snapshot, active)
     if (background) return { type: "blocked", blocker: background, observation: snapshot }
     if (snapshot.state === "running" || snapshot.state === "starting") {
-      if (recovering && Date.now() - recoveredAt >= this.options.recoveryGraceMs) {
-        return blocked("ambiguous_node", `node "${nodeID}" did not report a terminal outcome after restart`, snapshot)
-      }
+      if (branch.blocker?.type === "ambiguous_node" || active.phase === "ambiguous") return { type: "observable" }
       return
     }
     if (snapshot.state === "unknown") {
@@ -699,7 +939,6 @@ export class WorkflowRunner {
             completedAt: snapshot.finishedAt ?? this.now(),
           } }
         }
-        if (recovering) return blocked("missing_report", `node "${nodeID}" finished after restart without a structured report`, snapshot)
         if (!this.harness.capabilities.results.corrections) {
           return { type: "failed", observation: snapshot, failure: {
             code: "missing_structured_result",
@@ -707,7 +946,7 @@ export class WorkflowRunner {
             nodeID, stepID,
           } }
         }
-        if (active.resultAttempts < limits.max_result_retries) return { type: "correction", observation: snapshot }
+        if (!timedOut && active.resultAttempts < limits.max_result_retries) return { type: "correction", observation: snapshot }
         return { type: "failed", observation: snapshot, failure: {
           code: "missing_structured_result",
           message: `node "${nodeID}" finished without a structured result after ${active.resultAttempts} correction attempt(s)`,
@@ -718,7 +957,7 @@ export class WorkflowRunner {
         return { type: "failed", observation: snapshot, failure: {
           code: "native_failure", message: errorMessage(snapshot.error?.message, "native agent execution failed"),
           nodeID, stepID, nativeErrorType: snapshot.error?.type,
-        } }
+        }, ...(snapshot.error?.retryAfterMs === undefined ? {} : { retryAfterMs: snapshot.error.retryAfterMs }) }
       case "interrupted":
       case "cancelled":
         return blocked("node_interrupted", `node "${nodeID}" was interrupted; resume with explicit confirmation to retry it`, snapshot)
@@ -728,36 +967,70 @@ export class WorkflowRunner {
   }
 
   private async applyObservation(run: RunRecord, branch: Branch, active: ActiveStep, observation: Observation): Promise<void> {
-    const timeout = checkRunDeadline(run, this.now())
-    if (timeout) {
-      await this.fail(run, timeout)
-      return
-    }
     const projectID = run.project.id
     const updateBranch = (fn: (draft: Branch) => void) => this.update(run, (draft) => {
       fn(draft.execution!.branches.find((item) => item.id === branch.id)!)
       projectCheckpoint(draft, this.now())
     })
+    if (run.status === "pausing" && active.resultAttempts === 0 &&
+        (observation.type === "create" || observation.type === "unadmitted")) {
+      const step = await this.store.getStep(projectID, run.runID, active.stepID)
+      if (step) await this.store.putStep(projectID, { ...step, status: "abandoned", completedAt: this.now() })
+      this.invocations.unregister(active.sessionID)
+      await updateBranch((draft) => {
+        delete draft.active
+        delete draft.blocker
+        delete draft.permissions
+      })
+      return
+    }
     switch (observation.type) {
+      case "create":
+        if (!checkRunDeadline(run, this.now())) await this.createNodeSession(run, branch, active, true)
+        return
       case "permissions":
         await updateBranch((draft) => {
           draft.permissions = observation.permissions
           if (observation.permissions.length > 0) draft.blocker = {
             type: "permission", message: `node "${active.nodeID}" is waiting for a native permission decision`,
-            since: this.now(), nodeID: active.nodeID, stepID: active.stepID,
+            since: draft.blocker?.type === "permission" ? draft.blocker.since : this.now(),
+            nodeID: active.nodeID, stepID: active.stepID,
           }
-          else delete draft.blocker
+          else {
+            if (draft.blocker?.type === "permission" && draft.active) {
+              draft.active.permissionWaitMs = (draft.active.permissionWaitMs ?? 0) + Math.max(0, this.now() - draft.blocker.since)
+            }
+            delete draft.blocker
+          }
+        })
+        return
+      case "observable":
+        await updateBranch((draft) => {
+          if (draft.active?.phase === "ambiguous") draft.active.phase = "prompted"
+          if (draft.blocker?.type === "ambiguous_node") delete draft.blocker
         })
         return
       case "admitted":
         await this.markAdmitted(run, branch.id, observation.at)
         return
-      case "unadmitted":
-        this.invocations.unregister(active.sessionID)
-        await this.store.putStep(projectID, { ...stepRecord(run, active), status: "abandoned", completedAt: this.now() })
-        await updateBranch((draft) => { delete draft.active; delete draft.blocker; delete draft.permissions })
+      case "unadmitted": {
+        if (checkRunDeadline(run, this.now())) return
+        if (active.phase !== "ready") {
+          if ((await this.permissions(active.sessionID)).state !== "none") return
+          const ready = await updateBranch((draft) => { draft.active!.phase = "ready" })
+          if (active.phase === "prepared" || active.phase === "session_created") return
+          await this.queueRetry(ready, branch, `Native submission for node "${active.nodeID}" was not admitted.`, { preserveActive: true })
+          return
+        }
+        const graph = buildGraph(definitionOf(run, branch.workflowID))
+        const text = active.resultAttempts === 0 ? await this.nodePrompt(run, branch, active) :
+          buildReportCorrectionPrompt(graph, active.nodeID, this.completionInstruction(active.nodeID, validOutcomes(graph, active.nodeID)))
+        this.register(run, branch, active)
+        await this.prompt(run, branch, active, text)
         return
+      }
       case "correction": {
+        if (checkRunDeadline(run, this.now())) return
         const existing = await this.store.getStep(projectID, run.runID, active.stepID)
         const previous = stepRecord(run, active, observation.observation, false, existing)
         await this.store.putStep(projectID, { ...previous, status: "running" })
@@ -792,19 +1065,28 @@ export class WorkflowRunner {
           }
           await this.store.putStep(projectID, step)
           this.invocations.unregister(active.sessionID)
+          const delay = observation.retryAfterMs
+          if (delay !== undefined && observation.failure.code === "native_failure") {
+            await this.queueRetry(run, branch, observation.failure.message, { step, delay: Math.max(delay, RETRY_DELAY_MS) })
+            return
+          }
         }
         await this.fail(run, observation.failure)
         return
       }
       case "timeout": {
-        const inspectCurrent = async () => {
-          const snapshot = await this.harness.inspect(active.sessionID).catch(() => undefined)
-          return isStale(snapshot, active) ? undefined : snapshot
+        let snapshot = await this.inspect(active)
+        if (!isStopped(snapshot) && active.stopRequestedAt === undefined) {
+          run = await updateBranch((draft) => { draft.active!.stopRequestedAt = this.now() })
+          void this.interrupt(active.sessionID).catch(() => undefined)
+          return
         }
-        let snapshot = await inspectCurrent()
-        if (!isStopped(snapshot)) {
-          await this.harness.cancel(active.sessionID).catch(() => false)
-          snapshot = (await inspectCurrent()) ?? snapshot
+        if (!isStopped(snapshot) && this.now() - (active.stopRequestedAt ?? this.now()) < STOP_RECONCILIATION_MS) {
+          await this.applyObservation(run, branch, active, { type: "blocked", blocker: {
+            type: "ambiguous_node", message: `node "${active.nodeID}" exceeded its timeout; native execution could not be confirmed stopped yet`,
+            since: this.now(), nodeID: active.nodeID, stepID: active.stepID,
+          }, ...(snapshot === undefined ? {} : { observation: snapshot }) })
+          return
         }
         const background = snapshot === undefined ? undefined : this.backgroundBlocker(snapshot, active)
         if (background !== undefined) {
@@ -840,6 +1122,30 @@ export class WorkflowRunner {
           } })
         }
         const stopped = isStopped(snapshot)
+        if (stopped && active.retryAuthorized) {
+          const permissions = await this.permissions(active.sessionID)
+          if (permissions.state === "pending") return
+          const existing = await this.store.getStep(projectID, run.runID, active.stepID)
+          const step: StepRecord = {
+            ...stepRecord(run, active, snapshot, true, existing),
+            status: "abandoned", completedAt: this.now(),
+          }
+          await this.store.putStep(projectID, step)
+          this.invocations.unregister(active.sessionID)
+          const accounting = await this.accountingForSteps(run, [step])
+          await this.update(run, (draft) => {
+            const current = draft.execution!.branches.find((item) => item.id === branch.id)!
+            this.extendRetryBudget(draft, current, this.now())
+            delete current.active
+            delete current.blocker
+            delete current.permissions
+            draft.usage = accounting.usage
+            draft.audit = accounting.audit
+            recordStep(draft, step)
+            projectCheckpoint(draft, this.now())
+          })
+          return
+        }
         return this.applyObservation(run, branch, active, { type: "blocked", blocker: {
           type: stopped ? "node_interrupted" : "ambiguous_node",
           message: stopped
@@ -852,16 +1158,21 @@ export class WorkflowRunner {
         const existing = await this.store.getStep(projectID, run.runID, active.stepID)
         const step: StepRecord = {
           ...stepRecord(run, active, observation.observation, true, existing),
-          completedAt: this.now(),
+          completedAt: existing?.completedAt ?? this.now(),
           status: observation.blocker.type === "node_interrupted" ? "interrupted" : "ambiguous",
         }
+        if (branch.blocker?.type === observation.blocker.type && branch.blocker.message === observation.blocker.message &&
+            JSON.stringify(existing) === JSON.stringify(step)) return
         await this.store.putStep(projectID, step)
-        this.invocations.unregister(active.sessionID)
+        if (observation.blocker.type === "node_interrupted") this.invocations.unregister(active.sessionID)
+        if (observation.blocker.type === "node_interrupted" && run.status === "pausing") {
+          await this.queueRetry(run, branch, observation.blocker.message, { step })
+          return
+        }
         const accounting = await this.accountingForSteps(run, [step])
         await this.update(run, (draft) => {
           const current = draft.execution!.branches.find((item) => item.id === branch.id)!
-          if (active.phase !== "prompted" && active.resultAttempts === 0) draft.stepCount += 1
-          current.active!.phase = "ambiguous"
+          if (observation.blocker.type === "node_interrupted") current.active!.phase = "ambiguous"
           current.blocker = observation.blocker
           delete current.permissions
           draft.usage = accounting.usage
@@ -889,6 +1200,19 @@ export class WorkflowRunner {
     }
     const { result } = step
     const workflow = definitionOf(run, branch.workflowID)
+    const deadline = checkRunDeadline(run, this.now())
+    if (deadline) {
+      await this.store.putStep(run.project.id, step)
+      await this.fail(run, deadline)
+      return
+    }
+    const node = workflow.nodes[active.nodeID]
+    if (node && "agent" in node && node.retry_on?.includes(result.outcome)) {
+      await this.store.putStep(run.project.id, step)
+      this.invocations.unregister(active.sessionID)
+      await this.queueRetry(run, branch, result.summary, { step })
+      return
+    }
     let target: string
     try {
       target = resolveTransition(buildGraph(workflow), active.nodeID, result.outcome)
@@ -947,19 +1271,24 @@ export class WorkflowRunner {
   private async cleanup(run: RunRecord): Promise<RunRecord> {
     const active = activeSteps(run)
     if (active.length === 0 && !run.execution?.branches.length) return run
+    const request = new Set(active.filter((step) => step.stopRequestedAt === undefined).map((step) => step.stepID))
+    if (request.size > 0) run = await this.update(run, (draft) => {
+      for (const step of activeSteps(draft)) {
+        if (request.has(step.stepID)) step.stopRequestedAt = this.now()
+      }
+    })
     const stopped = await Promise.all(active.map(async (step) => {
-      const before = await this.harness.inspect(step.sessionID).catch(() => undefined)
-      const accepted = await this.harness.cancel(step.sessionID).catch(() => false)
-      const after = await this.harness.inspect(step.sessionID).catch(() => undefined)
-      this.invocations.unregister(step.sessionID)
-      const afterCurrent = after !== undefined && !isStale(after, step) ? after : undefined
-      const beforeCurrent = before !== undefined && !isStale(before, step) ? before : undefined
+      const before = await this.inspect(step)
+      const accepted = request.has(step.stepID) && !isStopped(before) ?
+        await this.interrupt(step.sessionID).catch(() => false) : false
+      const after = request.has(step.stepID) && !isStopped(before) ? await this.inspect(step) : undefined
+      const observation = after ?? before
+      const confirmed = !this.submissionOutstanding(step) && isStopped(observation)
+      if (confirmed) this.invocations.unregister(step.sessionID)
       return {
         accepted,
-        observation: afterCurrent ?? beforeCurrent,
-        // An accepted cancellation request is not proof of termination, and a
-        // terminal snapshot from before a newer prompt does not prove it either.
-        confirmed: isStopped(afterCurrent) || (afterCurrent === undefined && isStopped(beforeCurrent)),
+        observation,
+        confirmed,
       }
     }))
     const allConfirmed = stopped.length === 0 || stopped.every((item) => item.confirmed)
@@ -984,7 +1313,9 @@ export class WorkflowRunner {
           nativeOutcome: "succeeded",
           completedAt: observation.finishedAt ?? this.now(),
         }
-      } else if (existing !== undefined && existing.status !== "running") {
+        blocker = background
+      } else if (existing !== undefined && existing.status !== "running" &&
+          (existing.status !== "ambiguous" || !confirmed)) {
         record = mergeAccounting(existing, observation)
         blocker = background ?? (confirmed ? undefined : {
           type: "ambiguous_node",
@@ -1046,11 +1377,20 @@ export class WorkflowRunner {
           completedAt: this.now(),
         }
       }
-      await this.store.putStep(run.project.id, record)
-      return { record, confirmed, blocker }
+      const previousBlocker = run.execution?.branches.find((branch) => branch.active?.stepID === step.stepID)?.blocker
+      if (blocker && previousBlocker?.type === blocker.type && previousBlocker.message === blocker.message) {
+        blocker.since = previousBlocker.since
+      }
+      if (record.status === "ambiguous" && existing?.completedAt !== undefined) record.completedAt = existing.completedAt
+      const changed = JSON.stringify(existing) !== JSON.stringify(record)
+      if (changed) await this.store.putStep(run.project.id, record)
+      return { record, blocker, changed: changed || JSON.stringify(previousBlocker) !== JSON.stringify(blocker) }
     }))
     const records = settled.map((item) => item.record)
     const cleanupResolved = allConfirmed && settled.every((item) => item.blocker === undefined)
+    if (!cleanupResolved && settled.every((item) => !item.changed && item.blocker !== undefined) &&
+        (!run.cancel || (run.cancel.nativeStopConfirmed === allConfirmed &&
+          (run.cancel.interruptAccepted || stopped.every((item) => !item.accepted))))) return run
     const accounting = await this.accountingForSteps(run, records)
     return this.update(run, (draft) => {
       draft.usage = accounting.usage
@@ -1095,7 +1435,7 @@ export class WorkflowRunner {
 
   private async permissionsFor(run: RunRecord, step: ActiveStep): Promise<PermissionSummary[]> {
     const persisted = run.execution?.branches.find((branch) => branch.active?.stepID === step.stepID)?.permissions
-    const state = await this.harness.pendingPermissions(step.sessionID).catch(() => ({ state: "unknown" as const }))
+    const state = await this.permissions(step.sessionID)
     if (state.state === "pending") return state.items
     if (state.state === "none") return []
     return run.execution ? persisted ?? [] : run.pendingPermissions
@@ -1141,7 +1481,7 @@ export class WorkflowRunner {
       // must not consume max_recovery_attempts; an interrupted pause stays
       // resumable through any number of retries.
       if (updated.status === "pausing" && !owner.promise) {
-        runner.launch(key, owner, updated, activeSteps(updated).length > 0, false)
+        runner.launch(key, owner, updated, activeSteps(updated).length > 0)
       }
       return updated
     })
@@ -1152,11 +1492,16 @@ export class WorkflowRunner {
       if (TERMINAL.has(run.status) || run.pause?.reason === "route") {
         throw new NotResumableError(`a ${run.status} run cannot be resumed`)
       }
+      if (runner.now() >= run.startedAt + MAX_WALL_TIME_MS) return runner.fail(run, checkRunDeadline(run, runner.now())!)
       const active = activeSteps(run)
-      const permissionStates = await Promise.all(active.map((step) =>
-        runner.harness.pendingPermissions(step.sessionID).catch(() => ({ state: "unknown" as const }))))
+      const permissionStates = await Promise.all(active.map((step) => runner.permissions(step.sessionID)))
       const permissions = Array.from(new Map(
-        permissionStates.flatMap((state) => state.state === "pending" ? state.items : [])
+        permissionStates.flatMap((state, index) => {
+          if (state.state === "pending") return state.items
+          if (state.state === "none") return []
+          return run.execution ? run.execution.branches.find((branch) => branch.active?.stepID === active[index]?.stepID)?.permissions ?? []
+            : run.pendingPermissions
+        })
           .map((item) => [item.requestID, item] as const),
       ).values())
       if (permissions.length > 0) throw new PermissionPendingError(permissions)
@@ -1168,26 +1513,36 @@ export class WorkflowRunner {
       }
 
       const execution = initialize(run)
+      const retries = execution.branches.filter((branch) => branch.blocker?.type === "recovery")
+      if (retries.length > 0 && !confirmRetry && run.status !== "paused") {
+        throw new AmbiguousResumeError("this recovery checkpoint requires explicit retry confirmation")
+      }
       const human = execution.branches.filter((branch) => branch.blocker?.type === "human_input")
       const pendingWork = execution.branches.some((branch) => branch.active || branch.blocker?.type === "permission")
       if (human.length > 0 && !pendingWork && run.status !== "paused") {
         throw new NotResumableError("the run is waiting for a human decision; answer the human step instead")
       }
       const ambiguous = execution.branches.filter((branch) => branch.active &&
+        branch.blocker?.type !== "recovery" &&
         (branch.active.phase === "ambiguous" ||
           (branch.blocker && branch.blocker.type !== "permission") ||
           unknownPermissionSteps.has(branch.active.stepID)))
       if (ambiguous.length > 0 && !confirmRetry) throw new AmbiguousResumeError()
-      const outcomes = await Promise.all(ambiguous.map(async (branch) => {
-        const active = branch.active!
-        const inspectCurrent = async () => {
-          const snapshot = await runner.harness.inspect(active.sessionID).catch(() => undefined)
-          return isStale(snapshot, active) ? undefined : snapshot
+      const observed = await Promise.all(ambiguous.map(async (branch) => ({ branch, snapshot: await runner.inspect(branch.active!) })))
+      const requesting = observed.filter(({ branch, snapshot }) => branch.active!.stopRequestedAt === undefined && !isStopped(snapshot))
+      if (requesting.length > 0) run = await runner.update(run, (draft) => {
+        for (const branch of initialize(draft).branches) {
+          if (requesting.some((item) => item.branch.id === branch.id)) branch.active!.stopRequestedAt = runner.now()
         }
-        let snapshot = await inspectCurrent()
-        if (!isStopped(snapshot)) {
-          await runner.harness.cancel(active.sessionID).catch(() => false)
-          snapshot = await inspectCurrent()
+      })
+      const outcomes = []
+      for (const { branch, snapshot: before } of observed) {
+        const active = branch.active!
+        let snapshot = before
+        let accepted: boolean | undefined = false
+        if (requesting.some((item) => item.branch.id === branch.id)) {
+          accepted = await runner.interrupt(active.sessionID).catch((error) => error instanceof TimeoutError ? undefined : false)
+          snapshot = (await runner.inspect(active)) ?? before
         }
         const saved = await runner.store.getStep(projectID, run.runID, active.stepID)
         const report = await runner.store.getReport(projectID, run.runID, active.stepID)
@@ -1217,6 +1572,11 @@ export class WorkflowRunner {
           throw new NotResumableError(background.message)
         }
         if (!isStopped(snapshot)) {
+          if (accepted !== false || (active.stopRequestedAt !== undefined &&
+              runner.now() - active.stopRequestedAt < STOP_RECONCILIATION_MS)) {
+            outcomes.push({ branch, pending: true as const })
+            continue
+          }
           throw new NotResumableError(`could not confirm node "${active.nodeID}" stopped`)
         }
         const completed = (saved?.status === "completed" && saved.result !== undefined) ||
@@ -1224,17 +1584,17 @@ export class WorkflowRunner {
         if (completed || snapshot?.state === "succeeded") {
           // Completion may race cancellation. Leave the step active for recovery to
           // reconcile its canonical report; never replace it with a retry.
-          return { branch, reconcile: true as const, snapshot }
+          outcomes.push({ branch, reconcile: true as const })
+          continue
         }
-        return {
+        outcomes.push({
           branch,
-          reconcile: false as const,
-          snapshot,
           record: { ...stepRecord(run, active, snapshot, true, saved), status: "abandoned" as const, completedAt: runner.now() },
-        }
-      }))
-      const records = outcomes.filter((outcome) => !outcome.reconcile).map((outcome) => outcome.record)
+        })
+      }
+      const records = outcomes.flatMap((outcome) => outcome.record ? [outcome.record] : [])
       const reconciled = new Set(outcomes.filter((outcome) => outcome.reconcile).map((outcome) => outcome.branch.id))
+      const pending = new Set(outcomes.filter((outcome) => outcome.pending).map((outcome) => outcome.branch.id))
       for (const record of records) {
         await runner.store.putStep(projectID, record)
         runner.invocations.unregister(record.sessionID)
@@ -1244,16 +1604,30 @@ export class WorkflowRunner {
         draft.recentControlRequests[requestID] = { operation: "resume", at: runner.now(), revision: draft.revision + 1 }
         const branches = initialize(draft).branches
         for (const branch of branches) {
+          if (pending.has(branch.id) && branch.active) {
+            branch.active.retryAuthorized = true
+            continue
+          }
           if (reconciled.has(branch.id)) {
-            if (branch.active) branch.active.phase = "prompted"
+            if (branch.active) {
+              branch.active.phase = "prompted"
+              delete branch.active.stopRequestedAt
+              delete branch.active.retryAuthorized
+            }
             delete branch.blocker
             delete branch.permissions
             continue
           }
           if (ambiguous.some((candidate) => candidate.id === branch.id)) {
+            runner.extendRetryBudget(draft, branch, runner.now())
             delete branch.active
             delete branch.blocker
             delete branch.permissions
+          }
+          if (confirmRetry && retries.some((candidate) => candidate.id === branch.id)) {
+            if (!branch.active || branch.active.phase === "ready") runner.extendRetryBudget(draft, branch, runner.now())
+            delete branch.blocker
+            delete branch.retryAt
           }
         }
         draft.usage = accounting.usage
@@ -1279,6 +1653,8 @@ export class WorkflowRunner {
       if (TERMINAL.has(run.status) || run.status === "paused" || run.status === "pausing") {
         throw new NotResumableError(`a ${run.status} run cannot accept a human decision`)
       }
+      const deadline = checkRunDeadline(run, runner.now())
+      if (deadline) return runner.fail(run, deadline)
       if (!run.execution) throw new NotResumableError("the run has no pending nodes")
       const waiting = run.execution.branches.filter((branch) =>
         !branch.active && branch.blocker?.type === "human_input" && branch.blocker.nodeID === branch.nodeID)
@@ -1311,6 +1687,7 @@ export class WorkflowRunner {
         throw new InvalidHumanResponseError(errorMessage(error, "invalid human outcome"))
       }
       if (run.stepCount >= run.maxSteps) return runner.fail(run, runner.stepLimit(run, branch.nodeID))
+      if (!canAdmitStep(run)) throw new NotResumableError("the remaining step budget is reserved by active executions")
 
       const stepIndex = run.execution.nextStep
       let attempt = 1
@@ -1359,15 +1736,18 @@ export class WorkflowRunner {
   }
 
   async cancel(projectID: string, runID: string, expectedRevision: number, requestID: string): Promise<RunRecord> {
-    return this.control(projectID, runID, expectedRevision, requestID, async (runner, run) => {
+    return this.control(projectID, runID, expectedRevision, requestID, async (runner, run, key, owner) => {
       const updated = await runner.update(run, (draft) => {
         draft.recentControlRequests[requestID] = { operation: "cancel", at: runner.now(), revision: draft.revision + 1 }
         if (TERMINAL.has(draft.status)) return
+        initialize(draft)
         draft.status = "cancelled"
         draft.cancel = { requestedAt: runner.now(), interruptAccepted: false }
         draft.completedAt = runner.now()
       })
-      return runner.cleanup(updated)
+      const reconciled = await runner.cleanup(updated)
+      if (!owner.promise && activeSteps(reconciled).length > 0) runner.launch(key, owner, reconciled, true)
+      return reconciled
     })
   }
 
@@ -1375,9 +1755,8 @@ export class WorkflowRunner {
     const runs = (await this.store.listRuns(projectID)).filter((run) =>
       (canonical === undefined || run.project.canonical === canonical) &&
       (directory === undefined || run.project.directory === directory))
-    const candidates = runs.filter((run) =>
-      run.status !== "paused" && (!TERMINAL.has(run.status) || activeSteps(run).length > 0),
-    )
+    const candidates = runs.filter((run) => this.canFinalizeRunScope(run) ||
+      run.status !== "paused" || checkRunDeadline(run, this.now()))
     const owned = (await Promise.all(candidates.map(async (run) => {
       const access = runHarnessAccess(
         await this.store.getRunHarness(run.project.id, run.runID),
@@ -1385,11 +1764,9 @@ export class WorkflowRunner {
       )
       return access.owned ? run : undefined
     }))).filter((run): run is RunRecord => run !== undefined)
-    const settled = runs.filter((run) => this.canFinalizeRunScope(run))
-    await Promise.allSettled(settled.map((run) => this.reconcileRunScope(run)))
     const outcomes = await Promise.allSettled(owned.map(async (run) => {
       try {
-        await this.start(projectID, run.runID, { recovery: true })
+        await this.reconcileRun(run)
       } catch (error) {
         if (!(error instanceof RunOwnershipError)) throw error
         void this.retryRecovery(run)
@@ -1397,6 +1774,31 @@ export class WorkflowRunner {
     }))
     const errors = outcomes.flatMap((outcome) => outcome.status === "rejected" ? [outcome.reason] : [])
     if (errors.length > 0) throw new AggregateError(errors, "could not recover workflow runs")
+  }
+
+  private async reconcileRun(saved: RunRecord): Promise<void> {
+    const run = await this.requireRun(saved.project.id, saved.runID)
+    this.watchPausedDeadline(run)
+    if (this.canFinalizeRunScope(run)) await this.reconcileRunScope(run)
+    if (!TERMINAL.has(run.status) || activeSteps(run).length > 0) {
+      await this.start(run.project.id, run.runID, { recovery: true })
+    }
+  }
+
+  private watchPausedDeadline(run: RunRecord): void {
+    if (run.status !== "paused" || run.pause?.reason !== "user" || this.shutdownSignal.signal.aborted) return
+    const key = ownershipKey(run)
+    const delay = run.startedAt + MAX_WALL_TIME_MS - this.now()
+    if (delay <= 0 || this.pauseDeadlines.has(key)) return
+    const timer = setTimeout(() => {
+      this.pauseDeadlines.delete(key)
+      void this.start(run.project.id, run.runID, { recovery: true }).catch((error) => {
+        if (error instanceof RunOwnershipError) void this.retryRecovery(run)
+        else console.error("flowgraph: paused run deadline reconciliation failed", errorMessage(error))
+      })
+    }, delay)
+    timer.unref?.()
+    this.pauseDeadlines.set(key, timer)
   }
 
   private async reconcileRunScope(saved: RunRecord): Promise<void> {
@@ -1421,7 +1823,7 @@ export class WorkflowRunner {
       while (!signal.aborted) {
         await sleep(1_000, undefined, { signal, ref: false })
         try {
-          await this.start(run.project.id, run.runID, { recovery: true })
+          await this.reconcileRun(run)
           return
         } catch (error) {
           if (!(error instanceof RunOwnershipError)) throw error
@@ -1436,13 +1838,16 @@ export class WorkflowRunner {
 
   async shutdown(): Promise<void> {
     this.shutdownSignal.abort()
+    for (const timer of this.pauseDeadlines.values()) clearTimeout(timer)
+    this.pauseDeadlines.clear()
     const entries = Array.from(owners).filter(([, owner]) => owner.runner === this)
     await Promise.allSettled(entries.map(async ([key, owner]) => {
       await gate.run(key, async () => {
         if (owners.get(key) !== owner) return
         owner.controller.abort()
         const run = await this.store.getRun(owner.projectID, owner.runID)
-        if (run) await Promise.allSettled(activeSteps(run).map((step) => this.harness.cancel(step.sessionID)))
+        if (run) await Promise.allSettled(activeSteps(run).filter((step) => step.stopRequestedAt === undefined)
+          .map((step) => this.interrupt(step.sessionID)))
       })
       await owner.promise
     }))

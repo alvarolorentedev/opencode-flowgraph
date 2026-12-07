@@ -30,7 +30,7 @@ function containsPath(root: string, candidate: string): boolean {
 
 export class CodexHarness implements HarnessAdapter {
   readonly capabilities = {
-    id: "codex-app-server", displayName: "Codex App Server", version: "1.3.1",
+    id: "codex-app-server", displayName: "Codex App Server", version: "1.3.2",
     agents: { discovery: "configured" as const }, sessions: { runScope: false, adoptLegacyRuns: false },
     results: { mechanism: "structured_output" as const, corrections: true },
     permissions: { survivesRestart: false, approval: "none" as const },
@@ -219,6 +219,9 @@ export class CodexHarness implements HarnessAdapter {
     const correction = input.metadata?.correction === "true"
     session.submission = input.submission
     session.state = "running"
+    delete session.turnID
+    delete session.finishedAt
+    delete session.result
     await this.saveSession(session)
     const response = await this.app.send("turn/start", {
       threadId: session.ref, clientUserMessageId: input.submission,
@@ -246,17 +249,17 @@ export class CodexHarness implements HarnessAdapter {
     const profile = await this.readProfile(path.join(this.input.agentDirectory, `${record.profileID}.toml`))
     const submission = record.submission
     const associated = submission ? turns.find((turn: any) => containsClientID(turn, submission)) : undefined
-    const last = associated ?? turns.at(-1)
+    const last = submission === undefined ? turns.at(-1) : associated
     const session: Session = {
       ref, profile, state: "unknown", pending: new Map(),
-      ...(last?.id ?? record.turnID ? { turnID: last?.id ?? record.turnID } : {}),
+      ...(resumed?.thread?.id === ref && last?.id ? { turnID: last.id } : {}),
       ...(record.submission ? { submission: record.submission } : {}),
       ...(last?.status === "completed" ? { state: "succeeded" as const, finishedAt: nativeTime(last.completedAt) ?? Date.now() } : {}),
       ...(last?.status === "interrupted" ? { state: "interrupted" as const, finishedAt: Date.now() } : {}),
       ...(last?.status === "failed" ? { state: "failed" as const, finishedAt: Date.now() } : {}),
       ...(last?.status === "inProgress" ? { state: "running" as const } : {}),
     }
-    if (resumed?.thread?.id !== ref || !last || (record.submission && !associated)) session.state = "unknown"
+    if (resumed?.thread?.id !== ref || !last) session.state = "unknown"
     this.sessions.set(ref, session)
     if (session.state === "succeeded") await this.consumeCompleted(session, last)
     return session
@@ -333,12 +336,16 @@ export class CodexHarness implements HarnessAdapter {
   }
 
   private async reconcile(session: Session): Promise<void> {
-    if (!this.app || session.state !== "running" || !session.turnID || Date.now() - (session.lastReadAt ?? 0) < 1_000) return
+    if (!this.app || (session.state !== "running" && session.state !== "unknown") ||
+        (!session.turnID && !session.submission) || Date.now() - (session.lastReadAt ?? 0) < 1_000) return
     session.lastReadAt = Date.now()
     const history = await this.app.send("thread/read", { threadId: session.ref, includeTurns: true }).catch(() => undefined)
     const turns = history?.thread?.turns ?? []
-    const turn = turns.find((item: any) => item.id === session.turnID)
+    const turn = turns.find((item: any) => session.turnID ? item.id === session.turnID :
+      Boolean(session.submission && containsClientID(item, session.submission)))
     if (turn?.status === "completed" || turn?.status === "interrupted" || turn?.status === "failed") {
+      session.turnID = turn.id
+      session.state = "running"
       await this.finish(session, turn)
     }
   }
@@ -367,14 +374,12 @@ export class CodexHarness implements HarnessAdapter {
 
   async cancel(ref: string): Promise<boolean> {
     const session = await this.session(ref)
-    if (!this.app || !session.turnID || session.state !== "running") return session.state === "interrupted"
+    if (!this.app || !session.turnID || (session.state !== "running" && session.state !== "unknown")) return session.state === "interrupted"
     try {
       await this.app.send("turn/interrupt", { threadId: ref, turnId: session.turnID })
-      const result = await this.app.waitFor("turn/completed", 15_000, (note) => note.params?.threadId === ref && note.params?.turn?.id === session.turnID)
       for (const [id, request] of session.pending) request.reply(id, undefined, { code: -32601, message: "FlowGraph cancelled the turn, permission denied" })
       session.pending.clear()
-      session.state = result.params.turn.status === "interrupted" ? "interrupted" : "unknown"
-      return session.state === "interrupted"
+      return true
     } catch { return false }
   }
 

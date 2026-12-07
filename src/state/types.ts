@@ -164,9 +164,13 @@ export const ActiveStepSchema = z
     agentID: z.string().min(1).max(128),
     sessionID: z.string().min(1).max(128),
     promptMessageID: z.string().min(1).max(128),
-    phase: z.enum(["prepared", "session_created", "prompting", "prompted", "completed", "failed", "ambiguous"]),
+    phase: z.enum(["prepared", "creating", "session_created", "ready", "prompting", "prompted", "completed", "failed", "ambiguous"]),
     startedAt: z.number().int().nonnegative(),
     promptedAt: z.number().int().nonnegative().optional(),
+    submittingAt: z.number().int().nonnegative().optional(),
+    stopRequestedAt: z.number().int().nonnegative().optional(),
+    retryAuthorized: z.literal(true).optional(),
+    permissionWaitMs: z.number().int().nonnegative().optional(),
     resultAttempts: z.number().int().nonnegative().default(0),
   })
   .strict()
@@ -216,6 +220,7 @@ const BranchSchema = z.object({
   active: ActiveStepSchema.optional(),
   blocker: BlockerSchema.optional(),
   permissions: z.array(PermissionSummarySchema).max(50).optional(),
+    retryAt: z.number().int().nonnegative().optional(),
 }).strict()
 export type Branch = z.infer<typeof BranchSchema>
 
@@ -259,9 +264,13 @@ export const RunRecordSchema = z
     updatedAt: z.number().int().nonnegative(),
     startedAt: z.number().int().nonnegative(),
     deadlineAt: z.number().int().nonnegative(),
+    waitingSince: z.number().int().nonnegative().optional(),
+    waitedMs: z.number().int().nonnegative().optional(),
+    recoveryExtensionMs: z.number().int().nonnegative().optional(),
     completedAt: z.number().int().nonnegative().optional(),
 
     runSessionID: z.string().min(1).max(128).nullable(),
+    pendingRunSessionID: z.string().min(1).max(128).optional(),
     currentNode: z.string().max(64).nullable(),
     nextNode: z.string().max(64).nullable(),
     stepCount: z.number().int().nonnegative(),
@@ -390,6 +399,9 @@ export const RunDetailSchema = z
     pendingPermissions: z.array(PermissionSummarySchema),
     mermaid: z.string(),
     resumable: z.boolean(),
+    executionElapsedMs: z.number().int().nonnegative().optional(),
+    executionBudgetMs: z.number().int().nonnegative().optional(),
+    recoveryRequiresConfirmation: z.literal(true).optional(),
     /** Present only when the run belongs to a different harness. */
     harness: RunHarnessSchema.optional(),
     /** Present only when the active adapter does not own the run. */

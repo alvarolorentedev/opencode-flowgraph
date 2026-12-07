@@ -3,6 +3,7 @@ import { promises as fs } from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { describe, expect, it } from "vitest"
+import { OpenCode } from "@opencode/client"
 import { listenLoopback, route, serve, waitForWorkflow } from "./opencode-fixture.js"
 
 const enabled = process.env.OPENCODE_MODEL_INTEGRATION === "1"
@@ -102,6 +103,77 @@ nodes:
 }
 
 describe.skipIf(!enabled)("OpenCode model inference integration", () => {
+  it("reuses explicit session and prompt IDs without repeating provider work", async () => {
+    let turns = 0
+    const provider = createServer(async (request, response) => {
+      const input = await body(request)
+      if (input.messages?.some((message) => message.content === "Flowgraph identity probe")) turns += 1
+      respond(input, response, [])
+    })
+    const { directory, project, home } = await onceProject(await listenLoopback(provider), "flowgraph-native-identity-")
+    const server = await serve(project, home)
+    try {
+      const client = OpenCode.make({ baseUrl: server.baseURL, headers: { authorization: server.authorization } })
+      const id = "ses_123456789abcFlowgraphProbe"
+      const input = { id, title: "Identity probe", agent: "alpha", metadata: { probe: "original" } }
+      const first = await client.session.create(input)
+      const second = await client.session.create({ ...input, title: "Duplicate", metadata: { probe: "duplicate" } })
+      expect(second).toMatchObject({ id: first.id, title: input.title, metadata: input.metadata })
+      expect(first.id).toBe(id)
+
+      const prompt = { sessionID: id, id: "msg_flowgraph_identity_probe", text: "Flowgraph identity probe" }
+      await client.session.prompt(prompt)
+      await expect.poll(async () => (await client.session.get({ sessionID: id })).outcome, { timeout: 15_000 }).toBe("succeeded")
+      await wait(500)
+      const beforeReplay = turns
+      expect(beforeReplay).toBeGreaterThan(0)
+      await client.session.prompt(prompt)
+      await wait(500)
+      expect((await client.session.context({ sessionID: id })).filter((message) => message.id === prompt.id)).toHaveLength(1)
+      expect(turns).toBe(beforeReplay)
+    } finally {
+      await server.stop()
+      provider.closeAllConnections()
+      await new Promise<void>((resolve) => provider.close(() => resolve()))
+      await fs.rm(directory, { recursive: true, force: true })
+    }
+  }, 30_000)
+
+  it("reconciles an accepted cancellation of an active native turn", async () => {
+    let turns = 0
+    const provider = createServer(async (request, response) => {
+      const input = await body(request)
+      if (input.tools?.some((tool) => (tool.function?.name ?? tool.name) === "flowgraph_report")) {
+        turns += 1
+        response.writeHead(200, { "content-type": "text/event-stream" })
+        response.flushHeaders()
+        return
+      }
+      respond(input, response, [])
+    })
+    const { directory, project, home } = await onceProject(await listenLoopback(provider), "flowgraph-native-cancel-")
+    const server = await serve(project, home)
+    try {
+      await waitForWorkflow(server, "once")
+      const { runID } = await route(server, "startRun", { workflowID: "once", objective: "cancel active work", requestID: "cancel-start" })
+      await expect.poll(() => turns, { timeout: 15_000 }).toBe(1)
+      const before = await route(server, "getRun", { runID }) as {
+        run: { revision: number }; currentStep: { sessionID: string }
+      }
+      await route(server, "cancelRun", { runID, expectedRevision: before.run.revision, requestID: "cancel-active" })
+      await expect.poll(async () => (await route(server, "getRun", { runID })).run, { timeout: 15_000 })
+        .toMatchObject({ status: "cancelled", activeStep: null, cancel: { nativeStopConfirmed: true } })
+      const client = OpenCode.make({ baseUrl: server.baseURL, headers: { authorization: server.authorization } })
+      expect((await client.session.get({ sessionID: before.currentStep.sessionID })).outcome).toBe("interrupted")
+      expect(turns).toBe(1)
+    } finally {
+      await server.stop()
+      provider.closeAllConnections()
+      await new Promise<void>((resolve) => provider.close(() => resolve()))
+      await fs.rm(directory, { recursive: true, force: true })
+    }
+  }, 45_000)
+
   it("uses configured models, the default, variants, and the default for an unavailable model", async () => {
     const modelRequests: ModelRequest[] = []
     const mockProvider = createServer(async (request, response) => {

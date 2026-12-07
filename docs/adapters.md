@@ -283,15 +283,15 @@ completion state cannot be proven.
 | Point | Adapter signal | Engine behavior | Never |
 |---|---|---|---|
 | Durable report, terminal success | `inspect` returns `succeeded` and a stored report matches the session | Complete the step, persist it, route — only when the terminal state is proven; a report alone never completes it | Re-prompt |
-| Succeeded, no report | `inspect` returns `succeeded` | Block `missing_report` after restart (or fail conservatively when the terminal state is unprovable); otherwise correct within the retry limit | Re-prompt automatically |
-| Prompt admission unknown | `submissionState` returns `unknown` or throws | Block `ambiguous_node` | Guess admitted or re-prompt |
-| Permission state unknown | `pendingPermissions` returns `unknown` or throws | Block `ambiguous_node`; `resumeRun` refuses without confirmation. Confirmed retry must cancel and verify stopped first | Assume none; auto-approve; retry before stop is proven |
+| Succeeded, no report | `inspect` returns `succeeded` | Use remaining corrections when supported, including after restart | Replay the original work prompt |
+| Prompt admission unknown | `submissionState` returns `unknown` or throws | Continue bounded reconciliation as `ambiguous_node` | Guess admitted or re-prompt |
+| Permission state unknown | `pendingPermissions` returns `unknown` or throws | Preserve the last known permission state and continue observing | Treat unknown as approval or retry before stop is proven |
 | Permission pending | `pendingPermissions` returns items | Block with `permission`; wait for the harness UI | Auto-approve |
 | Native terminal state unknown | `inspect` returns `unknown` or idle without an outcome | Block `ambiguous_node` after the recovery grace | Retry the node |
-| Native failure | `inspect` returns `failed` | Fail with `native_failure` | Retry automatically |
+| Native failure | `inspect` returns `failed` | Retry the affected checkpoint when the adapter identifies a temporary failure. Otherwise fail with `native_failure`. | Replay completed nodes |
 | Interrupted or cancelled | `inspect` returns `interrupted`/`cancelled` | Block `node_interrupted`; retry only with `confirmRetry` | Re-prompt automatically |
-| Node timeout | The engine's node deadline expires while execution is active | Cancel, then inspect; block as `node_interrupted` when stopped or `ambiguous_node` when stop is unconfirmed. Retry only with `confirmRetry`; the absolute workflow deadline is unchanged | Retry before termination is confirmed or reset the run deadline |
-| Missing admission after restart | `submissionState` returns `not_admitted` | Abandon the prepared step and admit it again | Send a second prompt in the old session |
+| Node timeout | The engine's node deadline expires while execution is active | Request interruption and keep observing. Confirmed stops retain the checkpoint for retry within the hard wall-clock limit. | Retry before termination is confirmed |
+| Missing admission after restart | `submissionState` returns `not_admitted` | Reuse the prepared session and exact submission when non-admission is proven. | Treat an empty transcript as proof of non-admission |
 
 `test/execution/runner.test.ts` and the contract suite cover these transitions.
 The OpenCode integration restart cases cover both a persisted report that

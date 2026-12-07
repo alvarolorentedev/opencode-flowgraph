@@ -13,7 +13,7 @@ import { WorkflowStore, RevisionConflictError } from "./state/store.js"
 import { StorageKeys } from "./state/keys.js"
 import { RunOwnershipError } from "./state/concurrency.js"
 import { KeyedMutex } from "./util/mutex.js"
-import { activeSteps, blockersOf, definitionOf, reviewGateID } from "./execution/checkpoint.js"
+import { activeSteps, blockersOf, definitionOf, executionBudget, executionElapsed, reviewGateID } from "./execution/checkpoint.js"
 import { newRunID } from "./util/ids.js"
 import { sha256 } from "./util/hash.js"
 import { errorMessage } from "./util/redact.js"
@@ -413,6 +413,14 @@ export class WorkflowService {
       pendingPermissions: ownership.owned ? await this.runner.livePermissions(run) : run.pendingPermissions,
       mermaid: renderMermaid(buildGraph(run.workflowSnapshot)),
       resumable: ownership.owned && isResumable(run),
+      executionElapsedMs: executionElapsed(run, this.now()),
+      executionBudgetMs: executionBudget(run),
+      ...(steps.length === 0 && ((run.status === "blocked" &&
+          run.execution?.branches.every((branch) => branch.blocker?.type === "recovery")) ||
+          (run.status === "paused" && run.pause?.reason === "user")) &&
+          run.execution?.branches.some((branch) => branch.blocker?.type === "recovery" && branch.retryAt === undefined) &&
+          !run.execution.branches.some((branch) => branch.retryAt !== undefined)
+        ? { recoveryRequiresConfirmation: true as const } : {}),
       ...(ownership.harness === undefined ? {} : { harness: ownership.harness }),
       ...(ownership.readOnly ? { readOnly: true as const } : {}),
     }
@@ -488,7 +496,8 @@ export class WorkflowService {
 
 function isResumable(run: RunRecord): boolean {
   if (run.status === "paused") return run.pause?.reason !== "route"
-  if (run.status === "blocked") return run.blocker?.type === "permission" || run.activeStep !== null
+  if (run.status === "blocked") return blockersOf(run).some((blocker) => blocker.type === "recovery") ||
+    run.blocker?.type === "permission" || run.activeStep !== null
   return run.status === "running" && blockersOf(run).some((blocker) => blocker.type !== "permission")
 }
 

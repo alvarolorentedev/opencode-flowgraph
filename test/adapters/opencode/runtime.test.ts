@@ -201,6 +201,15 @@ describe("OpenCodeAdapter", () => {
     await expect(adapter.inspect("sess_missing")).rejects.toThrow(/unavailable/)
   })
 
+  it("treats a new busy timestamp as running when a previous outcome remains on the session", async () => {
+    const adapter = new OpenCodeAdapter(context({
+      session: { id: "sess_node", time: { created: 1, updated: 4, idle: 3, busy: 4 }, outcome: "succeeded" },
+    }))
+    const snapshot = await adapter.inspect("sess_node")
+    expect(snapshot.state).toBe("running")
+    expect(snapshot.finishedAt).toBeUndefined()
+  })
+
   it("maps pending permissions and returns unknown when the permission query fails", async () => {
     const adapter = new OpenCodeAdapter(context({
       defaultModel: { providerID: "test", id: "model" },

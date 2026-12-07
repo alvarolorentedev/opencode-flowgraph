@@ -29,7 +29,7 @@ export type ExecutionSnapshot = {
   /** Separate native-turn accounting when one logical step uses multiple turns. */
   turnAccounting?: TurnAccounting[]
   backgroundWork?: BackgroundWorkObservation
-  error?: { message: string; type?: string }
+  error?: { message: string; type?: string; retryAfterMs?: number }
 }
 
 export type PendingPermissions =
@@ -117,6 +117,9 @@ export function runHarnessAccess(
 
 export interface HarnessAdapter {
   readonly capabilities: HarnessCapabilities
+  /** Allocate a ref that createSession/createRunScope can safely reuse. */
+  reserveSessionRef?(): SessionRef | undefined
+  recoverSession?(input: { ref: SessionRef; metadata: Record<string, string>; parent?: SessionRef }): Promise<"created" | "missing" | "unknown">
 
   listAgents(): Promise<AgentDescriptor[]>
   /** Re-resolve at admission time; return selectable=false with a reason if unusable. */
@@ -124,11 +127,13 @@ export interface HarnessAdapter {
 
   /** Optional grouping session; no node work. */
   createRunScope?(input: {
+    ref?: SessionRef
     title: string
     metadata: Record<string, string>
   }): Promise<{ ref: SessionRef }>
 
   createSession(input: {
+    ref?: SessionRef
     agentRef: string
     title: string
     metadata: Record<string, string>
@@ -156,12 +161,12 @@ export interface HarnessAdapter {
   /** Never return "none" if absence cannot be proven. */
   pendingPermissions(session: SessionRef): Promise<PendingPermissions>
 
-  /** True only if the harness confirmed the stop. */
+  /** True means the interrupt was accepted. Inspect to confirm termination. */
   cancel(session: SessionRef): Promise<boolean>
 
   /** Optional text that tells the agent how to return a structured result. */
   completionInstruction?(input: { nodeID: string; allowedOutcomes: string[] }): string
 
-  /** Optional; used only after a restart to reconcile a prompt. */
+  /** Optional; reports admission for the exact submission. Absence of proof is unknown. */
   submissionState?(session: SessionRef, submission: SubmissionRef): Promise<SubmissionState>
 }

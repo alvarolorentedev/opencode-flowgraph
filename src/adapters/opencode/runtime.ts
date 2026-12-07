@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto"
 import { Agent, Plugin } from "@opencode/plugin"
 import type { AgentDescriptor } from "../../workflow/validator.js"
 import type {
@@ -114,18 +115,27 @@ export class OpenCodeAdapter implements HarnessAdapter {
     return (await this.listAgents()).find((agent) => agent.id === agentID)
   }
 
+  reserveSessionRef(): SessionRef | undefined {
+    if (!/^v?2\.(?:3\.2|4\.4)$/u.test(this.ctx.app.version)) return
+    return `ses_${randomUUID().replaceAll("-", "")}`
+  }
+
   async createRunScope(input: {
+    ref?: SessionRef
     title: string
     metadata: Record<string, string>
   }): Promise<{ ref: SessionRef }> {
     const session = await this.ctx.session.create({
+      ...(input.ref === undefined ? {} : { id: input.ref as never }),
       title: input.title,
       metadata: input.metadata,
     })
+    this.verifyCreatedSession(session, input)
     return { ref: session.id }
   }
 
   async createSession(input: {
+    ref?: SessionRef
     agentRef: string
     title: string
     metadata: Record<string, string>
@@ -143,6 +153,7 @@ export class OpenCodeAdapter implements HarnessAdapter {
         (candidate) => candidate.providerID === model.providerID && candidate.id === model.id,
       )
     const session = await this.ctx.session.create({
+      ...(input.ref === undefined ? {} : { id: input.ref as never }),
       ...(input.parent === undefined ? {} : { parentID: input.parent as never }),
       agent: Agent.ID.make(input.agentRef),
       title: input.title,
@@ -150,7 +161,33 @@ export class OpenCodeAdapter implements HarnessAdapter {
       // Leave unavailable models unset so OpenCode can use its normal model fallback.
       ...(available && model !== undefined ? { model } : {}),
     })
+    this.verifyCreatedSession(session, input)
     return { ref: session.id }
+  }
+
+  private verifyCreatedSession(
+    session: Awaited<ReturnType<OpenCodePluginContext["session"]["create"]>>,
+    input: { ref?: SessionRef; metadata: Record<string, string>; parent?: SessionRef },
+  ): void {
+    if (input.ref === undefined) return
+    if (session.id !== input.ref || session.location.directory !== this.ctx.location.directory ||
+        session.parentID !== input.parent ||
+        Object.entries(input.metadata).some(([key, value]) => session.metadata?.[key] !== value)) {
+      throw new Error("OpenCode returned a session outside the reserved execution identity")
+    }
+  }
+
+  async recoverSession(input: { ref: SessionRef; metadata: Record<string, string>; parent?: SessionRef }): Promise<"created" | "missing" | "unknown"> {
+    let session: Awaited<ReturnType<OpenCodePluginContext["session"]["get"]>>
+    try {
+      session = await this.ctx.session.get({ sessionID: input.ref as never })
+    } catch (error) {
+      const { _tag, type, status, statusCode } = (error ?? {}) as { _tag?: string; type?: string; status?: number; statusCode?: number }
+      return status === 404 || statusCode === 404 ||
+        [_tag, type].some((tag) => tag === "SessionNotFound" || tag === "SessionNotFoundError") ? "missing" : "unknown"
+    }
+    this.verifyCreatedSession(session, input)
+    return "created"
   }
 
   async submit(input: {
@@ -170,8 +207,10 @@ export class OpenCodeAdapter implements HarnessAdapter {
   async inspect(sessionID: SessionRef): Promise<ExecutionSnapshot> {
     const session = await this.ctx.session.get({ sessionID: sessionID as never })
     const idle = session.time.idle === undefined ? undefined : epoch(session.time.idle)
+    const busy = session.time.busy === undefined ? undefined : epoch(session.time.busy)
+    const running = idle === undefined || (busy !== undefined && busy > idle)
     const state =
-      idle === undefined
+      running
         ? "running"
         : session.outcome === "succeeded"
           ? "succeeded"
@@ -183,15 +222,15 @@ export class OpenCodeAdapter implements HarnessAdapter {
 
     const accountingAvailable = hasProviderAccounting(session)
     const snapshot: ExecutionSnapshot = {
-      sessionRef: sessionID,
+      sessionRef: session.id,
       state,
       // A running session only exposes a partial snapshot. Terminal accounting is
       // complete only when the provider actually returned final totals. Missing
       // totals are omitted rather than reported as confirmed zero usage.
-      ...(accountingAvailable ? { usage: usageFromSession(session, idle !== undefined) } : {}),
-      ...(idle === undefined ? {} : { finishedAt: idle }),
+      ...(accountingAvailable ? { usage: usageFromSession(session, !running) } : {}),
+      ...(running ? {} : { finishedAt: idle }),
     }
-    if (idle === undefined) return snapshot
+    if (running) return snapshot
 
     const messages = await this.ctx.session.context({ sessionID: sessionID as never }).catch(() => [])
     const normalized = (messages as unknown as SessionMessage[]).map((message) => ({
@@ -202,7 +241,11 @@ export class OpenCodeAdapter implements HarnessAdapter {
     return {
       ...snapshot,
       audit: auditFromMessages(normalized),
-      ...(error === undefined ? {} : { error: { message: error.message, type: error.type } }),
+      ...(error === undefined ? {} : { error: {
+        message: error.message, type: error.type,
+        ...([408, 429, 500, 502, 503, 504].includes(error.status ?? 0)
+          ? { retryAfterMs: Math.max(0, error.retryAfterMs ?? 5_000) } : {}),
+      } }),
     }
   }
 
@@ -230,7 +273,8 @@ export class OpenCodeAdapter implements HarnessAdapter {
     const messages = await this.ctx.session.context({ sessionID: sessionID as never }).catch(() => undefined)
     if (messages === undefined) return "unknown"
     if (messages.some((message) => message.type === "user" && message.id === submission)) return "admitted"
-    return messages.length === 0 ? "not_admitted" : "unknown"
+    // An accepted prompt can still be queued and absent from the transcript.
+    return "unknown"
   }
 
   completionInstruction(): string {

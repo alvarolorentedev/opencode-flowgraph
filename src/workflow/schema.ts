@@ -68,6 +68,7 @@ const AgentNodeSchema = z
     label: z.string().min(1).max(80).optional(),
     next: TargetSchema.optional(),
     routes: RoutesSchema.optional(),
+    retry_on: z.array(OutcomeSchema).min(1).max(HARD_LIMITS.maxRoutesPerNode).optional(),
   })
   .strict()
   .superRefine((node, ctx) => {
@@ -119,6 +120,15 @@ export const WorkflowSchema = z
       ),
   })
   .strict()
+  .superRefine((workflow, ctx) => {
+    for (const [id, node] of Object.entries(workflow.nodes)) {
+      if (!("agent" in node) || !node.retry_on) continue
+      if (new Set(node.retry_on).size !== node.retry_on.length ||
+          node.retry_on.some((outcome) => !node.routes || !Object.hasOwn(node.routes, outcome) || node.routes[outcome] !== id)) {
+        ctx.addIssue({ code: "custom", path: ["nodes", id, "retry_on"], message: "retry_on must list distinct declared routes back to this node" })
+      }
+    }
+  })
 
 export type WorkflowDefinition = z.infer<typeof WorkflowSchema>
 export type WorkflowNode = z.infer<typeof NodeSchema>

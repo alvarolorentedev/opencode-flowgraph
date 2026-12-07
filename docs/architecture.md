@@ -246,12 +246,12 @@ Harness identity remains outside `RunRecord`. Newer builds add only optional fie
 - Every other adapter refuses to resume it.
 
 Portable recovery remains conservative:
-- A succeeded node without a report blocks with `missing_report`; it is never re-prompted automatically.
-- An unknown admission, permission, or terminal state blocks.
-- A node timeout cancels and inspects the native session; a confirmed stop blocks as `node_interrupted` and requires an explicit retry confirmation, while an unconfirmed stop remains `ambiguous_node`. The absolute run deadline is preserved across retry.
+- A succeeded node without a report can use the remaining corrections when the harness supports them.
+- Unknown admission, permission, and terminal state retain the same invocation for bounded observation.
+- Node timeout requests interruption and verifies termination. Confirmed interruptions preserve a checkpoint for retry. A verified retry can receive one extension of the workflow execution budget, within the seven-day wall-clock limit.
 - `resume` refuses when permission state cannot be confirmed unless the user explicitly confirms a retry; confirmed retry cancels and verifies the affected execution stopped before abandoning it.
 - A foreign harness’s run is read-only and cannot be resumed or controlled.
-- A user pause drain is not restart reconciliation and does not consume `max_recovery_attempts`; an interrupted or retried pause stays `pausing`.
+- A user pause drains admitted steps without spending recovery attempts. Confirmed interrupted work retains a recovery checkpoint after the drain.
 - A legacy run with no harness sidecar is read-only unless the active adapter sets `sessions.adoptLegacyRuns`.
 
 A run owned by another harness is still visible through `listRuns`, `getRun`, and

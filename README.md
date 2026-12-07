@@ -64,7 +64,7 @@ Add FlowGraph to the existing `plugins` array in your project's `opencode.jsonc`
 }
 ```
 
-These examples target `@alvarolorentedev/opencode-flowgraph@1.3.1`; omit the version suffix to follow the latest release.
+These examples target `@alvarolorentedev/opencode-flowgraph@1.3.2`; omit the version suffix to follow the latest release.
 
 **2. Define your agents**
 
@@ -155,7 +155,7 @@ Restart OpenCode in your project and enter:
 Register the marketplace in Terminal:
 
 ```bash
-codex plugin marketplace add alvarolorentedev/opencode-flowgraph --ref v1.3.1
+codex plugin marketplace add alvarolorentedev/opencode-flowgraph --ref v1.3.2
 ```
 
 Open **Codex Desktop → Plugins Directory → FlowGraph Alpha → FlowGraph → Install**. Open a trusted project and ask:

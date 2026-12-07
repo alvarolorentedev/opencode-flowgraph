@@ -379,9 +379,10 @@ nodes:
       expect(final.audit.mutatingToolCalls).toBe(1)
     })
 
-    it("blocks a node that finished after restart without a report", async () => {
+    it("uses remaining structured-result correction after restart when the harness supports it", async () => {
+      let submissions = 0
       const { store, harness, runner, invocations } = create({
-        scenario: () => ({ outcome: "succeeded" }),
+        scenario: (input) => ++submissions === 1 ? { outcome: "succeeded" } : reports(input),
       })
       const run = await store.createRun(makeRunRecord({
         workflowSnapshot: parsed(single, "single"),
@@ -417,10 +418,15 @@ nodes:
         }
       })
       await runner.recoverProject("prj_1")
-      const blocked = await waitForRun(store, "prj_1", run.runID, (item) => item.status === "blocked")
-      expect(blocked.blocker?.type).toBe("missing_report")
-      expect((harness as { prompts?: unknown[] }).prompts).toHaveLength(1)
-      expect(activeSteps(blocked)).toHaveLength(1)
+      const prompts = (harness as { prompts?: { sessionID: string }[] }).prompts
+      if (harness.capabilities.results.corrections) {
+        await waitForRun(store, "prj_1", run.runID, (item) => item.status === "completed")
+        expect(prompts?.map((prompt) => prompt.sessionID)).toEqual([session.ref, session.ref])
+      } else {
+        const failed = await waitForRun(store, "prj_1", run.runID, (item) => item.status === "failed")
+        expect(failed.failure?.code).toBe("missing_structured_result")
+        expect(prompts).toHaveLength(1)
+      }
     })
 
     it("blocks an idle node without a terminal outcome after restart", async () => {
@@ -491,7 +497,7 @@ nodes:
       expect((harness as { prompts?: unknown[] }).prompts).toHaveLength(1)
     })
 
-    it("abandons an unadmitted prepared step and admits a fresh attempt", async () => {
+    it("reuses a prepared session when the harness proves the prompt was never admitted", async () => {
       const { store, harness, runner } = create({ scenario: reports })
       const run = await store.createRun(makeRunRecord({
         workflowSnapshot: parsed(single, "single"),
@@ -513,10 +519,10 @@ nodes:
       })
       await runner.recoverProject("prj_1")
       const final = await waitForRun(store, "prj_1", run.runID, (item) => item.status === "completed")
-      expect((await store.getStep("prj_1", run.runID, stepID))?.status).toBe("abandoned")
+      expect((await store.getStep("prj_1", run.runID, stepID))?.status).toBe("completed")
       const prompts = (harness as { prompts?: { sessionID: string }[] }).prompts ?? []
       expect(prompts).toHaveLength(1)
-      expect(prompts[0]?.sessionID).not.toBe(session.ref)
+      expect(prompts[0]?.sessionID).toBe(session.ref)
       expect(final.steps[0]?.sessionID).toBe(prompts[0]?.sessionID)
     })
 

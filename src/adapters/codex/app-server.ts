@@ -128,7 +128,7 @@ export function startAppServer(input: {
     },
     async initialize() {
       const result = await this.send("initialize", {
-        clientInfo: { name: "flowgraph", title: "FlowGraph", version: "1.3.1" },
+        clientInfo: { name: "flowgraph", title: "FlowGraph", version: "1.3.2" },
       capabilities: { experimentalApi: true, requiredHumanApproval: true },
       })
       child.stdin.write(`${JSON.stringify({ method: "initialized", params: {} })}\n`)

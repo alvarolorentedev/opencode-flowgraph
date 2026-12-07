@@ -1,4 +1,7 @@
-import { afterEach, describe, expect, it } from "vitest"
+import { mkdir, rm, utimes } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { afterEach, describe, expect, it, vi } from "vitest"
 import { WorkflowStore } from "../../src/state/store.js"
 import { RunLockManager } from "../../src/state/concurrency.js"
 import { createInvocationRegistry, ReportIntake } from "../../src/execution/report-intake.js"
@@ -16,6 +19,8 @@ import { RunRecordSchema, type RunRecord, type StepRecord, type TurnAccounting }
 import { activeSteps } from "../../src/execution/checkpoint.js"
 import { buildRunGraph } from "../../src/execution/run-graph.js"
 import { zeroUsage } from "../../src/execution/results.js"
+import { sha256 } from "../../src/util/hash.js"
+import { executionElapsed, MAX_WALL_TIME_MS } from "../../src/execution/checkpoint.js"
 
 function scopedAudit(audit: StepRecord["audit"], scope: string): StepRecord["audit"] {
   return {
@@ -42,6 +47,7 @@ function setup(
   const native = new FakeHarness(intake, (log, index) => scenario(log, index), options)
   const locks = new RunLockManager()
   const events: RunUpdatedPayload[] = []
+  let now = 2_000
   const newRunner = () => {
     const runner = new WorkflowRunner({
       store,
@@ -51,14 +57,15 @@ function setup(
       emit: async (event) => {
         events.push(event)
       },
-      now: () => 2_000,
+      now: () => now,
       options: { pollIntervalMs: 5, recoveryGraceMs: 50 },
     })
     runners.push(runner)
     return runner
   }
   const runner = newRunner()
-  return { storage, store, native, locks, invocations, runner, newRunner, events }
+  return { storage, store, native, locks, invocations, runner, newRunner, events,
+    advanceTime: (ms: number) => { now += ms } }
 }
 
 async function createRun(
@@ -72,6 +79,7 @@ async function createRun(
     workflowSnapshot: workflow,
     maxSteps: workflow.limits.max_steps,
     nextNode: workflow.entry,
+    runSessionID: null,
     ...overrides,
   })
   return store.createRun(base)
@@ -462,7 +470,7 @@ nodes:
     })
   })
 
-  it("blocks an ambiguous active node after restart", async () => {
+  it("observes an admitted execution past restart grace and completes without another prompt", async () => {
     const workflow = `version: 1
 name: sample
 entry: a
@@ -470,7 +478,8 @@ limits: { max_steps: 2, timeout_seconds: 60 }
 nodes:
   a: { agent: developer, next: complete }
 `
-    const { store, native, runner } = setup(() => ({ delayMs: 10_000 }))
+    const report = { outcome: "done", summary: "finished after restart", feedback: "", evidence: [] }
+    const { store, native, runner } = setup(() => ({ delayMs: 10_000, report }))
     const run = await createRun(store, {}, workflow)
     const root = await native.createRunScope!({ title: "root", metadata: {} })
     const node = await native.createSession({ parent: root.ref, agentRef: "developer", title: "a", metadata: {} })
@@ -493,9 +502,14 @@ nodes:
         resultAttempts: 0,
       }
     })
+    await native.submit({ session: node.ref, submission: "msg_ambiguous_1", text: "work", metadata: { nodeID: "a" } })
     await runner.recoverProject("prj_1")
-    const final = await waitForRun(store, "prj_1", run.runID, (item) => item.status === "blocked")
-    expect(final.blocker?.type).toBe("ambiguous_node")
+    await new Promise((resolve) => setTimeout(resolve, 90))
+    expect(await store.getRun("prj_1", run.runID)).toMatchObject({ status: "running", recovery: { attempts: 0 } })
+    native.release(node.ref)
+    const final = await waitForRun(store, "prj_1", run.runID, (item) => item.status === "completed")
+    expect(final.steps[0]?.sessionID).toBe(node.ref)
+    expect(native.prompts).toHaveLength(1)
   })
 })
 
@@ -507,6 +521,187 @@ limits: { max_steps: 3, timeout_seconds: 60, node_timeout_seconds: 30 }
 nodes:
   developer: { agent: developer, next: complete }
 `
+
+  it("accepts a structured report while permissions and inspection are temporarily unavailable", async () => {
+    const done = { outcome: "done", summary: "work retained", feedback: "", evidence: [] }
+    const { store, native, invocations, runner } = setup(() => ({ delayMs: 10_000, report: done }))
+    const pendingPermissions = native.pendingPermissions.bind(native)
+    let unavailable = true
+    vi.spyOn(native, "pendingPermissions").mockImplementation(async (session) => {
+      if (unavailable) throw new Error("permission observation unavailable")
+      return pendingPermissions(session)
+    })
+    const run = await createRun(store, {}, single)
+    await runner.start("prj_1", run.runID)
+    const blocked = await waitForRun(store, "prj_1", run.runID, (item) => item.blocker?.type === "ambiguous_node")
+    const active = blocked.activeStep!
+    const session = native.sessions.get(active.sessionID)!
+    session.inspectUnavailable = true
+    expect(invocations.has(active.sessionID)).toBe(true)
+    native.release(active.sessionID)
+    await expect.poll(async () => (await store.getReport("prj_1", run.runID, active.stepID))?.result).toEqual(done)
+    unavailable = false
+    session.inspectUnavailable = false
+    const final = await waitForRun(store, "prj_1", run.runID, (item) => item.status === "completed")
+    expect(final.stepCount).toBe(1)
+    expect(native.prompts).toHaveLength(1)
+  })
+
+  it("reconciles delayed cancellation and preserves a completion that wins the race", async () => {
+    const done = { outcome: "done", summary: "timely result", feedback: "", evidence: [] }
+    const { store, native, runner } = setup(() => ({ delayMs: 10_000, report: done, cancelAcceptedWithoutStopping: true }))
+    const run = await createRun(store, {}, single)
+    await runner.start("prj_1", run.runID)
+    const active = await waitForRun(store, "prj_1", run.runID, (item) => item.activeStep?.phase === "prompted")
+    const acknowledged = await runner.cancel("prj_1", run.runID, active.revision, "async-stop")
+    expect(acknowledged.cancel).toMatchObject({ interruptAccepted: true, nativeStopConfirmed: false })
+    native.release(active.activeStep!.sessionID)
+    const cancelled = await waitForRun(store, "prj_1", run.runID, (item) => item.cancel?.nativeStopConfirmed === true)
+    expect(cancelled.status).toBe("cancelled")
+    expect(cancelled.steps.map((step) => step.status)).toEqual(["completed"])
+    expect(native.cancelled.filter((session) => session === active.activeStep!.sessionID)).toHaveLength(1)
+  })
+
+  it("retries a rejected submission with the exact reserved session and submission", async () => {
+    const done = { outcome: "done", summary: "done", feedback: "", evidence: [] }
+    const { store, native, runner, advanceTime } = setup(() => ({ report: done }))
+    const submission = native.submit.bind(native)
+    const submit = vi.spyOn(native, "submit").mockRejectedValueOnce(new Error("not admitted")).mockImplementation(submission)
+    const run = await createRun(store, {}, single)
+    await runner.start("prj_1", run.runID)
+    await waitForRun(store, "prj_1", run.runID, (item) => item.blocker?.type === "recovery")
+    advanceTime(5_001)
+    const final = await waitForRun(store, "prj_1", run.runID, (item) => item.status === "completed")
+    expect(final.recovery.attempts).toBe(1)
+    expect(native.prompts).toHaveLength(1)
+    expect(submit.mock.calls[0]?.[0]).toEqual(submit.mock.calls[1]?.[0])
+  })
+
+  it("releases the run mutex when prompt admission hangs and never submits it a second time", async () => {
+    const { store, native, runner } = setup(() => ({}))
+    const run = await createRun(store, {}, single)
+    let admit!: () => void
+    const nativeAdmission = new Promise<void>((resolve) => { admit = resolve })
+    let submitted!: () => void
+    const submitting = new Promise<void>((resolve) => { submitted = resolve })
+    const submit = vi.spyOn(native, "submit").mockImplementation(() => {
+      submitted()
+      return nativeAdmission
+    })
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+    try {
+      await runner.start("prj_1", run.runID)
+      await submitting
+      await vi.advanceTimersByTimeAsync(20_001)
+      const active = (await store.getRun("prj_1", run.runID))!
+      const pausing = await runner.pause("prj_1", run.runID, active.revision, "bounded-pause")
+      expect(pausing.status).toBe("pausing")
+      expect(submit).toHaveBeenCalledTimes(1)
+    } finally {
+      admit()
+      vi.useRealTimers()
+    }
+  })
+
+  it("adopts a reserved session when creation succeeded but its response was lost", async () => {
+    const done = { outcome: "done", summary: "done", feedback: "", evidence: [] }
+    const { store, native, runner, advanceTime } = setup(() => ({ report: done }))
+    const root = await native.createRunScope({ title: "root", metadata: {} })
+    const reserved = "sess_reserved"
+    Object.assign(native, {
+      reserveSessionRef: () => reserved,
+      recoverSession: async ({ ref }: { ref: string }) => native.sessions.has(ref) ? "created" : "missing",
+    })
+    const createSession = native.createSession.bind(native)
+    const create = vi.spyOn(native, "createSession").mockImplementation(async (input) => {
+      const { ref } = await createSession(input)
+      const created = native.sessions.get(ref)!
+      native.sessions.delete(ref)
+      native.sessions.set(reserved, { ...created, id: reserved })
+      throw Object.assign(new Error("response lost"), { code: "ECONNRESET" })
+    })
+    const run = await createRun(store, { runSessionID: root.ref }, single)
+    await runner.start("prj_1", run.runID)
+    await waitForRun(store, "prj_1", run.runID, (item) => item.blocker?.type === "recovery")
+    advanceTime(5_001)
+    const completed = await waitForRun(store, "prj_1", run.runID, (item) => item.status === "completed")
+    expect(create).toHaveBeenCalledTimes(1)
+    expect(completed.steps[0]?.sessionID).toBe(reserved)
+    expect(native.prompts).toHaveLength(1)
+  })
+
+  it("retries a confirmed temporary provider failure at the node checkpoint", async () => {
+    const done = { outcome: "done", summary: "done", feedback: "", evidence: [] }
+    const { store, native, runner, advanceTime } = setup((_input, call) => call === 1 ?
+      { outcome: "failed", usage } : { report: done, usage })
+    const inspect = native.inspect.bind(native)
+    vi.spyOn(native, "inspect").mockImplementation(async (session) => {
+      const snapshot = await inspect(session)
+      return snapshot.state === "failed" ?
+        { ...snapshot, error: { message: "provider unavailable", retryAfterMs: 6_000 } } : snapshot
+    })
+    const run = await createRun(store, {}, single)
+    await runner.start("prj_1", run.runID)
+    await waitForRun(store, "prj_1", run.runID, (item) => item.blocker?.type === "recovery")
+    advanceTime(6_001)
+    const completed = await waitForRun(store, "prj_1", run.runID, (item) => item.status === "completed")
+    expect(completed.steps.map((step) => step.status)).toEqual(["failed", "completed"])
+    expect(completed.usage.input).toBe(usage.input * 2)
+    expect(native.prompts).toHaveLength(2)
+  })
+
+  it("grants only the needed node time to a verified retry near the workflow deadline", async () => {
+    const done = { outcome: "done", summary: "done", feedback: "", evidence: [] }
+    const { store, native, runner } = setup((_input, call) => call === 1 ? { outcome: "interrupted" } : { report: done })
+    const run = await createRun(store, { deadlineAt: 2_100 }, single)
+    await runner.start("prj_1", run.runID)
+    const blocked = await waitForRun(store, "prj_1", run.runID, (item) => item.blocker?.type === "node_interrupted")
+    await runner.resume("prj_1", run.runID, blocked.revision, "retry-near-deadline", true)
+    const final = await waitForRun(store, "prj_1", run.runID, (item) => item.status === "completed")
+    expect(final.deadlineAt).toBe(2_100)
+    expect(final.recoveryExtensionMs).toBe(29_900)
+    expect(native.prompts).toHaveLength(2)
+  })
+
+  it("excludes verified permission waiting and enforces the seven-day wall limit", async () => {
+    const { store, native, runner, advanceTime } = setup(() => ({ pendingPermission: true }))
+    const run = await createRun(store, { deadlineAt: 3_000 }, single)
+    await runner.start("prj_1", run.runID)
+    const waiting = await waitForRun(store, "prj_1", run.runID, (item) => item.blocker?.type === "permission")
+    advanceTime(60_000)
+    expect(executionElapsed(waiting, 62_000)).toBe(1_000)
+    expect(native.cancelled).toEqual([])
+    advanceTime(MAX_WALL_TIME_MS)
+    const failed = await waitForRun(store, "prj_1", run.runID, (item) => item.status === "failed")
+    expect(failed.failure?.code).toBe("run_timeout")
+  })
+
+  it("keeps a recoverable node checkpoint when the automatic retry budget is exhausted", async () => {
+    const workflow = `version: 1
+name: sample
+entry: first
+limits: { max_steps: 5, max_recovery_attempts: 1 }
+nodes:
+  first: { agent: developer, next: last }
+  last: { agent: developer, retry_on: [retryable], routes: { retryable: last, done: complete } }
+`
+    const { store, native, runner, advanceTime } = setup(({ nodeID }, call) => ({
+      report: { outcome: nodeID === "last" && call < 3 ? "retryable" : "done", summary: "Checkpoint", feedback: "", evidence: [] },
+    }))
+    const run = await createRun(store, {}, workflow)
+    await runner.start("prj_1", run.runID)
+    await waitForRun(store, "prj_1", run.runID, (item) => item.blocker?.type === "recovery")
+    advanceTime(5_001)
+    const blocked = await waitForRun(store, "prj_1", run.runID, (item) =>
+      item.blocker?.type === "recovery" && item.stepCount === 3)
+    expect(blocked.activeStep).toBeNull()
+    await expect(runner.resume("prj_1", run.runID, blocked.revision, "without-confirmation", false)).rejects.toBeInstanceOf(AmbiguousResumeError)
+    await runner.resume("prj_1", run.runID, blocked.revision, "confirmed-recovery", true)
+    const completed = await waitForRun(store, "prj_1", run.runID, (item) => item.status === "completed")
+    expect(completed.recovery.attempts).toBe(1)
+    expect(native.prompts.map((prompt) => prompt.nodeID)).toEqual(["first", "last", "last", "last"])
+    expect(completed.steps.map((step) => step.outcome)).toEqual(["done", "retryable", "retryable", "done"])
+  })
   const report = { outcome: "done", summary: "implemented", feedback: "", evidence: [] }
   const usage = { ...zeroUsage(), input: 11, output: 7, reasoning: 2, complete: true }
   const audit = {
@@ -548,7 +743,7 @@ nodes:
     await newRunner().recoverProject("prj_1")
     await new Promise((resolve) => setTimeout(resolve, 200))
     const reconciled = await store.getRun("prj_1", run.runID)
-    expect(reconciled?.recovery.attempts).toBe(1)
+    expect(reconciled?.recovery.attempts).toBe(0)
     expect(reconciled?.usage).toEqual(usage)
     expect(reconciled!.audit).toEqual(runAudit)
   })
@@ -753,7 +948,7 @@ nodes:
     expect(completed.audit).toEqual(runAudit)
   })
 
-  it("fails closed when repeated recovery exceeds max_recovery_attempts", async () => {
+  it("keeps observing ambiguous work after restart with automatic retries disabled", async () => {
     const limited = single.replace("node_timeout_seconds: 30", "node_timeout_seconds: 30, max_recovery_attempts: 0")
     const { store, native, runner, newRunner } = setup(() => ({ unknownTerminal: true, usage, audit }))
     const run = await createRun(store, {}, limited)
@@ -761,8 +956,9 @@ nodes:
     await waitForRun(store, "prj_1", run.runID, (item) => item.status === "blocked")
     await runner.shutdown()
     await newRunner().recoverProject("prj_1")
-    const failed = await waitForRun(store, "prj_1", run.runID, (item) => item.status === "failed")
-    expect(failed.failure?.code).toBe("recovery_exhausted")
+    const blocked = await waitForRun(store, "prj_1", run.runID, (item) => item.status === "blocked")
+    expect(blocked.recovery.attempts).toBe(0)
+    expect(blocked.activeStep).not.toBeNull()
     expect(native.prompts).toHaveLength(1)
   })
 
@@ -959,7 +1155,7 @@ nodes:
     session.behavior = { outcome: "interrupted", usage: partial, audit: { toolCalls: [], mutatingToolCalls: 0 } }
     await runner.shutdown()
     await newRunner().recoverProject("prj_1")
-    await waitForRun(store, "prj_1", run.runID, (item) => item.status === "blocked" && item.recovery.attempts === 1)
+    await waitForRun(store, "prj_1", run.runID, (item) => item.status === "blocked" && item.recovery.attempts === 0)
     const step = await store.getStep("prj_1", run.runID, blocked.steps[0]!.stepID)
     expect(step?.usage).toEqual(usage)
     expect(step?.audit).toEqual(audit)
@@ -1295,7 +1491,7 @@ nodes:
     expect(right?.usage).toEqual(usage)
   })
 
-  it("retries cleanup after restart without duplicating accounting", async () => {
+  it("reconciles an accepted stop after restart without reissuing it or duplicating accounting", async () => {
     const { store, native, runner, newRunner } = setup(() => ({ delayMs: 10_000, usage, audit }), { cancelAcceptedWithoutStopping: true })
     const run = await createRun(store, {}, single)
     await runner.start("prj_1", run.runID)
@@ -1304,13 +1500,15 @@ nodes:
     const before = await store.getRun("prj_1", run.runID)
     expect(before?.cancel?.nativeStopConfirmed).toBe(false)
     const session = native.sessions.get(active.activeStep!.sessionID)!
-    session.behavior = { ...session.behavior, cancelAcceptedWithoutStopping: false }
+    session.behavior = { ...session.behavior, outcome: "interrupted" }
     await runner.shutdown()
+    native.release(active.activeStep!.sessionID)
     await newRunner().recoverProject("prj_1")
     const after = await waitForRun(store, "prj_1", run.runID, (item) => item.status === "cancelled" && item.cancel?.nativeStopConfirmed === true)
     expect(after.usage).toEqual(usage)
     expect(after.audit).toEqual(runAudit)
     expect(after.activeStep).toBeNull()
+    expect(native.cancelled.filter((id) => id === active.activeStep!.sessionID)).toHaveLength(1)
     const steps = await store.listSteps("prj_1", run.runID)
     expect(steps).toHaveLength(1)
   })
@@ -1413,7 +1611,7 @@ nodes:
 
     await newRunner().recoverProject("prj_1", run.project.canonical)
     const final = await waitForRun(store, "prj_1", run.runID, (item) => item.status === "completed")
-    expect(final.recovery.attempts).toBe(1)
+    expect(final.recovery.attempts).toBe(0)
     expect(final.usage.input).toBe(40)
     expect(native.prompts.map((prompt) => prompt.nodeID)).toEqual(["left", "right", "followup", "merge"])
   })
@@ -1540,7 +1738,7 @@ it("finalizes the run scope when a workflow completes", async () => {
   await runner.start("prj_1", run.runID)
   const final = await waitForRun(store, "prj_1", run.runID, (item) => item.status === "completed")
   expect(final.runSessionID).not.toBeNull()
-  expect(native.cancelled).toContain(final.runSessionID!)
+  await expect.poll(() => native.cancelled.includes(final.runSessionID!)).toBe(true)
 })
 
 it("finalizes the run scope when a workflow fails", async () => {
@@ -1557,7 +1755,7 @@ nodes:
   const run = await createRun(store, {}, workflow)
   await runner.start("prj_1", run.runID)
   const final = await waitForRun(store, "prj_1", run.runID, (item) => item.status === "failed")
-  expect(native.cancelled).toContain(final.runSessionID!)
+  await expect.poll(() => native.cancelled.includes(final.runSessionID!)).toBe(true)
 })
 
 it("finalizes the run scope when a workflow is cancelled", async () => {
@@ -1570,17 +1768,27 @@ it("finalizes the run scope when a workflow is cancelled", async () => {
   await expect.poll(() => native.cancelled.includes(final.runSessionID!)).toBe(true)
 })
 
-it("finalizes terminal run scopes when a project is recovered after restart", async () => {
-  const { store, native, runner } = setup((input, callIndex) => {
-    if (input.agent === "developer") return { report: { outcome: "done", summary: "implemented", feedback: "", evidence: [] } }
-    return { report: { outcome: callIndex === 1 ? "changes_requested" : "approved", summary: "ok", feedback: "", evidence: [] } }
-  })
-  const run = await createRun(store)
-  await runner.start("prj_1", run.runID)
-  const final = await waitForRun(store, "prj_1", run.runID, (item) => item.status === "completed")
-  native.cancelled.length = 0
-  await runner.recoverProject("prj_1")
-  expect(native.cancelled).toContain(final.runSessionID!)
+it("finalizes a settled run once after a stale ownership lock expires", async () => {
+  const { store, native, runner } = setup(() => ({}))
+  const scope = await native.createRunScope({ title: "settled", metadata: {} })
+  const run = await createRun(store, { status: "completed", completedAt: 2_000, runSessionID: scope.ref })
+  const lockBase = join(tmpdir(), "opencode-flowgraph", "locks")
+  const key = sha256(`${run.project.id}\u0000${run.project.canonical}\u0000${run.runID}`).slice(0, 40)
+  const lock = join(lockBase, `${key}.lock`)
+  await mkdir(lockBase, { recursive: true })
+  await mkdir(lock)
+  try {
+    await Promise.all([runner.recoverProject("prj_1"), runner.recoverProject("prj_1")])
+    expect(native.cancelled).toEqual([])
+    const stale = new Date(Date.now() - 180_000)
+    await utimes(lock, stale, stale)
+    await expect.poll(() => native.cancelled, { timeout: 3_000 }).toEqual([scope.ref])
+    await runner.recoverProject("prj_1")
+    expect(native.cancelled).toEqual([scope.ref])
+    expect(native.prompts).toEqual([])
+  } finally {
+    await rm(lock, { recursive: true, force: true })
+  }
 })
 
 it("settles the grouping session while review is waiting, preserving the resumable run", async () => {

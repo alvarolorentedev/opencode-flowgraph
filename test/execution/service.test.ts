@@ -474,7 +474,7 @@ describe("workflow composition and concurrent starts", () => {
     for (const run of waiting) native.release(run.activeStep!.sessionID)
     await newService().service.recover()
     const recovered = await Promise.all(starts.map(({ runID }) => waitForRun(store, project.id, runID, (run) => run.status === "completed")))
-    expect(recovered.map((run) => run.recovery.attempts)).toEqual([1, 1])
+    expect(recovered.map((run) => run.recovery.attempts)).toEqual([0, 0])
     expect(native.prompts.map((prompt) => prompt.nodeID).sort()).toEqual(["developer", "developer", "reviewer", "reviewer"])
   })
 })

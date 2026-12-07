@@ -12,7 +12,7 @@ export type SessionMessage = {
   type: string
   time: { created: number }
   outcome?: "succeeded" | "failed" | "interrupted"
-  error?: { type: string; message: string }
+  error?: { type: string; message: string; status?: number; retryAfterMs?: number }
   agent?: string
   content?: SessionContentPart[]
 }

@@ -2,6 +2,23 @@ import type { ActiveStep, Blocker, Branch, RunRecord } from "../state/types.js"
 import { isTerminal, type WorkflowDefinition } from "../workflow/schema.js"
 import { sha256 } from "../util/hash.js"
 
+export const MAX_WALL_TIME_MS = 7 * 24 * 60 * 60 * 1_000
+
+export function executionElapsed(run: RunRecord, now: number): number {
+  const end = run.completedAt ?? now
+  const waiting = run.waitingSince === undefined ? 0 : Math.max(0, end - run.waitingSince)
+  return Math.max(0, end - run.startedAt - (run.waitedMs ?? 0) - waiting)
+}
+
+export function executionBudget(run: RunRecord): number {
+  return Math.max(0, run.deadlineAt - run.startedAt + (run.recoveryExtensionMs ?? 0))
+}
+
+export function nodeBudget(run: RunRecord, branch: Branch): number {
+  const limits = definitionOf(run, branch.workflowID).limits
+  return (limits.node_timeout_seconds ?? Math.min(900, limits.timeout_seconds)) * 1_000
+}
+
 export function reviewGateID(run: RunRecord, branch: Branch): string {
   return `fg_${sha256(`${run.runID}\0${branch.id}\0${branch.workflowID}\0${branch.nodeID}\0${branch.previous.at(-1) ?? "entry"}`).slice(0, 40)}`
 }
@@ -73,9 +90,19 @@ export function projectCheckpoint(run: RunRecord, now: number): void {
   if (run.status === "running" || run.status === "blocked") {
     run.status = branches.length > 0 && branches.every((branch) => branch.blocker) ? "blocked" : "running"
   }
-  if (run.status === "pausing" && branches.every((branch) => !branch.active || branch.active.phase === "ambiguous")) {
+  if (run.status === "pausing" && branches.every((branch) => !branch.active)) {
     run.status = "paused"
     run.pause = { reason: "user", requestedAt: now }
+  }
+  const waiting = (run.status === "paused" && run.pause?.reason === "user") ||
+    (["running", "blocked", "pausing"].includes(run.status) && branches.length > 0 &&
+      branches.every((branch) => branch.blocker?.type === "human_input" || branch.blocker?.type === "permission" ||
+        branch.blocker?.type === "node_interrupted" ||
+        (branch.blocker?.type === "recovery" && branch.retryAt === undefined && !branch.active)))
+  if (waiting) run.waitingSince ??= now
+  else if (run.waitingSince !== undefined) {
+    run.waitedMs = (run.waitedMs ?? 0) + Math.max(0, now - run.waitingSince)
+    delete run.waitingSince
   }
 }
 
@@ -87,7 +114,7 @@ export function advance(run: RunRecord, now: number, admit: boolean): void {
   const branches = execution.branches
   for (let index = 0; index < branches.length;) {
     const branch = branches[index]!
-    if (branch.active) {
+    if (branch.active || branch.blocker?.type === "recovery") {
       index += 1
       continue
     }

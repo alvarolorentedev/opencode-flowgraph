@@ -115,7 +115,7 @@ describe("createFlowgraphRuntime", () => {
     runtimes.push(second)
     await second.start()
     const recovered = await waitForRun(second.store, project.id, started.runID, (run) => run.status === "blocked")
-    expect(recovered.recovery.attempts).toBe(1)
+    expect(recovered.recovery.attempts).toBe(0)
     expect(recovered.blocker?.type).toBe("node_interrupted")
   })
 

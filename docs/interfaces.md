@@ -160,6 +160,7 @@ Error data contains IDs, validation diagnostics, the current revision, or redact
 - `respondRun` accepts a `nodeID` when several human steps wait, records the decision as a step, and routes like an agent outcome. An undeclared outcome returns `invalid_input`.
 - `cancelRun` marks the run cancelled and requests interruption of every outstanding session in that run. `cancel.interruptAccepted` records request acceptance only. `cancel.nativeStopConfirmed` is true only when re-inspection confirmed native termination; otherwise the active step and blocker remain visible with an `ambiguous` step and unconfirmed-cleanup evidence. A cancelled run is terminal and is never advanced or resumed.
 - A valid completion that races cancellation is retained as completed work without advancing the graph.
+- `getRun.executionElapsedMs` and `getRun.executionBudgetMs` expose the effective workflow clock, including any verified retry allowance. `getRun.recoveryRequiresConfirmation` identifies a quiescent blocked checkpoint that needs explicit retry authorization.
 - An idempotent retry with the same `requestID` returns the current run.
 - `startRun` uses `requestID` plus the workflow/objective hash to detect conflicting retries.
 - A foreign-harness run is read-only: control methods return `not_resumable` even if a client ignores the false graph controls.

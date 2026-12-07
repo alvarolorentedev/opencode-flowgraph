@@ -28,10 +28,10 @@ const EXPECTED_WORKFLOWS: Record<string, {
     entry: "analyst",
     maxSteps: 20,
     routes: {
-      analyst: { ready: "implementer", no_change: "pause", blocked: "pause" },
-      implementer: { ready: "quality", needs_definition: "analyst", blocked: "pause" },
-      quality: { approved: "commit", changes_requested: "implementer", needs_definition: "analyst", blocked: "pause" },
-      commit: { committed: "complete", failed: "implementer", blocked: "pause" },
+      analyst: { ready: "implementer", no_change: "complete", blocked: "pause", retryable: "analyst" },
+      implementer: { ready: "quality", needs_definition: "analyst", blocked: "pause", retryable: "implementer" },
+      quality: { approved: "commit", changes_requested: "implementer", needs_definition: "analyst", blocked: "pause", retryable: "quality" },
+      commit: { committed: "complete", failed: "implementer", blocked: "pause", retryable: "commit" },
     },
   },
 }

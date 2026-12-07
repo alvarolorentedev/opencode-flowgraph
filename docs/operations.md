@@ -12,7 +12,8 @@ Flowgraph settles the grouping session when every remaining branch is waiting fo
 - Separate runs in the same checkout can execute concurrently. They share the files and can conflict if agents write the same paths.
 - The root workflow and all referenced definitions and hashes are snapshotted at start. Native agents are resolved when each session starts, so changes to agent definitions affect later steps.
 - A user pause drains admitted steps and preserves pending branches. A run blocked on a native permission or human decision is not paused; resolve the permission or answer the human step. The CLI starts the drain loop for a run whose previous process exited, so an interrupted active step becomes an explicit blocker and then pauses. A root terminal `pause` ends the run in a non-resumable state. A child's `pause` follows the caller's declared route.
-- A node timeout interrupts the native session and blocks the affected branch as `node_interrupted` once the stop is confirmed. Retry requires `resumeRun` with `confirmRetry: true`; if stop cannot be proven, the run stays blocked as ambiguous. The absolute `timeout_seconds` deadline remains fixed across retries and still fails the run.
+- A node timeout requests interruption and keeps observing the same execution. After a confirmed stop, the affected branch waits as `node_interrupted` for `resumeRun` with `confirmRetry: true`. A genuinely uncertain stop retains its session and report access during reconciliation.
+- The workflow execution budget excludes time when every remaining branch is explicitly waiting. Native permission waits also suspend the affected node clock. The absolute wall-clock limit is seven days from run start. A verified retry can receive one persisted extension of up to its configured node timeout, sized to fill the gap in the remaining workflow budget.
 - A waiting human step checkpoints as a branch blocker. It never prompts, never times out as a node, and survives restart until `respondRun` records the decision.
 - Cost and token usage are provider-reported estimates. `usage.complete: false` means the numeric usage is only a partial observation; a missing `complete` field on a legacy record is also treated as unknown, never as confirmed zero. A running session is a partial observation. Terminal accounting is complete only when final provider totals were actually retrieved; failed retrieval or missing totals is not confirmed zero. Observed usage and tool audit are retained for successful, failed, interrupted, cancelled, and ambiguous steps. Repeated cumulative observations for one persisted step replace rather than sum; a later unavailable observation preserves prior usage and audit. Multi-turn steps aggregate usage from all distinct persisted native turns. Audit entries carry `nativeID` and are scoped by step/turn for idempotent deduplication. The aggregate mutation count is independent of the 200 retained entries; replay older than the retained window is ignored by timestamp, with a documented limitation for same-timestamp/out-of-order replay.
 - Cancellation separates request, acceptance, and confirmed termination. `cancel.interruptAccepted` is not proof that native work stopped. If re-inspection cannot confirm termination, the run is still cancelled but the active step remains visible as `ambiguous` with `native_cleanup_unconfirmed`, `cancel.nativeStopConfirmed` is false, and no graph advance or resume occurs. Native turn termination also does not imply background-work termination; detected background work with unconfirmed cleanup preserves the blocker and execution evidence and blocks advancement/retry until resolved. A valid report that races cancellation is recorded as completed work without advancing.
@@ -61,7 +62,7 @@ The `run-harness` sidecar records which adapter created a run. `RunRecord` is un
 
 Storage has no transactions or compare-and-swap. A host-local file lock protects ownership of each run. After an unclean shutdown such as `kill -9`, a run's ownership lock stays claimed until its stale window expires (about 120 s by default); until then, `pause`/`resume`/`cancel` on that run exit 1 with `another instance owns this workflow run`, and the lock is never silently stolen by another controller. In-process serialization protects run transitions, idempotent start admission, and the stored-run cap. Control RPCs require the current revision. Use one OpenCode server per project database. The standalone CLI shares the same host-local run lock but uses `.flowgraph/state`; do not run two CLI controllers for one run. Its filesystem storage writes whole values atomically and resolves same-key concurrent writes last-write-wins; it does not claim distributed compare-and-swap.
 
-The CLI uses the runtime default recovery grace (`recoveryGraceMs: 5_000`); if an adapter needs longer before it can report admission or a terminal outcome after an interrupt or restart, the run blocks `ambiguous_node` (or a permission/terminal wait) instead of guessing, and `resume --confirm-retry` retries ambiguous nodes after they are confirmed stopped.
+The recovery grace (`recoveryGraceMs: 5_000` by default) controls when unresolved restart inspection is shown as ambiguous. A verified live execution keeps its remaining execution budget. Flowgraph continues observing ambiguous executions and gives native stop requests a separate 30-second reconciliation window.
 
 ### Migrating workflows to `.flowgraph`
 
@@ -98,12 +99,12 @@ records, objectives, and native session references and must not be committed.
 
 | Crash point | Recovery |
 |---|---|
-| Before prompt admission | Retry preparation when native session history is empty |
-| Prompt admitted, node still active | Wait/reconcile; do not prompt again |
+| Before prompt admission | Reconcile the exact session and submission. Retry a prompt only when non-admission is proven. |
+| Prompt admitted, node still active | Continue observing the same execution under its remaining budget |
 | Node succeeded and valid report exists | Persist the step and continue |
-| Node succeeded but report is missing | Block with `missing_report`; require an explicit resume |
+| Node succeeded but report is missing | Use the remaining correction attempts where the adapter supports corrections |
 | First valid report exists | Complete the step; later duplicate/conflicting submissions cannot replace it |
-| Node failed or interrupted | Fail on native failure. Block the affected branch on interruption. |
+| Node failed or interrupted | Retry verified temporary native failures at the node checkpoint. Permanent failures fail the run. Interruptions with unknown retry intent wait for confirmation. |
 | Node timeout | Interrupt the native session; block as `node_interrupted` (or `ambiguous_node` if stop is unconfirmed); require `confirmRetry` before a fresh session |
 | No terminal idle outcome | Block with `ambiguous_node` |
 | Branch waiting at a human step | Preserve the `human_input` blocker; do not prompt |
@@ -111,12 +112,16 @@ records, objectives, and native session references and must not be committed.
 | Known permission pending | Wait for explicit approval/denial; `confirmRetry` cannot bypass it |
 | Permission state cannot be proven | Block; `resume` refuses without confirmation. A confirmed retry cancels the affected execution, verifies it stopped, and only then retries |
 | Run belongs to another harness | Read-only; `resume` and control refuse |
-| Recovery attempts exhausted | Fail with `recovery_exhausted` |
+| Automatic recovery attempts exhausted | Preserve the safe checkpoint and require explicit retry confirmation |
 | Run deadline expired | Fail with `run_timeout` |
 
 Recovery preserves completed steps and join arrivals. A step that finished before the last checkpoint is reconciled from its saved result or native session and report. Existing sequential records are read in place and resume with one branch. A user `pause` drain is not restart reconciliation and does not consume `max_recovery_attempts`; an interrupted or retried pause stays `pausing` and remains resumable. If a native permission appears while the drain waits, the CLI stops with exit `1`, leaves the run `pausing`, and prints the resume command; resolve the permission before resuming.
 
-`resumeRun` with `confirmRetry: true` retries interrupted or ambiguous steps, including timed-out nodes, in new sessions after their prior sessions are confirmed stopped. It rechecks native state and canonical reports after cancellation; if the old step completed successfully during cancellation, FlowGraph reconciles that completion instead of retrying it. A retry preserves prior steps, checkpoints, usage, audit, run scope, and the original absolute workflow deadline. It also enforces detected background-work cleanup: a terminal native turn does not prove background terminals stopped, and unresolved detected work keeps an actionable blocker. Unknown background state is allowed only for an adapter that honestly reports `unobservable`; a `blocked` adapter fails closed. Retrying one ambiguous branch does not cancel healthy parallel siblings. Background observations from a turn older than the current prompt are stale and cannot block it. Resolve any known pending native permissions before resuming. A confirmed retry may repeat external side effects; exactly-once external side effects are not guaranteed.
+`resumeRun` with `confirmRetry: true` authorizes another attempt at the affected checkpoint. Flowgraph verifies prior execution and background cleanup before replacing a native execution and saves any valid completion that raced the interrupt. The retry preserves prior steps, usage, audit, the grouping session, and healthy sibling branches. Resolve any known pending native permissions before resuming. External tool effects may repeat on a confirmed retry.
+
+An agent node can declare `retry_on` outcomes that route back to that node. Flowgraph saves the report and retries from the same branch within the recovery and step limits. A workflow can route a canonical `no_change` outcome to `complete` when inspection establishes that implementation is unnecessary.
+
+Upgrade Flowgraph and Taskfeed together before enabling these routes in a Taskfeed project. Existing runs retain their saved workflow definitions. Preserve a state backup if rollback to an older, strict record reader is required.
 
 Node sessions are child sessions of the workflow-run session. OpenCode's native restart sweep resumes top-level orphaned claims and releases orphaned child claims, so the OpenCode adapter owns node-session reconciliation.
 

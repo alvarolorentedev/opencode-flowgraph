@@ -5,7 +5,8 @@ import path from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { setTimeout as sleep } from "node:timers/promises"
 import { buildRunGraph } from "./execution/run-graph.js"
-import { blockersOf } from "./execution/checkpoint.js"
+import { activeSteps, blockersOf } from "./execution/checkpoint.js"
+import { STOP_RECONCILIATION_MS } from "./execution/runner.js"
 import {
   HarnessCapabilitiesSchema,
   type HarnessAdapter,
@@ -912,7 +913,11 @@ async function foreground(context: Context, runtime: FlowgraphRuntime, initial: 
     if (run.status === "pausing" && !drained && blockerGuidance(run).permission) {
       return pauseDrainStopped(context, run)
     }
-    if (TERMINAL.has(run.status) || drained) return finishRun(context, run)
+    const active = activeSteps(run)
+    const settling = active.some((step) => step.stopRequestedAt !== undefined &&
+      Date.now() - step.stopRequestedAt < STOP_RECONCILIATION_MS)
+    const reconciling = run.status === "blocked" && run.execution?.branches.some((branch) => branch.retryAt !== undefined)
+    if ((!settling && !reconciling && TERMINAL.has(run.status)) || drained) return finishRun(context, run)
     await sleep(POLL_MS)
   }
 }
