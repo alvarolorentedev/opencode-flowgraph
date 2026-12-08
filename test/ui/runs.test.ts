@@ -156,5 +156,6 @@ describe("workflow run discovery", () => {
     for (const listener of listeners) listener({ data: { runID: "run_1" } })
     vi.advanceTimersByTime(6_000)
     expect(refresh).toHaveBeenCalledTimes(2)
+    vi.useRealTimers()
   })
 })

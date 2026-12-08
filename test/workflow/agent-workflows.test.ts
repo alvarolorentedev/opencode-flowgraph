@@ -155,7 +155,7 @@ describe("native agent workflow consistency", () => {
   it("references only existing repository paths and defined package scripts", () => {
     const scripts = Object.keys(readPackage().scripts)
     const agents = loadAgents()
-    expect([...agents.keys()].sort()).toEqual(["analyst", "commit", "implementer", "quality"])
+    expect([...agents.keys()].sort()).toEqual(["analyst", "commit", "implementer", "integration", "quality"])
 
     const issues = [...agents].flatMap(([id, agent]) => auditAgent(id, agent.source, scripts))
     expect(issues).toEqual([])
