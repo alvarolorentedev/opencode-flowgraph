@@ -64,7 +64,7 @@ Add FlowGraph to the existing `plugins` array in your project's `opencode.jsonc`
 }
 ```
 
-These examples target `@alvarolorentedev/opencode-flowgraph@1.3.2`; omit the version suffix to follow the latest release.
+These examples target `@alvarolorentedev/opencode-flowgraph@1.3.3`; omit the version suffix to follow the latest release.
 
 **2. Define your agents**
 
@@ -96,6 +96,8 @@ Return changes_requested if fixes are needed, or approved when ready.
 ```
 
 Both agents use your configured OpenCode model. Set a `model:` in each profile if you want different models for implementation and review. Agents must be primary (or `all`) and have the tools needed for their role.
+
+FlowGraph does not depend on a coordinator model; your agent nodes are the only required inference. OpenCode wakes the run-scope session when a child finishes, so set the optional plugin option `coordinatorModel: "provider/model"` to choose that model instead of your global default. The run scope cannot edit files, run shell commands, or spawn subagents, and its errors never fail or block the workflow.
 
 **3. Define your workflow**
 
@@ -155,7 +157,7 @@ Restart OpenCode in your project and enter:
 Register the marketplace in Terminal:
 
 ```bash
-codex plugin marketplace add alvarolorentedev/opencode-flowgraph --ref v1.3.2
+codex plugin marketplace add alvarolorentedev/opencode-flowgraph --ref v1.3.3
 ```
 
 Open **Codex Desktop → Plugins Directory → FlowGraph Alpha → FlowGraph → Install**. Open a trusted project and ask:

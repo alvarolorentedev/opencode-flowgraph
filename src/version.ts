@@ -1,2 +1,2 @@
 export const PLUGIN_NAME = "@alvarolorentedev/opencode-flowgraph"
-export const PLUGIN_VERSION = "1.3.2"
+export const PLUGIN_VERSION = "1.3.3"

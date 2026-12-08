@@ -30,7 +30,7 @@ function containsPath(root: string, candidate: string): boolean {
 
 export class CodexHarness implements HarnessAdapter {
   readonly capabilities = {
-    id: "codex-app-server", displayName: "Codex App Server", version: "1.3.2",
+    id: "codex-app-server", displayName: "Codex App Server", version: "1.3.3",
     agents: { discovery: "configured" as const }, sessions: { runScope: false, adoptLegacyRuns: false },
     results: { mechanism: "structured_output" as const, corrections: true },
     permissions: { survivesRestart: false, approval: "none" as const },

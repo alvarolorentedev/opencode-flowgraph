@@ -101,7 +101,7 @@ bun run test:integration:pinned
 ```
 
 It installs `@opencode/cli@2.3.2`, verifies the binary version, enables both
-integration suites, and requires all six tests to pass with no skips. One test
+integration suites, and requires all nine tests to pass with no skips. One test
 loads the plugin from the repository's `opencode.jsonc`. The suites use
 isolated local fixtures and a mock provider; no model credentials or paid
 inference are needed. The focused `test:smoke` and opt-in
@@ -113,7 +113,9 @@ inference are needed. The focused `test:smoke` and opt-in
 
 Follow-up regression coverage: structural `list`/`validate` now walk referenced workflows (missing child and recursive calls are file errors, not agent resolution); `pause` starts the drain loop for a run restored after a process exit and the CLI refuses a run with any branch blocked on a native permission or human decision, including a fork; a permission that appears only after the drain starts stops the wait with exit `1` and leaves the run `pausing`; a pause drain never consumes `max_recovery_attempts`, so four interrupted pauses stay resumable; blocker hints include the adapter module and distinguish respond, resume, and `--confirm-retry`, and print every applicable hint for a fork; validation diagnostics print on a failed `run`; `.flowgraph` is a protected path and `.flowgraph/state` is git-ignored; runtime auto-recovery has tests for a persisted running run and for shutdown before the recovery timer. Filesystem scans reject a record whose key no longer matches its hashed file name, and read-only commands terminate on SIGINT/SIGTERM even while an adapter module is loading.
 
-**OpenCode 2.3.2 gate:** `@opencode/cli` 2.3.2 now loads plugins lazily, so the request that triggers loading can lose the race and return either `rpc.unavailable` or a `503` with `{"code":"service_starting"}`; a retry within the 20-second deadline succeeds. Both opt-in suites retry both transient responses and ignore OpenCode's parent-session subagent-completion turn. Where native agents must be registered, they wait for workflow validity first: the smoke suite waits for `sample` before asserting it, and all three model-suite `startRun` calls wait for their workflow. The smoke lifecycle is human-only, so its runs need no agent wait. With those readiness waits, `OPENCODE_SMOKE=1 ...` → 2 passed and `OPENCODE_MODEL_INTEGRATION=1 ...` → 3 passed on 2.3.2. The waits do not skip or weaken assertions.
+**OpenCode 2.3.2 gate:** `@opencode/cli` 2.3.2 now loads plugins lazily, so the request that triggers loading can lose the race and return either `rpc.unavailable` or a `503` with `{"code":"service_starting"}`; a retry within the 20-second deadline succeeds. Both opt-in suites retry both transient responses and ignore OpenCode's parent-session subagent-completion turn. Where native agents must be registered, they wait for workflow validity first: the smoke suite waits for `sample` before asserting it, and the model-suite `startRun` calls wait for their workflow. The smoke lifecycle is human-only, so its runs need no agent wait. With those readiness waits, `OPENCODE_SMOKE=1 ...` → 2 passed and `OPENCODE_MODEL_INTEGRATION=1 ...` → 3 passed on 2.3.2. The waits do not skip or weaken assertions.
+
+**Parent-inference regression (2026-12-08):** OpenCode wakes a native parent after every child completion, so FlowGraph's run scope was inferring on the global default model. No supported OpenCode API disables that wake while keeping the parent link needed for grouping and conservative restart recovery. The OpenCode adapter now accepts an optional `coordinatorModel` for the run scope, denies `edit`, `shell`, and `subagent` there, and leaves node agents on their configured models. The model suite adds an explicit-agent workflow whose global default model fails; the run still completes with only the two agent models supplying node results. `OPENCODE_BIN=... OPENCODE_MODEL_INTEGRATION=1 bun x vitest run test/integration/opencode-model.test.ts` → 6 passed on 2.3.2. The pinned gate now expects nine passing integration tests.
 
 The adapter contract suite is reusable. `test/contract/harness-suite.ts` exports `describeHarnessContract`; a new adapter supplies a fixture factory and runs it without touching the core tests. `test/contract/harness-contract.test.ts` runs it on two `FakeHarness` capability variants, including a parentless-session variant, and includes capability-honesty and unknown-terminal recovery checks.
 
@@ -314,18 +316,18 @@ npm version patch --no-git-tag-version
 git add package.json plugin.json .agents/plugins/marketplace.json src/version.ts \
   src/adapters/codex/app-server.ts src/adapters/codex/harness.ts \
   src/adapters/codex/mcp-server.ts README.md docs/development.md \
-  docs/releases/v1.3.2.md
-git commit -m "release: v1.3.2"
+  docs/releases/v1.3.3.md
+git commit -m "release: v1.3.3"
 git push
 
 # 3. Tag and push the tag
-git tag v1.3.2
-git push origin v1.3.2
+git tag v1.3.3
+git push origin v1.3.3
 ```
 
 The tag must match `package.json`:
 
-- tag `v1.3.2` → version `1.3.2`
+- tag `v1.3.3` → version `1.3.3`
 
 The workflow runs typecheck and tests, builds and verifies the packed package,
 publishes with OIDC and automatic provenance, and creates a GitHub release. It
