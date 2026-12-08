@@ -14,6 +14,42 @@ import type { SessionMessage } from "./types.js"
 
 export type OpenCodePluginContext = Parameters<Parameters<typeof Plugin.define>[0]["setup"]>[0]
 
+type ModelRef = { providerID: string; id: string; variant?: string }
+
+// The run-scope session groups a run and is never an implementation agent.
+// These native permissions keep a manual prompt from turning it into one.
+const RUN_SCOPE_PERMISSIONS = [
+  { action: "edit", resource: "*", effect: "deny" },
+  { action: "shell", resource: "*", effect: "deny" },
+  { action: "subagent", resource: "*", effect: "deny" },
+] as const
+
+function modelOption(value: unknown): ModelRef | undefined {
+  if (typeof value === "string") {
+    const [ref, variant] = value.split("#", 2)
+    const slash = ref.indexOf("/")
+    if (slash <= 0 || slash === ref.length - 1) return undefined
+    return { providerID: ref.slice(0, slash), id: ref.slice(slash + 1), ...(variant ? { variant } : {}) }
+  }
+  if (!value || typeof value !== "object") return undefined
+  const record = value as Record<string, unknown>
+  const providerID = typeof record.providerID === "string" ? record.providerID : undefined
+  const id =
+    typeof record.id === "string"
+      ? record.id
+      : typeof record.modelID === "string"
+        ? record.modelID
+        : typeof record.model === "string"
+          ? record.model
+          : undefined
+  if (!providerID || !id) return undefined
+  return {
+    providerID,
+    id,
+    ...(typeof record.variant === "string" && record.variant.length > 0 ? { variant: record.variant } : {}),
+  }
+}
+
 function epoch(value: unknown): number {
   if (typeof value === "number") return value
   if (value && typeof value === "object" && "epochMilliseconds" in value) {
@@ -120,15 +156,26 @@ export class OpenCodeAdapter implements HarnessAdapter {
     return `ses_${randomUUID().replaceAll("-", "")}`
   }
 
+  private coordinatorModel(): ModelRef | undefined {
+    const model = modelOption(this.ctx.options.coordinatorModel)
+    if (model === undefined && this.ctx.options.coordinatorModel !== undefined) {
+      console.warn("flowgraph: coordinatorModel must be a provider/model string or a model object; ignoring it.")
+    }
+    return model
+  }
+
   async createRunScope(input: {
     ref?: SessionRef
     title: string
     metadata: Record<string, string>
   }): Promise<{ ref: SessionRef }> {
+    const model = this.coordinatorModel()
     const session = await this.ctx.session.create({
       ...(input.ref === undefined ? {} : { id: input.ref as never }),
       title: input.title,
       metadata: input.metadata,
+      permissions: RUN_SCOPE_PERMISSIONS as never,
+      ...(model === undefined ? {} : { model }),
     })
     this.verifyCreatedSession(session, input)
     return { ref: session.id }
@@ -157,7 +204,12 @@ export class OpenCodeAdapter implements HarnessAdapter {
       ...(input.parent === undefined ? {} : { parentID: input.parent as never }),
       agent: Agent.ID.make(input.agentRef),
       title: input.title,
-      metadata: input.metadata,
+      // Keep native parent/child grouping for navigation and conservative restart
+      // recovery. OpenCode has no supported way to stop a child completion from
+      // waking its parent, so the run scope's optional coordinatorModel controls
+      // that turn instead.
+      metadata:
+        input.parent === undefined ? input.metadata : { ...input.metadata, runSessionID: input.parent },
       // Leave unavailable models unset so OpenCode can use its normal model fallback.
       ...(available && model !== undefined ? { model } : {}),
     })

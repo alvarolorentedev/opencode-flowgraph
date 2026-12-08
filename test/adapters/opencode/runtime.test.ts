@@ -3,12 +3,14 @@ import { OpenCodeAdapter, type OpenCodePluginContext } from "../../../src/adapte
 
 type Calls = {
   create?: Record<string, unknown>
+  creates?: Record<string, unknown>[]
   prompt?: Record<string, unknown>
   interrupt?: Record<string, unknown>
 }
 
 function context(options: {
   defaultModel?: { providerID: string; id: string } | undefined
+  models?: { providerID: string; id: string }[]
   session?: Record<string, unknown>
   messages?: unknown[]
   permissions?: unknown[]
@@ -31,12 +33,14 @@ function context(options: {
     },
     model: {
       default: async () => options.defaultModel,
-      list: async () => ({ data: [{ providerID: "test", id: "model" }] }),
+      list: async () => ({ data: options.models ?? [{ providerID: "test", id: "model" }] }),
     },
     session: {
       create: async (input: Record<string, unknown>) => {
         calls.create = input
-        return { id: "sess_node_1" }
+        calls.creates ??= []
+        calls.creates.push(input)
+        return { id: `sess_node_${calls.creates.length}` }
       },
       prompt: async (input: Record<string, unknown>) => {
         calls.prompt = input
@@ -126,15 +130,16 @@ describe("OpenCodeAdapter", () => {
       title: "node",
       metadata: {},
     })
-    expect(session.ref).toBe("sess_node_1")
+    expect(session.ref).toBe("sess_node_2")
     expect(calls.create).toMatchObject({
       parentID: "sess_node_1",
       title: "node",
+      metadata: { runSessionID: "sess_node_1" },
       model: { providerID: "test", id: "model" },
     })
 
     await adapter.submit({ session: session.ref, submission: "msg_1", text: "do it" })
-    expect(calls.prompt).toMatchObject({ sessionID: "sess_node_1", id: "msg_1", text: "do it" })
+    expect(calls.prompt).toMatchObject({ sessionID: "sess_node_2", id: "msg_1", text: "do it" })
 
     const snapshot = await adapter.inspect(session.ref)
     expect(snapshot).toMatchObject({
@@ -148,7 +153,46 @@ describe("OpenCodeAdapter", () => {
     expect(await adapter.pendingPermissions(session.ref)).toEqual({ state: "none" })
     expect(await adapter.submissionState!(session.ref, "msg_1")).toBe("admitted")
     expect(await adapter.cancel(session.ref)).toBe(true)
-    expect(calls.interrupt).toMatchObject({ sessionID: "sess_node_1", resume: false })
+    expect(calls.interrupt).toMatchObject({ sessionID: "sess_node_2", resume: false })
+  })
+
+  it("uses the optional coordinator model for the run scope only", async () => {
+    const calls: Calls = {}
+    const adapter = new OpenCodeAdapter(context({
+      defaultModel: { providerID: "test", id: "model" },
+      models: [
+        { providerID: "test", id: "model" },
+        { providerID: "test", id: "coordinator" },
+      ],
+      calls,
+      options: { coordinatorModel: "test/coordinator#low" },
+    }))
+
+    await adapter.createRunScope!({ title: "run", metadata: { runID: "run_1" } })
+    expect(calls.create).toMatchObject({
+      model: { providerID: "test", id: "coordinator", variant: "low" },
+      permissions: [
+        { action: "edit", resource: "*", effect: "deny" },
+        { action: "shell", resource: "*", effect: "deny" },
+        { action: "subagent", resource: "*", effect: "deny" },
+      ],
+    })
+
+    await adapter.createSession({ agentRef: "modeled", title: "node", metadata: {} })
+    expect(calls.create).toMatchObject({ model: { providerID: "test", id: "model" } })
+  })
+
+  it("ignores a malformed coordinator model instead of failing the run", async () => {
+    const calls: Calls = {}
+    const adapter = new OpenCodeAdapter(context({
+      calls,
+      options: { coordinatorModel: "not-a-model-reference" },
+    }))
+
+    await expect(adapter.createRunScope!({ title: "run", metadata: {} })).resolves.toMatchObject({
+      ref: "sess_node_1",
+    })
+    expect(calls.create).not.toHaveProperty("model")
   })
 
   it("marks running observations partial and terminal observations complete only with final totals", async () => {

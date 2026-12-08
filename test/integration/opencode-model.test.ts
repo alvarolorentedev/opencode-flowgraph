@@ -269,6 +269,108 @@ nodes:
     }
   }, 120_000)
 
+  it("completes explicit agent models when the global default model is unavailable", async () => {
+    const modelRequests: ModelRequest[] = []
+    const mockProvider = createServer(async (request, response) => {
+      try {
+        const parsed = await body(request)
+        // Record the run scope's default-model turn and fail it; its error must not
+        // fail or block the explicit agent nodes.
+        if (parsed.model === "missing") {
+          modelRequests.push(parsed)
+          response
+            .writeHead(503, { "content-type": "application/json" })
+            .end(JSON.stringify({ error: { message: "model backend unavailable" } }))
+          return
+        }
+        respond(parsed, response, modelRequests)
+      } catch (error) {
+        response.writeHead(500).end(error instanceof Error ? error.message : "mock provider error")
+      }
+    })
+    const providerPort = await listenLoopback(mockProvider)
+    const directory = await fs.mkdtemp(path.join(os.tmpdir(), "flowgraph-explicit-model-integration-"))
+    const project = path.join(directory, "project")
+    const home = path.join(directory, "home")
+    await fs.mkdir(path.join(project, ".opencode", "workflows"), { recursive: true })
+    await fs.mkdir(home, { recursive: true })
+
+    const model = (name: string) => ({ name, capabilities: { tools: true, input: ["text"], output: ["text"] } })
+    await fs.writeFile(
+      path.join(project, "opencode.jsonc"),
+      JSON.stringify(
+        {
+          plugins: [repo],
+          model: "local/missing",
+          providers: {
+            local: {
+              name: "Local test provider",
+              package: "@opencode/ai/providers/openai-compatible",
+              settings: { baseURL: `http://127.0.0.1:${providerPort}/v1`, apiKey: "test" },
+              models: {
+                alpha: model("Alpha"),
+                beta: model("Beta"),
+                missing: model("Missing"),
+              },
+            },
+          },
+          agents: {
+            alpha: { description: "Alpha", mode: "primary", model: "local/alpha" },
+            beta: { description: "Beta", mode: "primary", model: "local/beta" },
+          },
+        },
+        null,
+        2,
+      ),
+    )
+    await fs.writeFile(
+      path.join(project, ".opencode", "workflows", "explicit.yaml"),
+      `version: 1
+name: explicit
+entry: alpha
+limits: { max_steps: 3, timeout_seconds: 120 }
+nodes:
+  alpha: { agent: alpha, next: beta }
+  beta: { agent: beta, next: complete }
+`,
+    )
+
+    const server = await serve(project, home)
+    try {
+      await waitForWorkflow(server, "explicit")
+      const started = await route(server, "startRun", {
+        workflowID: "explicit",
+        objective: "verify explicit models without a default",
+        requestID: "explicit-models-integration",
+      })
+      const runID = String(started.runID)
+
+      let run: Record<string, unknown> | undefined
+      for (let attempt = 0; attempt < 240; attempt++) {
+        const response = await route(server, "getRun", { runID })
+        run = response.run as Record<string, unknown>
+        if (["completed", "failed", "blocked", "cancelled"].includes(String(run.status))) break
+        await wait(250)
+      }
+      expect(run?.status, `${JSON.stringify(run?.failure)}\n${server.logs()}`).toBe("completed")
+      // OpenCode wakes the run scope after child activity. Its failed default-model
+      // turn is expected here and must not affect the node results below.
+      for (let attempt = 0; attempt < 40 && !modelRequests.some((request) => request.model === "missing"); attempt++) {
+        await wait(250)
+      }
+      expect(modelRequests.some((request) => request.model === "missing")).toBe(true)
+      // Explicit node agents keep their models.
+      expect(modelRequests.filter((request) => request.model !== "missing").map((request) => request.model)).toEqual([
+        "alpha",
+        "beta",
+      ])
+    } finally {
+      await server.stop().catch(() => undefined)
+      await new Promise<void>((resolve) => mockProvider.close(() => resolve()))
+      await fs.rm(directory, { recursive: true, force: true })
+    }
+  }, 120_000)
+
   it("blocks after a server restart mid-agent-step without re-prompting", async () => {
     let requests = 0
     let announced!: () => void

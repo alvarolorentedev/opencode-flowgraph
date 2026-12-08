@@ -8,7 +8,7 @@ Statuses: `running`, `pausing`, `paused`, `blocked`, `completed`, `failed`, `can
 Flowgraph settles the grouping session when every remaining branch is waiting for human review and no node is active. The run stays available for the review decision. Restart reconciliation observes runs at their recorded location and checks harness ownership before settling a paused or completed grouping session.
 
 
-- Each run has a stable root session. Agent steps use fresh native child sessions, including steps from called workflows. Human steps use no session; their decision is recorded against the root session.
+- Each run has a stable root session. Agent steps use fresh native child sessions, including steps from called workflows. OpenCode wakes the run-scope session when a child finishes, but the run scope never does implementation work and its model errors are unrelated to the workflow. Human steps use no session; their decision is recorded against the root session.
 - Separate runs in the same checkout can execute concurrently. They share the files and can conflict if agents write the same paths.
 - The root workflow and all referenced definitions and hashes are snapshotted at start. Native agents are resolved when each session starts, so changes to agent definitions affect later steps.
 - A user pause drains admitted steps and preserves pending branches. A run blocked on a native permission or human decision is not paused; resolve the permission or answer the human step. The CLI starts the drain loop for a run whose previous process exited, so an interrupted active step becomes an explicit blocker and then pauses. A root terminal `pause` ends the run in a non-resumable state. A child's `pause` follows the caller's declared route.
@@ -123,7 +123,7 @@ An agent node can declare `retry_on` outcomes that route back to that node. Flow
 
 Upgrade Flowgraph and Taskfeed together before enabling these routes in a Taskfeed project. Existing runs retain their saved workflow definitions. Preserve a state backup if rollback to an older, strict record reader is required.
 
-Node sessions are child sessions of the workflow-run session. OpenCode's native restart sweep resumes top-level orphaned claims and releases orphaned child claims, so the OpenCode adapter owns node-session reconciliation.
+Node sessions are child sessions of the workflow-run session, preserving native grouping, child navigation, and OpenCode's restart ownership rules. OpenCode admits a `<subagent>` notice and wakes the parent whenever a child finishes; there is no supported opt-out that keeps the native link. The run-scope session is therefore orchestration-only: its native permissions deny `edit`, `shell`, and `subagent`, while reads remain available. Its model errors never fail or advance the workflow. Set the optional `coordinatorModel` to choose the model for these run-scope turns. OpenCode's native restart sweep resumes top-level orphaned claims and releases orphaned child claims, so the OpenCode adapter owns node-session reconciliation.
 
 ## Failure boundaries
 
@@ -143,6 +143,19 @@ Node sessions are child sessions of the workflow-run session. OpenCode's native 
 - The plugin adds no Git side effects: no branches, commits, pushes, pull requests, worktrees, or release process.
 - Agents may use Git under their own native permissions and project policy.
 - Background `subagent` and `shell` calls are rejected inside workflow sessions by default because they would outlive the agent step. Set the plugin option `allowBackgroundWork: true` to opt out; the reported `security.backgroundWork` then becomes `unobservable` and the TUI/GUI show the background-work warning.
+- The optional `coordinatorModel` plugin option sets a model only for the run-scope session. Node agents keep their own configured models. It accepts `"provider/model"` (optionally `"provider/model#variant"`) or an object `{ "providerID": "...", "id": "...", "variant": "..." }`:
+  ```jsonc
+  {
+    "plugins": [
+      {
+        "package": "@alvarolorentedev/opencode-flowgraph",
+        "options": { "coordinatorModel": "opencode-go/deepseek-v4.1-flash" }
+      }
+    ]
+  }
+  ```
+  It is not required for workflows with explicitly configured agents. Node sessions stay native children of the run scope for grouping and restart recovery, and OpenCode wakes the run scope after child activity; this option chooses the model used for those run-scope turns instead of the global default. Without it, the run scope uses the global default and any error from that turn is ignored. A run-scope model error never fails, blocks, or advances workflow execution.
+- The run-scope session is orchestration-only. Its native permissions deny `edit`, `shell`, and `subagent`, so even a manual prompt cannot turn it into an implementation agent. Reads remain available for inspection.
 - If an adapter detects background terminals but cannot confirm cleanup, the affected node is marked ambiguous and the workflow does not advance. Confirmed cleanup allows normal continuation. Incomplete detection remains covered by the honest `unobservable` capability.
 - Workflow nodes cannot modify protected configuration paths: `.opencode`, `.flowgraph`, `opencode.json`, `opencode.jsonc`, `AGENTS.md`, `.git`, and `.github`. This covers workflow definitions and CLI state. Known file tools (`edit`, `write`, `patch`, `apply_patch`) are blocked directly; shell commands are matched by a best-effort command-text guard. Reads remain allowed.
 - Add project-specific protected paths with the plugin option `protectedPaths: ["infra", ".env"]`. The reported capability is `security.protectedPaths: "best_effort"`, not `"tool_hook"`.

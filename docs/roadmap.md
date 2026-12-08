@@ -63,7 +63,7 @@ Known gaps this plan closes:
 Open gaps:
 
 - OpenCode `2.3.2` loads plugins lazily; the opt-in suites wait for the
-  transient `rpc.unavailable`, and the smoke `sample` check and all three model
+  transient `rpc.unavailable`, and the smoke `sample` check and model-suite
   `startRun` calls wait for workflow validity (native agents) first.
   These are readiness waits, not skipped assertions.
 - The M2 manual TUI/GUI check is outstanding; Desktop read-only foreign and
