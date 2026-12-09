@@ -171,15 +171,12 @@ describe("OpenCodeAdapter", () => {
     await adapter.createRunScope!({ title: "run", metadata: { runID: "run_1" } })
     expect(calls.create).toMatchObject({
       model: { providerID: "test", id: "coordinator", variant: "low" },
-      permissions: [
-        { action: "edit", resource: "*", effect: "deny" },
-        { action: "shell", resource: "*", effect: "deny" },
-        { action: "subagent", resource: "*", effect: "deny" },
-      ],
     })
+    expect(calls.create).not.toHaveProperty("permissions")
 
     await adapter.createSession({ agentRef: "modeled", title: "node", metadata: {} })
     expect(calls.create).toMatchObject({ model: { providerID: "test", id: "model" } })
+    expect(calls.create).not.toHaveProperty("permissions")
   })
 
   it("ignores a malformed coordinator model instead of failing the run", async () => {

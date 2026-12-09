@@ -24,6 +24,38 @@ async function body(request: IncomingMessage): Promise<ModelRequest> {
   return JSON.parse(text) as ModelRequest
 }
 
+function toolResponse(
+  request: ModelRequest,
+  response: ServerResponse,
+  name: string,
+  args: Record<string, unknown>,
+) {
+  response.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" })
+  const chunk = (delta: Record<string, unknown>, finish: string | null = null) =>
+    response.write(
+      `data: ${JSON.stringify({
+        id: "chatcmpl-flowgraph-test",
+        object: "chat.completion.chunk",
+        created: 1,
+        model: request.model,
+        choices: [{ index: 0, delta, finish_reason: finish }],
+      })}\n\n`,
+    )
+  chunk({
+    role: "assistant",
+    tool_calls: [
+      {
+        index: 0,
+        id: `call_${name}`,
+        type: "function",
+        function: { name, arguments: JSON.stringify(args) },
+      },
+    ],
+  })
+  chunk({}, "tool_calls")
+  response.end("data: [DONE]\n\n")
+}
+
 function respond(request: ModelRequest, response: ServerResponse, modelRequests: ModelRequest[]) {
   const reportTool = request.tools?.find((tool) => (tool.function?.name ?? tool.name) === "flowgraph_report")
   const hasToolResult = request.messages?.some((message) => message.role === "tool") ?? false
@@ -525,6 +557,156 @@ nodes:
       expect((run?.lastStep as { outcome?: string } | null)?.outcome).toBe("done")
       // The persisted report is reconciled; the prompt is never re-sent.
       expect(reports).toBe(1)
+    } finally {
+      await server.stop().catch(() => undefined)
+      mockProvider.closeAllConnections()
+      await new Promise<void>((resolve) => mockProvider.close(() => resolve()))
+      await fs.rm(directory, { recursive: true, force: true })
+    }
+  }, 180_000)
+
+  it("keeps each agent's configured native permissions in workflow child sessions", async () => {
+    const mockProvider = createServer(async (request, response) => {
+      try {
+        const parsed = await body(request)
+        const reportTool = parsed.tools?.find((tool) => (tool.function?.name ?? tool.name) === "flowgraph_report")
+        const last = parsed.messages?.at(-1)?.content
+        const notification = typeof last === "string" && last.startsWith("<subagent ")
+        if (!reportTool || notification) {
+          respond(parsed, response, [])
+          return
+        }
+        const toolResults = parsed.messages?.filter((message) => message.role === "tool").length ?? 0
+        if (parsed.model === "alpha") {
+          if (toolResults === 0) {
+            toolResponse(parsed, response, "write", { path: "implementer.txt", content: "written by implementer" })
+          } else if (toolResults === 1) {
+            toolResponse(parsed, response, "shell", { command: "cat implementer.txt" })
+          } else if (toolResults === 2) {
+            toolResponse(parsed, response, "flowgraph_report", {
+              outcome: "done", summary: "implemented", feedback: "", evidence: [],
+            })
+          } else {
+            respond(parsed, response, [])
+          }
+          return
+        }
+        if (parsed.model === "beta") {
+          if (toolResults === 0) {
+            toolResponse(parsed, response, "write", { path: "reviewer.txt", content: "reviewer must not write" })
+          } else if (toolResults === 1) {
+            toolResponse(parsed, response, "flowgraph_report", {
+              outcome: "done", summary: "reviewed", feedback: "", evidence: [],
+            })
+          } else {
+            respond(parsed, response, [])
+          }
+          return
+        }
+        respond(parsed, response, [])
+      } catch (error) {
+        response.writeHead(500).end(error instanceof Error ? error.message : "mock provider error")
+      }
+    })
+    const providerPort = await listenLoopback(mockProvider)
+    const directory = await fs.mkdtemp(path.join(os.tmpdir(), "flowgraph-permission-integration-"))
+    const project = path.join(directory, "project")
+    const home = path.join(directory, "home")
+    await fs.mkdir(path.join(project, ".opencode", "workflows"), { recursive: true })
+    await fs.mkdir(home, { recursive: true })
+
+    const model = (name: string) => ({ name, capabilities: { tools: true, input: ["text"], output: ["text"] } })
+    await fs.writeFile(
+      path.join(project, "opencode.jsonc"),
+      JSON.stringify(
+        {
+          plugins: [repo],
+          model: "local/alpha",
+          providers: {
+            local: {
+              name: "Local test provider",
+              package: "@opencode/ai/providers/openai-compatible",
+              settings: { baseURL: `http://127.0.0.1:${providerPort}/v1`, apiKey: "test" },
+              models: { alpha: model("Implementer"), beta: model("Reviewer") },
+            },
+          },
+          agents: {
+            implementer: {
+              description: "Implementer",
+              mode: "primary",
+              model: "local/alpha",
+              permissions: [
+                { action: "edit", resource: "*", effect: "allow" },
+                { action: "shell", resource: "*", effect: "allow" },
+              ],
+            },
+            reviewer: {
+              description: "Reviewer",
+              mode: "primary",
+              model: "local/beta",
+              permissions: [
+                { action: "edit", resource: "*", effect: "deny" },
+                { action: "shell", resource: "*", effect: "deny" },
+              ],
+            },
+          },
+        },
+        null,
+        2,
+      ),
+    )
+    await fs.writeFile(
+      path.join(project, ".opencode", "workflows", "permissions.yaml"),
+      `version: 1
+name: permissions
+entry: implement
+limits: { max_steps: 2, timeout_seconds: 120 }
+nodes:
+  implement: { agent: implementer, next: review }
+  review: { agent: reviewer, next: complete }
+`,
+    )
+
+    const server = await serve(project, home)
+    try {
+      await waitForWorkflow(server, "permissions")
+      const started = await route(server, "startRun", {
+        workflowID: "permissions",
+        objective: "verify native agent permissions",
+        requestID: "permissions-integration",
+      })
+      const runID = String(started.runID)
+
+      let run: Record<string, unknown> | undefined
+      for (let attempt = 0; attempt < 240; attempt++) {
+        const response = await route(server, "getRun", { runID })
+        run = response.run as Record<string, unknown>
+        if (["completed", "failed", "blocked", "cancelled"].includes(String(run.status))) break
+        await wait(250)
+      }
+      expect(String(run?.status), `${JSON.stringify(run)}\n${server.logs()}`).toBe("completed")
+      await expect(fs.readFile(path.join(project, "implementer.txt"), "utf8")).resolves.toBe("written by implementer")
+      await expect(fs.stat(path.join(project, "reviewer.txt"))).rejects.toMatchObject({ code: "ENOENT" })
+
+      const steps = run!.steps as Array<{ nodeID: string; sessionID: string }>
+      const implementStep = steps.find((step) => step.nodeID === "implement")!
+      const reviewStep = steps.find((step) => step.nodeID === "review")!
+      const client = OpenCode.make({ baseUrl: server.baseURL, headers: { authorization: server.authorization } })
+      for (const sessionID of [String(run!.runSessionID), implementStep.sessionID, reviewStep.sessionID]) {
+        expect((await client.session.get({ sessionID })).permissions).toBeUndefined()
+      }
+
+      const tools = async (sessionID: string) =>
+        (await client.session.context({ sessionID }))
+          .flatMap((message) => (message.type === "assistant" ? message.content : []))
+          .filter((content) => content.type === "tool")
+      const implementTools = await tools(implementStep.sessionID)
+      expect(implementTools.find((tool) => tool.name === "write")?.state.status).toBe("completed")
+      const shell = implementTools.find((tool) => tool.name === "shell")
+      expect(shell?.state.status).toBe("completed")
+      expect(JSON.stringify(shell?.state)).toContain("written by implementer")
+      const reviewWrite = (await tools(reviewStep.sessionID)).find((tool) => tool.name === "write")
+      expect(reviewWrite?.state.status).toBe("error")
     } finally {
       await server.stop().catch(() => undefined)
       mockProvider.closeAllConnections()

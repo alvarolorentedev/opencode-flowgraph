@@ -16,14 +16,6 @@ export type OpenCodePluginContext = Parameters<Parameters<typeof Plugin.define>[
 
 type ModelRef = { providerID: string; id: string; variant?: string }
 
-// The run-scope session groups a run and is never an implementation agent.
-// These native permissions keep a manual prompt from turning it into one.
-const RUN_SCOPE_PERMISSIONS = [
-  { action: "edit", resource: "*", effect: "deny" },
-  { action: "shell", resource: "*", effect: "deny" },
-  { action: "subagent", resource: "*", effect: "deny" },
-] as const
-
 function modelOption(value: unknown): ModelRef | undefined {
   if (typeof value === "string") {
     const [ref, variant] = value.split("#", 2)
@@ -188,7 +180,6 @@ export class OpenCodeAdapter implements HarnessAdapter {
       ...(input.ref === undefined ? {} : { id: input.ref as never }),
       title: input.title,
       metadata: input.metadata,
-      permissions: RUN_SCOPE_PERMISSIONS as never,
       ...(model === undefined ? {} : { model }),
     })
     this.verifyCreatedSession(session, input)
