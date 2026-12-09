@@ -101,7 +101,7 @@ bun run test:integration:pinned
 ```
 
 It installs `@opencode/cli@2.3.2`, verifies the binary version, enables both
-integration suites, and requires all nine tests to pass with no skips. One test
+integration suites, and requires all ten tests to pass with no skips. One test
 loads the plugin from the repository's `opencode.jsonc`. The suites use
 isolated local fixtures and a mock provider; no model credentials or paid
 inference are needed. The focused `test:smoke` and opt-in
@@ -115,7 +115,9 @@ Follow-up regression coverage: structural `list`/`validate` now walk referenced 
 
 **OpenCode 2.3.2 gate:** `@opencode/cli` 2.3.2 now loads plugins lazily, so the request that triggers loading can lose the race and return either `rpc.unavailable` or a `503` with `{"code":"service_starting"}`; a retry within the 20-second deadline succeeds. Both opt-in suites retry both transient responses and ignore OpenCode's parent-session subagent-completion turn. Where native agents must be registered, they wait for workflow validity first: the smoke suite waits for `sample` before asserting it, and the model-suite `startRun` calls wait for their workflow. The smoke lifecycle is human-only, so its runs need no agent wait. With those readiness waits, `OPENCODE_SMOKE=1 ...` → 2 passed and `OPENCODE_MODEL_INTEGRATION=1 ...` → 3 passed on 2.3.2. The waits do not skip or weaken assertions.
 
-**Parent-inference regression (2026-12-08):** OpenCode wakes a native parent after every child completion, so FlowGraph's run scope was inferring on the global default model. No supported OpenCode API disables that wake while keeping the parent link needed for grouping and conservative restart recovery. The OpenCode adapter now accepts an optional `coordinatorModel` for the run scope, denies `edit`, `shell`, and `subagent` there, and leaves node agents on their configured models. The model suite adds an explicit-agent workflow whose global default model fails; the run still completes with only the two agent models supplying node results. `OPENCODE_BIN=... OPENCODE_MODEL_INTEGRATION=1 bun x vitest run test/integration/opencode-model.test.ts` → 6 passed on 2.3.2. The pinned gate now expects nine passing integration tests.
+**Parent-inference regression (2026-12-08):** OpenCode wakes a native parent after every child completion, so FlowGraph's run scope was inferring on the global default model. No supported OpenCode API disables that wake while keeping the parent link needed for grouping and conservative restart recovery. The OpenCode adapter accepts an optional `coordinatorModel` for the run scope and leaves node agents on their configured models. The model suite adds an explicit-agent workflow whose global default model fails; the run still completes with only the two agent models supplying node results.
+
+**Run-scope permission regression (2026-12-09):** OpenCode V2 child sessions inherit their parent session's permission rules. FlowGraph's run scope denied `edit`, `shell`, and `subagent`, so every workflow node inherited those denies and implementers could not modify files or run shell commands. The adapter now creates the run scope without permission rules, preserving native parent/child grouping while each node keeps its selected agent's configured permissions and the host's policy. The model suite adds an implementer allowed to write and run shell commands and a reviewer denied both: the implementer's tools complete, the reviewer's write fails, and the run scope and node sessions carry no injected permissions. The pinned gate now expects ten passing integration tests.
 
 The adapter contract suite is reusable. `test/contract/harness-suite.ts` exports `describeHarnessContract`; a new adapter supplies a fixture factory and runs it without touching the core tests. `test/contract/harness-contract.test.ts` runs it on two `FakeHarness` capability variants, including a parentless-session variant, and includes capability-honesty and unknown-terminal recovery checks.
 
@@ -313,18 +315,18 @@ npm version patch --no-git-tag-version
 
 # 2. Commit the version bump and release notes
 git add package.json plugin.json .agents/plugins/marketplace.json src/version.ts \
-  README.md docs/development.md docs/releases/v2.0.0.md
-git commit -m "release: v2.0.0"
+  README.md docs/development.md docs/releases/v2.0.1.md
+git commit -m "release: v2.0.1"
 git push
 
 # 3. Tag and push the tag
-git tag v2.0.0
-git push origin v2.0.0
+git tag v2.0.1
+git push origin v2.0.1
 ```
 
 The tag must match `package.json`:
 
-- tag `v2.0.0` → version `2.0.0`
+- tag `v2.0.1` → version `2.0.1`
 
 The workflow runs typecheck and tests, builds and verifies the packed package,
 publishes with OIDC and automatic provenance, and creates a GitHub release. It
