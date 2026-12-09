@@ -190,7 +190,7 @@ nodes:
 description = "Fixture developer"
 developer_instructions = "Return a structured result."
 `)
-  const fakeCodex = path.join(staging, "codex-fixture")
+  const fakeCodex = path.join(staging, "codex-fixture.mjs")
   writeFileSync(fakeCodex, `#!/usr/bin/env node
 import readline from "node:readline"
 const rl = readline.createInterface({ input: process.stdin })
@@ -293,7 +293,7 @@ name: sample
 entry: developer
 limits: { max_steps: 3 }
 nodes:
-  developer: { agent: developer, routes: { done: complete, blocked: pause } }
+  developer: { agent: developer, routes: { done: complete, blocked: fail } }
 `,
   )
 

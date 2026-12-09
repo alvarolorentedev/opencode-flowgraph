@@ -19,6 +19,23 @@ describe("persisted state compatibility", () => {
     expect(summaryOf(parsed).usage.complete).toBeUndefined()
   })
 
+  it("loads historical workflow snapshots that still contain the pause terminal", () => {
+    const run = legacyRunRecord()
+    const snapshot = structuredClone(run.workflowSnapshot)
+    snapshot.nodes.reviewer = {
+      agent: "reviewer",
+      routes: { approved: "complete", blocked: "pause" },
+    }
+    snapshot.nodes.call = {
+      workflow: "child",
+      routes: { complete: "reviewer", pause: "fail" },
+    }
+    snapshot.nodes.fail = { agent: "developer", next: "complete" }
+    const parsed = RunRecordSchema.parse({ ...run, workflowSnapshot: snapshot })
+    expect(parsed.workflowSnapshot.nodes.reviewer).toMatchObject({ routes: { blocked: "pause" } })
+    expect(parsed.workflowSnapshot.nodes.call).toMatchObject({ routes: { pause: "fail" } })
+  })
+
   it("reads legacy steps without native audit IDs or turn accounting", () => {
     const parsed = StepRecordSchema.parse(legacyStepRecord())
     expect(parsed.usage.complete).toBeUndefined()

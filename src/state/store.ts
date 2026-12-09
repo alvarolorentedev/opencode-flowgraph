@@ -5,6 +5,7 @@ import {
   RunRecordSchema,
   StepRecordSchema,
   ReportRecordSchema,
+  normalizeLegacyRun,
   type RunHarness,
   type RunRecord,
   type StepRecord,
@@ -67,7 +68,8 @@ export class WorkflowStore {
   }
 
   async getRun(projectID: string, runID: string): Promise<RunRecord | undefined> {
-    return this.readSchema(StorageKeys.run(projectID, runID), RunRecordSchema)
+    const run = await this.readSchema(StorageKeys.run(projectID, runID), RunRecordSchema)
+    return run === undefined ? undefined : normalizeLegacyRun(run)
   }
 
   async getRunHarness(projectID: string, runID: string): Promise<RunHarness | undefined> {
@@ -88,10 +90,10 @@ export class WorkflowStore {
     return this.mutex.run(`run:${run.runID}`, async () => {
       const key = StorageKeys.run(run.project.id, run.runID)
       const existing = await this.readSchema(key, RunRecordSchema)
-      if (existing) return existing
+      if (existing) return normalizeLegacyRun(existing)
       const parsed = RunRecordSchema.parse(run)
       await this.storage.set(key, jsonClone(parsed))
-      return parsed
+      return normalizeLegacyRun(parsed)
     })
   }
 
@@ -105,21 +107,22 @@ export class WorkflowStore {
       const key = StorageKeys.run(projectID, runID)
       const current = await this.readSchema(key, RunRecordSchema)
       if (!current) throw new StateCorruptionError(key, `run ${runID} does not exist`)
-      if (expectedRevision !== null && current.revision !== expectedRevision) {
-        throw new RevisionConflictError(current.revision)
+      const normalized = normalizeLegacyRun(current)
+      if (expectedRevision !== null && normalized.revision !== expectedRevision) {
+        throw new RevisionConflictError(normalized.revision)
       }
-      const draft = structuredClone(current)
+      const draft = structuredClone(normalized)
       const result = mutate(draft) ?? draft
-      result.revision = current.revision + 1
+      result.revision = normalized.revision + 1
       result.updatedAt = this.now()
-      const parsed = RunRecordSchema.parse(result)
+      const parsed = RunRecordSchema.parse(normalizeLegacyRun(result))
       await this.storage.set(key, jsonClone(parsed))
       return parsed
     })
   }
 
   async putRun(run: RunRecord): Promise<RunRecord> {
-    const parsed = RunRecordSchema.parse(run)
+    const parsed = RunRecordSchema.parse(normalizeLegacyRun(run))
     await this.storage.set(StorageKeys.run(parsed.project.id, parsed.runID), jsonClone(parsed))
     return parsed
   }
@@ -130,7 +133,7 @@ export class WorkflowStore {
     for (const entry of entries.entries) {
       const parsed = RunRecordSchema.safeParse(entry.value)
       if (!parsed.success) throw new StateCorruptionError(entry.key, `stored run at ${entry.key} is invalid`)
-      runs.push(parsed.data)
+      runs.push(normalizeLegacyRun(parsed.data))
     }
     return runs.sort((a, b) => b.createdAt - a.createdAt || b.runID.localeCompare(a.runID))
   }

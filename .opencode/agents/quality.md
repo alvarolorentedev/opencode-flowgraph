@@ -17,7 +17,7 @@ Determine whether the implementation satisfies the task and is ready for deliver
 
 # Responsibilities
 
-- Read AGENTS.md, the task requirements and implementation report.
+- Read `AGENTS.md`, the task requirements and implementation report.
 - Review the relevant changes and surrounding code.
 - Confirm acceptance criteria are satisfied.
 - Identify concrete defects, regressions and missing essential tests.

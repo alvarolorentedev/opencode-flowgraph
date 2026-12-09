@@ -156,10 +156,24 @@ export class OpenCodeAdapter implements HarnessAdapter {
     return `ses_${randomUUID().replaceAll("-", "")}`
   }
 
-  private coordinatorModel(): ModelRef | undefined {
+  private async coordinatorModel(): Promise<ModelRef | undefined> {
     const model = modelOption(this.ctx.options.coordinatorModel)
-    if (model === undefined && this.ctx.options.coordinatorModel !== undefined) {
-      console.warn("flowgraph: coordinatorModel must be a provider/model string or a model object; ignoring it.")
+    if (model === undefined) {
+      if (this.ctx.options.coordinatorModel !== undefined) {
+        console.warn("flowgraph: coordinatorModel must be a provider/model string or a model object; ignoring it.")
+      }
+      return undefined
+    }
+    try {
+      const available = (await this.ctx.model.list()).data.some(
+        (candidate) => candidate.providerID === model.providerID && candidate.id === model.id,
+      )
+      if (!available) {
+        console.warn("flowgraph: coordinatorModel is not available; the run scope will use native model fallback.")
+        return undefined
+      }
+    } catch {
+      return undefined
     }
     return model
   }
@@ -169,7 +183,7 @@ export class OpenCodeAdapter implements HarnessAdapter {
     title: string
     metadata: Record<string, string>
   }): Promise<{ ref: SessionRef }> {
-    const model = this.coordinatorModel()
+    const model = await this.coordinatorModel()
     const session = await this.ctx.session.create({
       ...(input.ref === undefined ? {} : { id: input.ref as never }),
       title: input.title,

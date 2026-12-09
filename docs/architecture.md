@@ -25,6 +25,18 @@ Flowgraph is a workflow engine with a harness adapter. OpenCode is the reference
 
 The adapter must not decide transitions. It reports what happened; the core decides what happens next.
 
+## Terminal semantics
+
+Workflow definitions have exactly two terminal destinations: `complete` succeeds
+and `fail` records an unsuccessful workflow execution. `pause` is an execution
+lifecycle operation, not a workflow terminal. A successful agent step can route
+to `fail` without marking that step failed. Nested workflows expose their
+terminal through the caller's declared `complete` or `fail` route.
+
+Historical snapshots may still contain `pause`; they remain readable and a
+route pause is projected as `failed`, never as an intentional cancellation or a
+resumable pause. See [`operations.md`](operations.md#upgrading-to-flowgraph-20-terminal-semantics).
+
 ## Module layout
 
 ```text
@@ -46,6 +58,7 @@ src/
     report-intake.ts       Structured-result validation and persistence
     runner.ts              Scheduler, controls, recovery
     checkpoint.ts          Portable branch/call/join state machine
+    lifecycle.ts           Shared terminal, resumability, and control decisions
     prompts.ts             Bounded prompts; completion instruction is adapter-supplied
     results.ts             Portable usage merge and outcome assertion
     run-graph.ts           Structured observability and ownership-aware controls

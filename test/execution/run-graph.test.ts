@@ -59,7 +59,13 @@ describe("buildRunGraph", () => {
     })
     expect(graph.activeMermaidID).toBe(graph.mermaidNodes.find((node) => node.nodeID === "reviewer")?.mermaidID)
     expect(graph.edges.some((edge) => edge.from === "reviewer" && edge.to === "complete" && edge.terminal)).toBe(true)
-    expect(graph.controls).toEqual({ canPause: true, canResume: false, canRespond: false, canCancel: true })
+    expect(graph.controls).toEqual({
+      canPause: true,
+      canResume: false,
+      canRespond: false,
+      canCancel: true,
+      resumeRequiresConfirmation: false,
+    })
   })
 
   it("marks a paused next node", () => {
@@ -238,6 +244,18 @@ nodes:
     expect(graph.controls).toMatchObject({ canResume: false, canRespond: true })
   })
 
+  it("separates resume availability from retry confirmation", () => {
+    const run = makeRunRecord({
+      status: "blocked",
+      blocker: { type: "recovery", message: "retry requires confirmation", since: 1, nodeID: "developer" },
+    })
+    const graph = buildRunGraph(run)
+    expect(graph.controls).toMatchObject({
+      canResume: true,
+      resumeRequiresConfirmation: true,
+    })
+  })
+
   it("returns false controls and harness identity for a foreign run", () => {
     const run = makeRunRecord({ status: "running", currentNode: "developer" })
     const owned = buildRunGraph(run)
@@ -252,6 +270,7 @@ nodes:
       canResume: false,
       canRespond: false,
       canCancel: false,
+      resumeRequiresConfirmation: false,
     })
 
     const legacy = buildRunGraph(run, [], undefined, true)
@@ -263,6 +282,7 @@ nodes:
       canResume: false,
       canRespond: false,
       canCancel: false,
+      resumeRequiresConfirmation: false,
     })
   })
 

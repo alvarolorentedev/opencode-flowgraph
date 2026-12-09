@@ -1,5 +1,6 @@
 import type { RunGraphOutput } from "../../contract.js"
 import type { RunSummary } from "../../state/types.js"
+import { isTerminalStatus } from "../../execution/lifecycle.js"
 import { renderRunGraphDiagram, type DiagramLine } from "../../ui/graph.js"
 import { PLUGIN_VERSION } from "../../version.js"
 
@@ -120,11 +121,9 @@ export function graphSnapshot(graph: RunGraphOutput): GraphSnapshot {
   }
 }
 
-const ACTIVE_RUN_STATUSES = new Set(["running", "pausing", "blocked", "paused"])
-
 export async function latestRunID(api: { listRuns(): Promise<RunSummary[]> }): Promise<string | undefined> {
   const runs = await api.listRuns()
-  const active = runs.filter((run) => ACTIVE_RUN_STATUSES.has(run.status))
+  const active = runs.filter((run) => !isTerminalStatus(run.status))
   const pool = active.length > 0 ? active : runs
   return [...pool].sort((a, b) => b.updatedAt - a.updatedAt)[0]?.runID
 }
@@ -361,7 +360,8 @@ const GRAPH_VIEW_TEMPLATE = String.raw`<!doctype html>
   }
   function terminalLabel(id) {
     if (id === "complete") return "Complete";
-    if (id === "pause") return "Pause";
+    if (id === "fail") return "Failed";
+    if (id === "pause") return "Failed (legacy pause)";
     return id;
   }
   function clip(value, max) {
@@ -400,9 +400,11 @@ const GRAPH_VIEW_TEMPLATE = String.raw`<!doctype html>
       if (!edge.terminal || !edge.to || byID.has(edge.to)) continue;
       var terminalState = edge.to === "complete" && payload.status === "completed"
         ? "completed"
-        : edge.to === "pause" && (payload.status === "paused" || payload.status === "blocked")
-          ? "paused"
-          : "pending";
+        : (edge.to === "fail" || edge.to === "pause") && payload.status === "failed"
+          ? "failed"
+          : edge.to === "pause" && payload.status === "paused"
+            ? "paused"
+            : "pending";
       var terminal = {
         id: edge.to,
         label: terminalLabel(edge.to),
@@ -584,7 +586,7 @@ const GRAPH_VIEW_TEMPLATE = String.raw`<!doctype html>
     for (var nodeIndex = 0; nodeIndex < layout.nodes.length; nodeIndex++) {
       var node = layout.nodes[nodeIndex];
       var group = svgElement("g", {
-        class: "node state-" + node.state + (node.sub ? " has-sub" : "") + (node.id === "complete" || node.id === "pause" ? " terminal" : "")
+        class: "node state-" + node.state + (node.sub ? " has-sub" : "") + (node.id === "complete" || node.id === "fail" || node.id === "pause" ? " terminal" : "")
       });
       var title = svgElement("title");
       title.textContent = node.label + (node.sub ? " · " + node.sub : "") + " · " + node.state;

@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process"
 import { createInterface } from "node:readline"
+import { PLUGIN_VERSION } from "../../version.js"
 
 type Message = Record<string, any>
 
@@ -128,7 +129,7 @@ export function startAppServer(input: {
     },
     async initialize() {
       const result = await this.send("initialize", {
-        clientInfo: { name: "flowgraph", title: "FlowGraph", version: "1.3.3" },
+        clientInfo: { name: "flowgraph", title: "FlowGraph", version: PLUGIN_VERSION },
       capabilities: { experimentalApi: true, requiredHumanApproval: true },
       })
       child.stdin.write(`${JSON.stringify({ method: "initialized", params: {} })}\n`)

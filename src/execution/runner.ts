@@ -21,7 +21,8 @@ import type { ActiveStep, Blocker, Branch, FailureInfo, PermissionSummary, RunRe
 import { RunOwnershipError, type RunLock, type RunLockManager } from "../state/concurrency.js"
 import { runHarnessAccess, type ExecutionSnapshot, type HarnessAdapter } from "./harness.js"
 import type { InvocationRegistry } from "./report-intake.js"
-import { activeSteps, advance, blockersOf, definitionOf, executionBudget, executionElapsed, FrontierLimitError, initialize, MAX_WALL_TIME_MS, nodeBudget, projectCheckpoint, RepeatedTransitionError, reviewGateID, trackTransition } from "./checkpoint.js"
+import { activeSteps, advance, blockersOf, definitionOf, executionBudget, executionElapsed, FrontierLimitError, initialize, MAX_WALL_TIME_MS, nodeBudget, projectCheckpoint, RepeatedTransitionError, reservedSnapshotNodeConflict, reviewGateID, trackTransition } from "./checkpoint.js"
+import { isTerminalStatus } from "./lifecycle.js"
 
 const OBSERVATION_MS = 5_000
 const NATIVE_REQUEST_MS = 20_000
@@ -130,9 +131,8 @@ type Observation =
   | { type: "timeout" }
   | { type: "blocked"; blocker: Blocker; observation?: NativeObservation }
 
-const TERMINAL = new Set<RunStatus>(["completed", "failed", "cancelled"])
-const owners = new Map<string, OwnedRun>()
 const gate = new KeyedMutex()
+const owners = new Map<string, OwnedRun>()
 
 function ownershipKey(run: RunRecord): string {
   return JSON.stringify([run.project.id, run.project.canonical, run.runID])
@@ -165,15 +165,10 @@ function emptyAudit(): StepRecord["audit"] {
   return { toolCalls: [], mutatingToolCalls: 0 }
 }
 
-function stepRecord(
-  run: RunRecord,
-  active: ActiveStep,
-  observation?: NativeObservation,
-  _terminal = false,
-  existing?: StepRecord,
-): StepRecord {
-  const { stepID, stepIndex, nodeID, workflowID, callPath, agentID, sessionID, promptMessageID, attempt, startedAt } = active
-  const observedAudit = observation?.audit
+function mergedAccounting(
+  existing: StepRecord | undefined,
+  observation: NativeObservation | undefined,
+): Pick<StepRecord, "usage" | "audit" | "turnAccounting"> {
   const turnAccounting = mergeTurnAccounting(existing?.turnAccounting ?? [], observation?.turnAccounting ?? [])
   const hasObservedTurns = observation?.turnAccounting !== undefined && turnAccounting.length > 0
   const observedUsage = hasObservedTurns ? usageFromTurnAccounting(turnAccounting) : observation?.usage
@@ -183,11 +178,25 @@ function stepRecord(
       ? observedUsage
       : reconcileUsage(existing.usage, observedUsage)
   return {
+    usage,
+    audit: observation?.audit === undefined
+      ? existing?.audit ?? emptyAudit()
+      : mergeAudit(existing?.audit ?? emptyAudit(), observation.audit),
+    ...(turnAccounting.length === 0 ? {} : { turnAccounting }),
+  }
+}
+
+function stepRecord(
+  run: RunRecord,
+  active: ActiveStep,
+  observation?: NativeObservation,
+  existing?: StepRecord,
+): StepRecord {
+  const { stepID, stepIndex, nodeID, workflowID, callPath, agentID, sessionID, promptMessageID, attempt, startedAt } = active
+  return {
     schemaVersion: 1, runID: run.runID, stepID, seq: stepIndex, nodeID, workflowID, callPath,
     agentID, sessionID, promptMessageID, attempt, startedAt, status: "running",
-    audit: mergeAudit(existing?.audit ?? emptyAudit(), observedAudit ?? emptyAudit()),
-    usage,
-    ...(turnAccounting.length === 0 ? {} : { turnAccounting }),
+    ...mergedAccounting(existing, observation),
   }
 }
 
@@ -213,19 +222,7 @@ function isTemporary(error: unknown): boolean {
 
 function mergeAccounting(existing: StepRecord, observation: NativeObservation | undefined): StepRecord {
   if (observation === undefined) return existing
-  const turnAccounting = mergeTurnAccounting(existing.turnAccounting ?? [], observation.turnAccounting ?? [])
-  const hasObservedTurns = observation.turnAccounting !== undefined && turnAccounting.length > 0
-  const observedUsage = hasObservedTurns ? usageFromTurnAccounting(turnAccounting) : observation.usage
-  return {
-    ...existing,
-    usage: observedUsage === undefined
-      ? existing.usage
-      : hasObservedTurns
-        ? observedUsage
-        : reconcileUsage(existing.usage, observedUsage),
-    audit: observation.audit === undefined ? existing.audit : mergeAudit(existing.audit, observation.audit),
-    ...(turnAccounting.length === 0 ? {} : { turnAccounting }),
-  }
+  return { ...existing, ...mergedAccounting(existing, observation) }
 }
 
 
@@ -362,7 +359,7 @@ export class WorkflowRunner {
   private canFinalizeRunScope(run: RunRecord): boolean {
     if (!run.runSessionID || activeSteps(run).length > 0) return false
     const blockers = blockersOf(run)
-    return TERMINAL.has(run.status) || run.status === "paused" ||
+    return isTerminalStatus(run.status) || run.status === "paused" ||
       (run.status === "blocked" && blockers.length > 0 &&
         blockers.every((blocker) => blocker.type === "human_input" || blocker.type === "recovery") &&
         !run.execution?.branches.some((branch) => branch.retryAt !== undefined))
@@ -390,8 +387,16 @@ export class WorkflowRunner {
       if (owners.has(key)) return
       const run = await this.requireRun(projectID, runID)
       await this.assertHarness(run)
-      if ((run.status === "paused" && (run.pause?.reason === "route" || !checkRunDeadline(run, this.now()))) ||
-          (TERMINAL.has(run.status) && activeSteps(run).length === 0)) return
+      const conflict = reservedSnapshotNodeConflict(run)
+      if (!isTerminalStatus(run.status) && conflict !== undefined) {
+        await this.fail(run, {
+          code: "invalid_workflow_snapshot",
+          message: `workflow snapshot uses reserved node id "${conflict}"; rename the node and start a new run`,
+        })
+        return
+      }
+      if ((run.status === "paused" && !checkRunDeadline(run, this.now())) ||
+          (isTerminalStatus(run.status) && activeSteps(run).length === 0)) return
       const owner = await this.claim(key, run)
       this.launch(key, owner, run, options.recovery === true)
     })
@@ -402,7 +407,7 @@ export class WorkflowRunner {
       if (owner.controller.signal.aborted) return
       await gate.run(key, async () => {
         const current = await this.requireRun(run.project.id, run.runID)
-        if (TERMINAL.has(current.status)) return
+        if (isTerminalStatus(current.status)) return
         const failure: FailureInfo = error instanceof FrontierLimitError
           ? this.stepLimit(current)
           : error instanceof RepeatedTransitionError
@@ -424,7 +429,7 @@ export class WorkflowRunner {
     await gate.run(key, async () => {
       if (signal.aborted) return
       let run = await this.requireRun(projectID, runID)
-      if (TERMINAL.has(run.status)) {
+      if (isTerminalStatus(run.status)) {
         for (const branch of initialize(run).branches) {
           if (branch.active && branch.active.phase !== "creating") this.register(run, branch, branch.active)
         }
@@ -450,7 +455,7 @@ export class WorkflowRunner {
       const run = await gate.run(key, async () => {
         let run = await this.requireRun(projectID, runID)
         if (signal.aborted) return run
-        if (TERMINAL.has(run.status)) {
+        if (isTerminalStatus(run.status)) {
           const unresolved = activeSteps(run)
           if (unresolved.length > 0 && (!unresolved.every((step) => step.stopRequestedAt !== undefined &&
               this.now() - step.stopRequestedAt >= STOP_RECONCILIATION_MS) || firstCleanup)) {
@@ -513,7 +518,7 @@ export class WorkflowRunner {
         return run
       })
       if (signal.aborted || run.status === "paused") return
-      if (TERMINAL.has(run.status)) {
+      if (isTerminalStatus(run.status)) {
         if (activeSteps(run).every((step) => step.stopRequestedAt !== undefined &&
             this.now() - step.stopRequestedAt >= STOP_RECONCILIATION_MS)) return
         await sleep(this.options.pollIntervalMs, undefined, { signal, ref: false }).catch(() => undefined)
@@ -542,7 +547,7 @@ export class WorkflowRunner {
           for (const item of observations) {
             if (signal.aborted) break
             const current = await this.requireRun(projectID, runID)
-            if (TERMINAL.has(current.status) || current.status === "paused") break
+            if (isTerminalStatus(current.status) || current.status === "paused") break
             const latest = current.execution!.branches.find((branch) => branch.id === item.branchID)
             if (latest?.active?.stepID !== item.active.stepID ||
                 latest.active.promptMessageID !== item.active.promptMessageID) continue
@@ -1032,7 +1037,7 @@ export class WorkflowRunner {
       case "correction": {
         if (checkRunDeadline(run, this.now())) return
         const existing = await this.store.getStep(projectID, run.runID, active.stepID)
-        const previous = stepRecord(run, active, observation.observation, false, existing)
+        const previous = stepRecord(run, active, observation.observation, existing)
         await this.store.putStep(projectID, { ...previous, status: "running" })
         const correcting: ActiveStep = {
           ...active, phase: "prompting", promptMessageID: newMessageID(this.now()), resultAttempts: active.resultAttempts + 1,
@@ -1058,7 +1063,7 @@ export class WorkflowRunner {
         if (observation.observation !== undefined) {
           const existing = await this.store.getStep(projectID, run.runID, active.stepID)
           const step: StepRecord = {
-            ...stepRecord(run, active, observation.observation, true, existing),
+            ...stepRecord(run, active, observation.observation, existing),
             status: "failed",
             error: observation.failure,
             completedAt: this.now(),
@@ -1097,7 +1102,7 @@ export class WorkflowRunner {
           if (report?.sessionID === active.sessionID) {
             const existing = await this.store.getStep(projectID, run.runID, active.stepID)
             const step = {
-              ...stepRecord(run, active, snapshot, true, existing),
+              ...stepRecord(run, active, snapshot, existing),
               status: "completed" as const,
               result: report.result,
               nativeOutcome: "succeeded" as const,
@@ -1127,7 +1132,7 @@ export class WorkflowRunner {
           if (permissions.state === "pending") return
           const existing = await this.store.getStep(projectID, run.runID, active.stepID)
           const step: StepRecord = {
-            ...stepRecord(run, active, snapshot, true, existing),
+            ...stepRecord(run, active, snapshot, existing),
             status: "abandoned", completedAt: this.now(),
           }
           await this.store.putStep(projectID, step)
@@ -1157,7 +1162,7 @@ export class WorkflowRunner {
       case "blocked": {
         const existing = await this.store.getStep(projectID, run.runID, active.stepID)
         const step: StepRecord = {
-          ...stepRecord(run, active, observation.observation, true, existing),
+          ...stepRecord(run, active, observation.observation, existing),
           completedAt: existing?.completedAt ?? this.now(),
           status: observation.blocker.type === "node_interrupted" ? "interrupted" : "ambiguous",
         }
@@ -1186,18 +1191,9 @@ export class WorkflowRunner {
 
   private async complete(run: RunRecord, branch: Branch, active: ActiveStep, observation: Extract<Observation, { type: "completed" }>): Promise<void> {
     const existing = await this.store.getStep(run.project.id, run.runID, active.stepID)
-    let step = observation.step
-    if (existing !== undefined) {
-      const turnAccounting = mergeTurnAccounting(existing.turnAccounting ?? [], observation.step.turnAccounting ?? [])
-      step = {
-        ...observation.step,
-        usage: observation.step.turnAccounting !== undefined && turnAccounting.length > 0
-          ? usageFromTurnAccounting(turnAccounting)
-          : reconcileUsage(existing.usage, observation.step.usage),
-        audit: mergeAudit(existing.audit, observation.step.audit),
-        ...(turnAccounting.length === 0 ? {} : { turnAccounting }),
-      }
-    }
+    const step = existing === undefined
+      ? observation.step
+      : { ...observation.step, ...mergedAccounting(existing, observation.step) }
     const { result } = step
     const workflow = definitionOf(run, branch.workflowID)
     const deadline = checkRunDeadline(run, this.now())
@@ -1250,6 +1246,14 @@ export class WorkflowRunner {
     try {
       if (count > maxRepeatTransitions) throw new RepeatedTransitionError(step.nodeID)
       advance(draft, this.now(), false)
+      if (draft.status === "failed" && draft.failure?.code === "workflow_failed") {
+        draft.failure = {
+          code: "workflow_failed",
+          message: (step.result.summary || draft.failure.message).slice(0, 1_000),
+          nodeID: step.nodeID,
+          stepID: step.stepID,
+        }
+      }
     } catch (error) {
       if (!(error instanceof RepeatedTransitionError)) throw error
       draft.status = "failed"
@@ -1300,7 +1304,7 @@ export class WorkflowRunner {
       const report = await this.store.getReport(run.project.id, run.runID, step.stepID)
       const completed = observation?.state === "succeeded" && report?.sessionID === step.sessionID
       const failure = run.failure?.stepID === step.stepID ? run.failure : undefined
-      const merged = stepRecord(run, step, observation, true, existing)
+      const merged = stepRecord(run, step, observation, existing)
       let blocker: Blocker | undefined
       let record: StepRecord
       if (completed) {
@@ -1426,10 +1430,7 @@ export class WorkflowRunner {
           }
         }
       }
-      draft.activeStep = activeSteps(draft)[0] ?? null
-      draft.blocker = blockersOf(draft)[0] ?? null
-      draft.pendingPermissions = draft.execution?.branches.flatMap((branch) => branch.permissions ?? []) ?? []
-      draft.nextNode = null
+      projectCheckpoint(draft, this.now())
     })
   }
 
@@ -1470,7 +1471,7 @@ export class WorkflowRunner {
     return this.control(projectID, runID, expectedRevision, requestID, async (runner, run, key, owner) => {
       const updated = await runner.update(run, (draft) => {
         draft.recentControlRequests[requestID] = { operation: "pause", at: runner.now(), revision: draft.revision + 1 }
-        if (TERMINAL.has(draft.status) || draft.status === "paused") return
+        if (isTerminalStatus(draft.status) || draft.status === "paused") return
         initialize(draft)
         draft.status = "pausing"
         projectCheckpoint(draft, runner.now())
@@ -1489,7 +1490,7 @@ export class WorkflowRunner {
 
   async resume(projectID: string, runID: string, expectedRevision: number, requestID: string, confirmRetry: boolean): Promise<RunRecord> {
     return this.control(projectID, runID, expectedRevision, requestID, async (runner, run, key, owner) => {
-      if (TERMINAL.has(run.status) || run.pause?.reason === "route") {
+      if (isTerminalStatus(run.status)) {
         throw new NotResumableError(`a ${run.status} run cannot be resumed`)
       }
       if (runner.now() >= run.startedAt + MAX_WALL_TIME_MS) return runner.fail(run, checkRunDeadline(run, runner.now())!)
@@ -1548,7 +1549,7 @@ export class WorkflowRunner {
         const report = await runner.store.getReport(projectID, run.runID, active.stepID)
         const background = snapshot === undefined ? undefined : runner.backgroundBlocker(snapshot, active)
         if (background !== undefined) {
-          const merged = stepRecord(run, active, snapshot, true, saved)
+          const merged = stepRecord(run, active, snapshot, saved)
           const record: StepRecord = saved !== undefined && saved.status !== "running"
             ? mergeAccounting(saved, snapshot)
             : { ...merged, status: "ambiguous", error: {
@@ -1589,7 +1590,7 @@ export class WorkflowRunner {
         }
         outcomes.push({
           branch,
-          record: { ...stepRecord(run, active, snapshot, true, saved), status: "abandoned" as const, completedAt: runner.now() },
+          record: { ...stepRecord(run, active, snapshot, saved), status: "abandoned" as const, completedAt: runner.now() },
         })
       }
       const records = outcomes.flatMap((outcome) => outcome.record ? [outcome.record] : [])
@@ -1650,7 +1651,7 @@ export class WorkflowRunner {
     decision: HumanDecision,
   ): Promise<RunRecord> {
     return this.control(projectID, runID, expectedRevision, requestID, async (runner, run, key, owner) => {
-      if (TERMINAL.has(run.status) || run.status === "paused" || run.status === "pausing") {
+      if (isTerminalStatus(run.status) || run.status === "paused" || run.status === "pausing") {
         throw new NotResumableError(`a ${run.status} run cannot accept a human decision`)
       }
       const deadline = checkRunDeadline(run, runner.now())
@@ -1739,7 +1740,7 @@ export class WorkflowRunner {
     return this.control(projectID, runID, expectedRevision, requestID, async (runner, run, key, owner) => {
       const updated = await runner.update(run, (draft) => {
         draft.recentControlRequests[requestID] = { operation: "cancel", at: runner.now(), revision: draft.revision + 1 }
-        if (TERMINAL.has(draft.status)) return
+        if (isTerminalStatus(draft.status)) return
         initialize(draft)
         draft.status = "cancelled"
         draft.cancel = { requestedAt: runner.now(), interruptAccepted: false }
@@ -1780,7 +1781,7 @@ export class WorkflowRunner {
     const run = await this.requireRun(saved.project.id, saved.runID)
     this.watchPausedDeadline(run)
     if (this.canFinalizeRunScope(run)) await this.reconcileRunScope(run)
-    if (!TERMINAL.has(run.status) || activeSteps(run).length > 0) {
+    if (!isTerminalStatus(run.status) || activeSteps(run).length > 0) {
       await this.start(run.project.id, run.runID, { recovery: true })
     }
   }

@@ -1,5 +1,5 @@
-import type { ActiveStep, Blocker, Branch, RunRecord } from "../state/types.js"
-import { isTerminal, type WorkflowDefinition } from "../workflow/schema.js"
+import type { ActiveStep, Blocker, Branch, FailureInfo, RunRecord } from "../state/types.js"
+import { isReservedNodeId, isTerminal, type WorkflowDefinition } from "../workflow/schema.js"
 import { sha256 } from "../util/hash.js"
 
 export const MAX_WALL_TIME_MS = 7 * 24 * 60 * 60 * 1_000
@@ -42,6 +42,39 @@ export function blockersOf(run: RunRecord): Blocker[] {
 
 export function displayNode(step: { nodeID: string; callPath?: string[] | undefined }): string {
   return step.callPath?.[0] ?? step.nodeID
+}
+
+export function terminalFailure(run: RunRecord, branch: Branch, terminal: "fail" | "pause"): FailureInfo {
+  const lastID = branch.previous.at(-1)
+  const step = lastID === undefined ? undefined : run.steps.find((item) => item.stepID === lastID)
+  const nodeID = step?.nodeID ?? branch.nodeID
+  const message = terminal === "pause"
+    ? `Workflow reached the legacy pause terminal after node "${nodeID}"; it is treated as a failure`
+    : step?.outcome === undefined
+      ? `Workflow failed at node "${nodeID}"`
+      : `Workflow failed at node "${nodeID}" with outcome "${step.outcome}"`
+  return {
+    code: "workflow_failed",
+    message: message.slice(0, 1_000),
+    nodeID,
+    ...(step === undefined ? {} : { stepID: step.stepID }),
+  }
+}
+
+/**
+ * A historical snapshot may predate `fail` becoming a reserved terminal name.
+ * Never reinterpret such a node as a terminal; surface the conflict instead.
+ */
+export function reservedSnapshotNodeConflict(run: RunRecord): string | undefined {
+  for (const [workflowID, definition] of [
+    [run.workflowID, run.workflowSnapshot] as const,
+    ...Object.entries(run.workflowDependencies ?? {}).map(([id, dependency]) => [id, dependency.definition] as const),
+  ]) {
+    for (const nodeID of Object.keys(definition.nodes)) {
+      if (isReservedNodeId(nodeID)) return `${workflowID}:${nodeID}`
+    }
+  }
+  return undefined
 }
 
 export function initialize(run: RunRecord) {
@@ -137,8 +170,9 @@ export function advance(run: RunRecord, now: number, admit: boolean): void {
       if (frame) {
         const caller = definitionOf(run, frame.workflowID).nodes[frame.nodeID]
         if (!caller || !("workflow" in caller)) throw new Error("missing caller in workflow snapshot")
-        const outcome = branch.nodeID
-        const target = caller.routes[outcome]
+        const outcome = branch.nodeID === "complete" ? "complete" : "fail"
+        const target = caller.routes[outcome] ?? (outcome === "fail" ? caller.routes.pause : undefined)
+        if (target === undefined) throw new Error(`called workflow has no "${outcome}" route at "${frame.nodeID}"`)
         branch.workflowID = frame.workflowID
         branch.nodeID = target
         branch.repeat = frame.repeat
@@ -156,8 +190,9 @@ export function advance(run: RunRecord, now: number, admit: boolean): void {
         run.status = "completed"
         run.completedAt = now
       } else {
-        run.status = "paused"
-        run.pause = { reason: "route", requestedAt: now }
+        run.status = "failed"
+        run.failure = terminalFailure(run, branch, branch.nodeID)
+        run.completedAt = now
       }
       break
     }

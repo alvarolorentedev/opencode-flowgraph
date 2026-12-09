@@ -410,6 +410,30 @@ export const RunDetailSchema = z
   .strict()
 export type RunDetail = z.infer<typeof RunDetailSchema>
 
+/**
+ * Historical route pauses were terminal but are no longer workflow outcomes.
+ * Project them as failed without rewriting the saved snapshot or deleting evidence.
+ */
+export function normalizeLegacyRun(run: RunRecord): RunRecord {
+  if (run.status !== "paused") return run
+  const reason = run.pause?.reason
+  if (reason !== "route" && reason !== "no_progress") return run
+  const last = run.lastStep ?? run.steps.at(-1)
+  return {
+    ...run,
+    status: "failed",
+    failure: run.failure ?? {
+      code: "workflow_failed",
+      message: "Legacy terminal pause is treated as an unsuccessful workflow execution",
+      ...(last === undefined
+        ? run.currentNode === null ? {} : { nodeID: run.currentNode }
+        : { nodeID: last.nodeID, stepID: last.stepID }),
+    },
+    pause: null,
+    completedAt: run.completedAt ?? run.updatedAt,
+  }
+}
+
 export function summaryOf(run: RunRecord): RunSummary {
   return {
     runID: run.runID,

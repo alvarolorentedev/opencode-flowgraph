@@ -64,7 +64,7 @@ Add FlowGraph to the existing `plugins` array in your project's `opencode.jsonc`
 }
 ```
 
-These examples target `@alvarolorentedev/opencode-flowgraph@1.3.3`; omit the version suffix to follow the latest release.
+These examples target `@alvarolorentedev/opencode-flowgraph@2.0.0`; omit the version suffix to follow the latest release.
 
 **2. Define your agents**
 
@@ -123,7 +123,7 @@ nodes:
     routes:
       approved: signoff
       changes_requested: developer
-      blocked: pause
+      blocked: fail
 
   signoff:
     human: true
@@ -133,7 +133,7 @@ nodes:
       rejected: developer
 ```
 
-The developer implements, the reviewer sends back findings, and you decide when the work is ready. Save the file with the same name as the workflow. [More workflow examples](https://github.com/alvarolorentedev/opencode-flowgraph/tree/main/examples).
+The developer implements, the reviewer sends back findings, and you decide when the work is ready. `complete` succeeds; `fail` records an unsuccessful workflow. Outcome names stay workflow-owned; the destination determines the lifecycle result. Save the file with the same name as the workflow. [More workflow examples](https://github.com/alvarolorentedev/opencode-flowgraph/tree/main/examples).
 
 **4. Run it**
 
@@ -157,7 +157,7 @@ Restart OpenCode in your project and enter:
 Register the marketplace in Terminal:
 
 ```bash
-codex plugin marketplace add alvarolorentedev/opencode-flowgraph --ref v1.3.3
+codex plugin marketplace add alvarolorentedev/opencode-flowgraph --ref v2.0.0
 ```
 
 Open **Codex Desktop → Plugins Directory → FlowGraph Alpha → FlowGraph → Install**. Open a trusted project and ask:

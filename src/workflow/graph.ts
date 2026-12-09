@@ -1,4 +1,4 @@
-import { isReservedNodeId, isTerminal, type Terminal, type WorkflowDefinition } from "./schema.js"
+import { isReservedNodeId, isTerminal, type TerminalTarget, type WorkflowDefinition } from "./schema.js"
 
 export type Diagnostic = {
   path: string
@@ -27,8 +27,15 @@ export type WorkflowGraph = {
   workflowId: string
   entry: string
   nodes: Record<string, GraphNode>
-  terminals: Record<Terminal, boolean>
+  terminals: Record<TerminalTarget, boolean>
   warnings: string[]
+}
+
+export function terminalLabel(target: string): string {
+  if (target === "complete") return "Complete"
+  if (target === "fail") return "Failed"
+  if (target === "pause") return "Failed (legacy pause)"
+  return target
 }
 
 export function humanizeNodeId(id: string): string {
@@ -40,7 +47,7 @@ export function humanizeNodeId(id: string): string {
 }
 
 export function buildGraph(workflow: WorkflowDefinition): WorkflowGraph {
-  const terminals: Record<Terminal, boolean> = { complete: false, pause: false }
+  const terminals: Record<TerminalTarget, boolean> = { complete: false, fail: false, pause: false }
   const nodes: Record<string, GraphNode> = {}
 
   for (const [id, node] of Object.entries(workflow.nodes)) {
@@ -49,12 +56,12 @@ export function buildGraph(workflow: WorkflowDefinition): WorkflowGraph {
       for (const target of node.fork) edges.push({ kind: "fork", target, terminal: false })
     } else if ("next" in node && node.next !== undefined) {
       const terminal = isTerminal(node.next)
-      if (terminal) terminals[node.next as Terminal] = true
+      if (terminal) terminals[node.next as TerminalTarget] = true
       edges.push({ kind: "next", target: node.next, terminal })
     } else {
       for (const [outcome, target] of Object.entries(node.routes ?? {}).sort(([a], [b]) => a.localeCompare(b))) {
         const terminal = isTerminal(target)
-        if (terminal) terminals[target as Terminal] = true
+        if (terminal) terminals[target as TerminalTarget] = true
         edges.push({ kind: "route", outcome, target, terminal })
       }
     }
@@ -89,8 +96,8 @@ export function reachableNodes(graph: WorkflowGraph): Set<string> {
   return seen
 }
 
-export function terminalReachable(graph: WorkflowGraph): Set<Terminal> {
-  const reachable = new Set<Terminal>()
+export function terminalReachable(graph: WorkflowGraph): Set<TerminalTarget> {
+  const reachable = new Set<TerminalTarget>()
   const seen = new Set<string>()
   const queue = [graph.entry]
   while (queue.length > 0) {
@@ -98,11 +105,59 @@ export function terminalReachable(graph: WorkflowGraph): Set<Terminal> {
     if (seen.has(id) || !Object.hasOwn(graph.nodes, id)) continue
     seen.add(id)
     for (const edge of graph.nodes[id]!.edges) {
-      if (edge.terminal) reachable.add(edge.target as Terminal)
+      if (edge.terminal) reachable.add(edge.target as TerminalTarget)
       else queue.push(edge.target)
     }
   }
   return reachable
+}
+
+/**
+ * Structure that old snapshots may still contain. New authoring rejects it so
+ * `pause` cannot remain a workflow terminal.
+ */
+export function legacyTerminalDiagnostics(workflow: WorkflowDefinition): Diagnostic[] {
+  const errors: Diagnostic[] = []
+  for (const [id, node] of Object.entries(workflow.nodes)) {
+    if ("next" in node && node.next !== undefined) {
+      if (node.next === "pause") {
+        errors.push({
+          path: `nodes.${id}.next`,
+          message: 'terminal target "pause" is no longer supported; route to "fail"',
+          code: "legacy_terminal_pause",
+        })
+      }
+      continue
+    }
+    if ("workflow" in node) {
+      if (node.routes.pause !== undefined) {
+        errors.push({
+          path: `nodes.${id}.routes.pause`,
+          message: 'call-node outcome "pause" is no longer supported; declare "fail" for an unsuccessful child workflow',
+          code: "legacy_call_route_pause",
+        })
+      }
+      if (node.routes.fail === undefined) {
+        errors.push({
+          path: `nodes.${id}.routes.fail`,
+          message: 'call nodes must declare "complete" and "fail" routes',
+          code: "call_route_fail_required",
+        })
+      }
+      continue
+    }
+    if ("fork" in node) continue
+    for (const [outcome, target] of Object.entries(node.routes ?? {})) {
+      if (target === "pause") {
+        errors.push({
+          path: `nodes.${id}.routes.${outcome}`,
+          message: 'terminal target "pause" is no longer supported; route to "fail"',
+          code: "legacy_terminal_pause",
+        })
+      }
+    }
+  }
+  return errors
 }
 
 export function validateGraph(workflow: WorkflowDefinition, graph: WorkflowGraph): {
@@ -111,6 +166,7 @@ export function validateGraph(workflow: WorkflowDefinition, graph: WorkflowGraph
 } {
   const errors: Diagnostic[] = []
   const warnings: string[] = []
+  errors.push(...legacyTerminalDiagnostics(workflow))
 
   if (!Object.hasOwn(workflow.nodes, workflow.entry)) {
     errors.push({ path: "entry", message: `entry node "${workflow.entry}" does not exist`, code: "missing_entry" })

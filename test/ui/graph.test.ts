@@ -25,7 +25,7 @@ nodes:
     routes:
       approved: complete
       changes_requested: developer
-      blocked: pause
+      blocked: fail
 `
 
 const productSource = `version: 1
@@ -43,7 +43,7 @@ nodes:
     routes:
       ready: developer
       needs_clarification: po
-      blocked: pause
+      blocked: fail
   developer:
     agent: developer
     next: tester
@@ -52,7 +52,7 @@ nodes:
     routes:
       passed: complete
       failed: developer
-      blocked: pause
+      blocked: fail
 `
 
 const selfSource = `version: 1
@@ -183,7 +183,7 @@ describe("renderRunGraphDiagram", () => {
     expect(output).toContain("changes requested")
     expect(output).toContain("blocked")
     expect(output).toContain("○ Complete")
-    expect(output).toContain("○ Pause")
+    expect(output).toContain("○ Failed")
     expect(output).toContain("▼")
     expect(diagram(result).width).toBeLessThanOrEqual(80)
     expect(diagram(result).height).toBeLessThanOrEqual(40)

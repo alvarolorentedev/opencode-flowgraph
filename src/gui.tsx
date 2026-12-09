@@ -291,8 +291,7 @@ function WorkflowGraphPanel(props: {
   const resume = async () => {
     const value = graph()
     if (!value || readOnlyRun(value)) return
-    const confirm = value.blockers?.some((blocker) =>
-      blocker.type !== "permission" && blocker.type !== "human_input") ?? value.status === "blocked"
+    const confirm = value.controls.resumeRequiresConfirmation
     if (confirm) {
       const ok = await ctx.dialogs.confirm({
         title: "Retry ambiguous workflow steps?",
@@ -432,7 +431,7 @@ function WorkflowGraphPanel(props: {
                   {(failure) => (
                     <div class="awf-graph-error">
                       Failed: {failure().code} — {failure().message}
-                      {failure().nodeID ? ` (${failure().nodeID})` : ""}
+                      {failure().nodeID ? ` (${failure().nodeID}${failure().stepID ? ` / ${failure().stepID}` : ""})` : ""}
                     </div>
                   )}
                 </Show>

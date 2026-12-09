@@ -110,7 +110,7 @@ Usage is provider-reported. `usage.complete: false` means the values are partial
 A run owned by another harness is visible through `listRuns`, `getRun`, and
 `getRunGraph`, with additive `harness: { id, version? }` and `readOnly: true`
 fields on that run only. OpenCode-owned and adopted legacy runs omit both, so
-their payloads are unchanged. A foreign run reports `resumable: false`, all four
+their payloads are unchanged. A foreign run reports `resumable: false`, all five
 controls false, and the stored permissions; the plugin never queries the other
 harness's native session. A legacy run with no sidecar is read-only with
 `readOnly: true` and no `harness` field when the active adapter has
@@ -161,6 +161,8 @@ Error data contains IDs, validation diagnostics, the current revision, or redact
 - `cancelRun` marks the run cancelled and requests interruption of every outstanding session in that run. `cancel.interruptAccepted` records request acceptance only. `cancel.nativeStopConfirmed` is true only when re-inspection confirmed native termination; otherwise the active step and blocker remain visible with an `ambiguous` step and unconfirmed-cleanup evidence. A cancelled run is terminal and is never advanced or resumed.
 - A valid completion that races cancellation is retained as completed work without advancing the graph.
 - `getRun.executionElapsedMs` and `getRun.executionBudgetMs` expose the effective workflow clock, including any verified retry allowance. `getRun.recoveryRequiresConfirmation` identifies a quiescent blocked checkpoint that needs explicit retry authorization.
+- `getRunGraph().controls.resumeRequiresConfirmation` is true when resume is available but must carry `confirmRetry: true`. Clients must use this field instead of inferring retry requirements from blocker names.
+- A `failed` run carries `failure.stepID` when an agent or human step caused the termination. An explicit `fail` terminal uses `failure.code: "workflow_failed"`. The terminating step remains a completed step record, available through `getRunStep`; do not assume the last recorded step caused the failure.
 - An idempotent retry with the same `requestID` returns the current run.
 - `startRun` uses `requestID` plus the workflow/objective hash to detect conflicting retries.
 - A foreign-harness run is read-only: control methods return `not_resumable` even if a client ignores the false graph controls.
@@ -396,12 +398,12 @@ flowchart TD
     n1["Reviewer"]
     n2["Security"]
     complete["Complete"]
-    pause["Pause"]
+    fail["Failed"]
     n0 --> n1
     n1 -->|approved| n2
     n1 -->|changes_requested| n0
-    n1 -->|blocked| pause
+    n1 -->|blocked| fail
     n2 -->|approved| complete
     n2 -->|changes_requested| n0
-    n2 -->|blocked| pause
+    n2 -->|blocked| fail
 ```

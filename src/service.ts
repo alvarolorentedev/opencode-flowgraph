@@ -14,13 +14,14 @@ import { StorageKeys } from "./state/keys.js"
 import { RunOwnershipError } from "./state/concurrency.js"
 import { KeyedMutex } from "./util/mutex.js"
 import { activeSteps, blockersOf, definitionOf, executionBudget, executionElapsed, reviewGateID } from "./execution/checkpoint.js"
+import { recoveryCheckpointRequiresConfirmation, runControls } from "./execution/lifecycle.js"
 import { newRunID } from "./util/ids.js"
 import { sha256 } from "./util/hash.js"
 import { errorMessage } from "./util/redact.js"
 import { zeroUsage } from "./execution/results.js"
 import type { HarnessAdapter, HarnessCapabilities } from "./execution/harness.js"
 import { HarnessCapabilitiesSchema, runHarnessAccess } from "./execution/harness.js"
-import { NotResumableError, RunNotFoundError, type HumanDecision, type RunUpdatedPayload, type WorkflowRunner } from "./execution/runner.js"
+import { NotResumableError, RunNotFoundError, type HumanDecision, type WorkflowRunner } from "./execution/runner.js"
 import {
   RunRecordSchema,
   summaryOf,
@@ -108,7 +109,6 @@ export type ServiceDeps = {
   harness: HarnessAdapter
   repo: WorkflowRepository
   instanceID: string
-  emit: (payload: RunUpdatedPayload) => Promise<void>
   now?: () => number
 }
 
@@ -405,21 +405,19 @@ export class WorkflowService {
       }
     }))
     const ownership = await this.ownership(run)
+    const pendingPermissions = ownership.owned ? await this.runner.livePermissions(run) : run.pendingPermissions
+    const controls = runControls(run, { owned: ownership.owned, pendingPermissions })
     return {
       run,
-      currentStep: currentSteps.find((step) => step.stepID === run.activeStep?.stepID) ?? null,
+      currentStep: currentSteps.find((step) => step.stepID === steps[0]?.stepID) ?? null,
       currentSteps,
       blockers,
-      pendingPermissions: ownership.owned ? await this.runner.livePermissions(run) : run.pendingPermissions,
+      pendingPermissions,
       mermaid: renderMermaid(buildGraph(run.workflowSnapshot)),
-      resumable: ownership.owned && isResumable(run),
+      resumable: controls.canResume,
       executionElapsedMs: executionElapsed(run, this.now()),
       executionBudgetMs: executionBudget(run),
-      ...(steps.length === 0 && ((run.status === "blocked" &&
-          run.execution?.branches.every((branch) => branch.blocker?.type === "recovery")) ||
-          (run.status === "paused" && run.pause?.reason === "user")) &&
-          run.execution?.branches.some((branch) => branch.blocker?.type === "recovery" && branch.retryAt === undefined) &&
-          !run.execution.branches.some((branch) => branch.retryAt !== undefined)
+      ...(recoveryCheckpointRequiresConfirmation(run)
         ? { recoveryRequiresConfirmation: true as const } : {}),
       ...(ownership.harness === undefined ? {} : { harness: ownership.harness }),
       ...(ownership.readOnly ? { readOnly: true as const } : {}),
@@ -492,13 +490,6 @@ export class WorkflowService {
     this.ensureProject(run)
     return run
   }
-}
-
-function isResumable(run: RunRecord): boolean {
-  if (run.status === "paused") return run.pause?.reason !== "route"
-  if (run.status === "blocked") return blockersOf(run).some((blocker) => blocker.type === "recovery") ||
-    run.blocker?.type === "permission" || run.activeStep !== null
-  return run.status === "running" && blockersOf(run).some((blocker) => blocker.type !== "permission")
 }
 
 export { RevisionConflictError }

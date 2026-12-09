@@ -6,6 +6,8 @@ import { fileURLToPath, pathToFileURL } from "node:url"
 import { setTimeout as sleep } from "node:timers/promises"
 import { buildRunGraph } from "./execution/run-graph.js"
 import { activeSteps, blockersOf } from "./execution/checkpoint.js"
+import { isTerminalStatus } from "./execution/lifecycle.js"
+import { terminalLabel } from "./workflow/graph.js"
 import { STOP_RECONCILIATION_MS } from "./execution/runner.js"
 import {
   HarnessCapabilitiesSchema,
@@ -27,7 +29,7 @@ import {
   StateCorruptionError,
   WorkflowStore,
 } from "./state/store.js"
-import { summaryOf, type ProjectIdentity, type RunRecord, type RunStatus } from "./state/types.js"
+import { summaryOf, type ProjectIdentity, type RunRecord } from "./state/types.js"
 import { errorMessage } from "./util/redact.js"
 import { sha256 } from "./util/hash.js"
 import { PLUGIN_VERSION } from "./version.js"
@@ -68,7 +70,6 @@ Options:
 Exit codes: 0 ok/blocked/cancelled, 1 invalid/not-found/rejected, 2 usage, 3 adapter.
 Inspection works without an adapter. Execution commands require --adapter-module.`
 
-const TERMINAL = new Set<RunStatus>(["completed", "failed", "cancelled", "blocked", "paused"])
 const POLL_MS = 50
 
 export class UsageError extends Error {
@@ -535,7 +536,7 @@ function graphLines(context: Context, graph: ReturnType<typeof buildRunGraph>): 
   if (graph.harness) lines.push(ansi(context, ANSI.dim, `Harness: ${harnessId(graph.harness.id)}`))
   else if (graph.readOnly) lines.push(ansi(context, ANSI.yellow, "Run is read-only in the CLI (harness identity unavailable)."))
   if (graph.blocker) lines.push(ansi(context, ANSI.yellow, `Blocked: ${graph.blocker.message}`))
-  if (graph.failure) lines.push(ansi(context, ANSI.red, `Failed: ${graph.failure.code} — ${graph.failure.message}`))
+  if (graph.failure) lines.push(ansi(context, ANSI.red, `Failed: ${graph.failure.code} — ${graph.failure.message}${graph.failure.nodeID ? ` (${graph.failure.nodeID}${graph.failure.stepID ? ` / ${graph.failure.stepID}` : ""})` : ""}`))
   if (graph.pendingPermissions.length > 0) {
     lines.push(ansi(context, ANSI.yellow, `Waiting for ${graph.pendingPermissions.length} native permission request(s)`))
   }
@@ -618,7 +619,7 @@ function graphDiagramLines(context: Context, graph: ReturnType<typeof buildRunGr
             : ""
     lines.push(paintTone(context, nodeTone(node), `${marker} ${node.label}${detail} · ${node.stepCount} step(s)`))
     for (const edge of graph.edges.filter((item) => item.from === node.nodeID)) {
-      lines.push(ansi(context, ANSI.dim, `    ${edge.outcome === undefined ? "→" : `${edge.outcome} →`} ${edge.to}`))
+      lines.push(ansi(context, ANSI.dim, `    ${edge.outcome === undefined ? "→" : `${edge.outcome} →`} ${edge.terminal ? terminalLabel(edge.to) : edge.to}`))
     }
   }
   lines.push(ansi(context, ANSI.dim, `Compact view: ${diagram.reason}.`))
@@ -917,7 +918,8 @@ async function foreground(context: Context, runtime: FlowgraphRuntime, initial: 
     const settling = active.some((step) => step.stopRequestedAt !== undefined &&
       Date.now() - step.stopRequestedAt < STOP_RECONCILIATION_MS)
     const reconciling = run.status === "blocked" && run.execution?.branches.some((branch) => branch.retryAt !== undefined)
-    if ((!settling && !reconciling && TERMINAL.has(run.status)) || drained) return finishRun(context, run)
+    const settled = isTerminalStatus(run.status) || run.status === "blocked" || run.status === "paused"
+    if ((!settling && !reconciling && settled) || drained) return finishRun(context, run)
     await sleep(POLL_MS)
   }
 }

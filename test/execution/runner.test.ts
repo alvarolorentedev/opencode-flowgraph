@@ -110,6 +110,121 @@ describe("WorkflowRunner", () => {
     expect(new Set(native.prompts.map((prompt) => prompt.sessionID)).size).toBe(4)
   })
 
+  it("routes an unsuccessful structured outcome to fail without failing the step", async () => {
+    const workflow = `version: 1
+name: sample
+entry: analyst
+limits: { max_steps: 3, timeout_seconds: 60 }
+nodes:
+  analyst:
+    agent: developer
+    routes: { ready: complete, insufficient_data: fail }
+`
+    const { store, runner } = setup(() => ({
+      report: {
+        outcome: "insufficient_data",
+        summary: "Required information is missing",
+        feedback: "Ask for the missing acceptance criteria",
+        evidence: [{ kind: "note", value: "no acceptance criteria" }],
+      },
+    }))
+    const run = await createRun(store, {}, workflow)
+    await runner.start("prj_1", run.runID)
+    const final = await waitForRun(store, "prj_1", run.runID, (item) => item.status === "failed")
+    expect(final.failure).toMatchObject({
+      code: "workflow_failed",
+      message: "Required information is missing",
+      nodeID: "analyst",
+    })
+    expect(final.failure?.stepID).toBe(final.steps[0]?.stepID)
+    expect(final.cancel).toBeNull()
+    expect(final.completedAt).toBeTypeOf("number")
+    expect(await store.getStep("prj_1", run.runID, final.failure!.stepID!)).toMatchObject({
+      nodeID: "analyst",
+      status: "completed",
+      result: { outcome: "insufficient_data", feedback: "Ask for the missing acceptance criteria" },
+    })
+    await expect(runner.resume("prj_1", run.runID, final.revision, "resume-failed", true))
+      .rejects.toBeInstanceOf(NotResumableError)
+  })
+
+  it("does not require business-specific outcome names to reach either terminal", async () => {
+    const workflow = `version: 1
+name: sample
+entry: first
+limits: { max_steps: 4, timeout_seconds: 60 }
+nodes:
+  first:
+    agent: developer
+    routes: { approved: second, rejected: fail }
+  second:
+    agent: reviewer
+    next: complete
+`
+    const { store, runner, native } = setup((input) => ({
+      report: input.agent === "developer"
+        ? { outcome: "approved", summary: "accepted", feedback: "", evidence: [] }
+        : { outcome: "valid", summary: "done", feedback: "", evidence: [] },
+    }))
+    const run = await createRun(store, {}, workflow)
+    await runner.start("prj_1", run.runID)
+    const final = await waitForRun(store, "prj_1", run.runID, (item) => item.status === "completed")
+    expect(final.status).toBe("completed")
+    expect(native.prompts.map((prompt) => prompt.nodeID)).toEqual(["first", "second"])
+  })
+
+
+  it("treats a historical terminal pause as an unsuccessful execution", async () => {
+    const workflow = parseWorkflowSource(`version: 1
+name: sample
+entry: analyst
+limits: { max_steps: 2, timeout_seconds: 60 }
+nodes:
+  analyst: { agent: developer, routes: { done: complete } }
+`, { workflowID: "sample" }).workflow!
+    const analyst = workflow.nodes.analyst
+    if (!analyst || !("routes" in analyst)) throw new Error("expected analyst routes")
+    ;(analyst.routes as Record<string, string>).done = "pause"
+    const { store, runner } = setup(() => ({
+      report: { outcome: "done", summary: "legacy result", feedback: "", evidence: [] },
+    }))
+    const run = await store.createRun(makeRunRecord({
+      project: { id: "prj_1", canonical: "/tmp/legacy-pause", directory: "/tmp/project" },
+      workflowSnapshot: workflow,
+      maxSteps: 2,
+      nextNode: "analyst",
+      runSessionID: null,
+    }))
+    await runner.start("prj_1", run.runID)
+    const final = await waitForRun(store, "prj_1", run.runID, (item) => item.status === "failed")
+    expect(final.failure).toMatchObject({ code: "workflow_failed", nodeID: "analyst" })
+    expect(final.steps[0]?.status).toBe("completed")
+  })
+
+  it("refuses a historical snapshot whose node ID is now reserved", async () => {
+    const workflow = parseWorkflowSource(`version: 1
+name: sample
+entry: fail
+limits: { max_steps: 2, timeout_seconds: 60 }
+nodes:
+  fail: { agent: developer, next: complete }
+`, { workflowID: "sample" }).workflow!
+    const { store, runner } = setup(() => ({
+      report: { outcome: "done", summary: "should not run", feedback: "", evidence: [] },
+    }))
+    const run = await store.createRun(makeRunRecord({
+      project: { id: "prj_1", canonical: "/tmp/reserved-node", directory: "/tmp/project" },
+      workflowSnapshot: workflow,
+      maxSteps: 2,
+      nextNode: "fail",
+      runSessionID: null,
+    }))
+    await runner.start("prj_1", run.runID)
+    const final = await waitForRun(store, "prj_1", run.runID, (item) => item.status === "failed")
+    expect(final.failure).toMatchObject({ code: "invalid_workflow_snapshot" })
+    expect(final.steps).toEqual([])
+  })
+
   it("stops when max_steps is exhausted", async () => {
     const workflow = `version: 1
 name: sample
@@ -119,7 +234,7 @@ nodes:
   developer: { agent: developer, next: reviewer }
   reviewer:
     agent: reviewer
-    routes: { changes_requested: developer, approved: complete, blocked: pause }
+    routes: { changes_requested: developer, approved: complete, blocked: fail }
 `
     const { store, runner } = setup((input) => {
       if (input.agent === "developer") return { report: { outcome: "done", summary: "work", feedback: "", evidence: [] } }
@@ -1596,6 +1711,29 @@ nodes:
     expect(final.stepCount).toBe(3)
     expect(final.steps.map((step) => step.nodeID)).toEqual(["review", "approve", "merge"])
     expect(native.prompts.at(-1)?.text).toMatch(/<summary>review<\/summary>[\s\S]*<summary>approved by human<\/summary>/)
+  })
+
+  it("routes an explicit fail after a parallel join without interrupting completed branches", async () => {
+    const workflow = `version: 1
+name: sample
+entry: dispatch
+limits: { max_steps: 6, timeout_seconds: 60 }
+nodes:
+  dispatch: { fork: [left, right], join: merge }
+  left: { agent: developer, next: merge }
+  right: { agent: reviewer, next: merge }
+  merge: { agent: developer, routes: { done: fail } }
+`
+    const { store, runner } = setup(({ nodeID }) => ({
+      report: { outcome: nodeID === "merge" ? "done" : "accepted", summary: nodeID, feedback: "", evidence: [] },
+    }))
+    const run = await createRun(store, {}, workflow)
+    await runner.start("prj_1", run.runID)
+    const failed = await waitForRun(store, "prj_1", run.runID, (item) => item.status === "failed")
+    expect(failed.failure).toMatchObject({ code: "workflow_failed", nodeID: "merge" })
+    expect(failed.steps.map((step) => step.nodeID).sort()).toEqual(["left", "merge", "right"])
+    expect(failed.steps.every((step) => step.status === "completed")).toBe(true)
+    expect(failed.cancel).toBeNull()
   })
 
   it("restores a partial join after restart without admitting completed steps again", async () => {

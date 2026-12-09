@@ -91,7 +91,6 @@ export async function createFlowgraphRuntime(input: CreateFlowgraphRuntimeInput)
     harness,
     repo,
     instanceID,
-    emit,
     ...(input.now === undefined ? {} : { now: input.now }),
   })
 

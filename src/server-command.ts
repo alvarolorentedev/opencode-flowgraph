@@ -104,7 +104,7 @@ export async function runServerCommand(
     if (graph.blocker?.type === "human_input" && !graph.harness && !graph.readOnly) {
       lines.push("Answer this human step with RPC respondRun.")
     }
-    if (graph.failure) lines.push(`Failed: ${graph.failure.code} — ${graph.failure.message}`)
+    if (graph.failure) lines.push(`Failed: ${graph.failure.code} — ${graph.failure.message}${graph.failure.nodeID ? ` (${graph.failure.nodeID}${graph.failure.stepID ? ` / ${graph.failure.stepID}` : ""})` : ""}`)
     if (graph.pendingPermissions.length > 0) {
       lines.push(`Waiting for ${graph.pendingPermissions.length} native permission request(s)`)
     }

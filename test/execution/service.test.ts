@@ -49,7 +49,6 @@ async function setup(scenario?: (input: PromptLog, count: number) => Behavior) {
     runners.push(runner)
     const service = new WorkflowService({
       project, store, runner, harness: native, repo, instanceID: "inst_test",
-      emit: async () => undefined,
       now: () => 2_000,
     })
     return { runner, service }
@@ -68,7 +67,7 @@ nodes:
   approve:
     human: true
     review: content
-    routes: { approved: complete, changes_requested: pause }
+    routes: { approved: complete, changes_requested: fail }
 `
     const parent = `version: 1
 name: parent
@@ -76,8 +75,8 @@ entry: dispatch
 limits: { max_steps: 8, timeout_seconds: 60 }
 nodes:
   dispatch: { fork: [first, second], join: merge }
-  first: { workflow: approval, routes: { complete: merge, pause: merge } }
-  second: { workflow: approval, routes: { complete: merge, pause: merge } }
+  first: { workflow: approval, routes: { complete: merge, fail: merge } }
+  second: { workflow: approval, routes: { complete: merge, fail: merge } }
   merge: { agent: developer, next: complete }
 `
     await service.saveWorkflow("approval", child, null)
@@ -345,7 +344,13 @@ nodes:
     const graph = await service.getRunGraph(foreign.runID)
     expect(graph.harness).toEqual({ id: "other-harness", version: "1.0.0" })
     expect(graph.readOnly).toBe(true)
-    expect(graph.controls).toEqual({ canPause: false, canResume: false, canRespond: false, canCancel: false })
+    expect(graph.controls).toEqual({
+      canPause: false,
+      canResume: false,
+      canRespond: false,
+      canCancel: false,
+      resumeRequiresConfirmation: false,
+    })
     expect((await service.getRunGraph(owned.runID)).harness).toBeUndefined()
     expect((await service.getRunGraph(owned.runID)).readOnly).toBeUndefined()
     expect((await service.getRun(owned.runID)).harness).toBeUndefined()
@@ -371,7 +376,7 @@ entry: prep
 limits: { max_steps: 5 }
 nodes:
   prep: { agent: developer, next: check }
-  check: { workflow: child, routes: { complete: accepted, pause: inspect } }
+  check: { workflow: child, routes: { complete: accepted, fail: inspect } }
   accepted: { agent: reviewer, next: complete }
   inspect: { agent: reviewer, next: complete }
 `
@@ -381,7 +386,7 @@ entry: scan
 limits: { max_steps: 1 }
 nodes:
   scan: { agent: developer, next: decide }
-  decide: { agent: reviewer, routes: { approved: complete, blocked: pause } }
+  decide: { agent: reviewer, routes: { approved: complete, blocked: fail } }
 `
 
 describe("workflow composition and concurrent starts", () => {
@@ -418,6 +423,48 @@ describe("workflow composition and concurrent starts", () => {
     const pausedChild = await waitForRun(store, project.id, second.runID, (run) => run.status === "completed")
     expect(pausedChild.workflowDependencies?.child?.hash).toBe(modified.hash)
     expect(pausedChild.steps.map((step) => step.nodeID)).toEqual(["prep", "rescan", "decide", "inspect"])
+    expect(pausedChild.failure).toBeNull()
+  })
+
+  it("lets the caller route an explicit child failure to the parent terminal", async () => {
+    const { service, store, project } = await setup((input) => ({
+      report: {
+        outcome: input.nodeID === "decide" ? "blocked" : "done",
+        summary: input.nodeID === "decide" ? "Required information is missing" : input.nodeID,
+        feedback: "",
+        evidence: [],
+      },
+    }))
+    await service.saveWorkflow("child", `version: 1
+name: child
+entry: decide
+limits: { max_steps: 1 }
+nodes:
+  decide: { agent: reviewer, routes: { approved: complete, blocked: fail } }
+`, null)
+    await service.saveWorkflow("parent", `version: 1
+name: parent
+entry: check
+limits: { max_steps: 3 }
+nodes:
+  check: { workflow: child, routes: { complete: done, fail: fail } }
+  done: { agent: reviewer, next: complete }
+`, null)
+
+    const started = await service.startRun("parent", "verify failure propagation", "child-fail")
+    const failed = await waitForRun(store, project.id, started.runID, (run) => run.status === "failed")
+    expect(failed.failure).toMatchObject({
+      code: "workflow_failed",
+      message: "Required information is missing",
+      nodeID: "decide",
+    })
+    expect(failed.failure?.stepID).toBe(failed.steps.at(-1)?.stepID)
+    expect(failed.steps.at(-1)?.status).toBe("completed")
+    expect(failed.cancel).toBeNull()
+    expect((await service.getRunStep(started.runID, failed.failure!.stepID!)).result).toMatchObject({
+      outcome: "blocked",
+      summary: "Required information is missing",
+    })
   })
 
   it("checks missing children and recursion against the proposed source", async () => {
@@ -426,7 +473,7 @@ describe("workflow composition and concurrent starts", () => {
     expect(missing.errors).toEqual(expect.arrayContaining([expect.objectContaining({ code: "invalid_workflow_reference" })]))
     await service.saveWorkflow("child", child, null)
     await service.saveWorkflow("parent", parent, null)
-    const recursive = child.replace("scan: { agent: developer, next: decide }", "scan: { workflow: parent, routes: { complete: decide, pause: decide } }")
+    const recursive = child.replace("scan: { agent: developer, next: decide }", "scan: { workflow: parent, routes: { complete: decide, fail: decide } }")
     const validation = await service.validateWorkflowSource(recursive, "child")
     expect(validation.valid).toBe(false)
     expect(validation.errors).toEqual(expect.arrayContaining([expect.objectContaining({ code: "recursive_workflow" })]))

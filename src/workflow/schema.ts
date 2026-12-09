@@ -18,8 +18,11 @@ export const HARD_LIMITS = {
   maxRuns: 500,
 } as const
 
-export const TERMINALS = ["complete", "pause"] as const
+export const TERMINALS = ["complete", "fail"] as const
 export type Terminal = (typeof TERMINALS)[number]
+/** Historical snapshots may still contain the removed terminal. Never author it. */
+export const LEGACY_TERMINALS = ["pause"] as const
+export type TerminalTarget = Terminal | (typeof LEGACY_TERMINALS)[number]
 
 export const WorkflowIdSchema = z
   .string()
@@ -97,11 +100,24 @@ const ForkNodeSchema = z.object({
   join: NodeIdSchema,
 }).strict()
 
-const CallNodeSchema = z.object({
-  label: z.string().min(1).max(80).optional(),
-  workflow: WorkflowIdSchema,
-  routes: z.object({ complete: TargetSchema, pause: TargetSchema }).strict(),
-}).strict()
+const CallNodeSchema = z
+  .object({
+    label: z.string().min(1).max(80).optional(),
+    workflow: WorkflowIdSchema,
+    routes: z
+      .object({ complete: TargetSchema, fail: TargetSchema.optional(), pause: TargetSchema.optional() })
+      .strict()
+      .superRefine((routes, ctx) => {
+        if ((routes.fail === undefined) === (routes.pause === undefined)) {
+          ctx.addIssue({
+            code: "custom",
+            message: "a call node must map exactly one child failure route: `fail` (current) or `pause` (legacy)",
+            path: ["fail"],
+          })
+        }
+      }),
+  })
+  .strict()
 
 export const NodeSchema = z.union([AgentNodeSchema, HumanNodeSchema, ForkNodeSchema, CallNodeSchema])
 
@@ -166,8 +182,8 @@ export const ApprovalSchema = z
   })
   .strict()
 
-export function isTerminal(target: string): target is Terminal {
-  return target === "complete" || target === "pause"
+export function isTerminal(target: string): target is TerminalTarget {
+  return target === "complete" || target === "fail" || target === "pause"
 }
 
 export function isReservedNodeId(id: string): boolean {

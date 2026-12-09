@@ -22,14 +22,14 @@ nodes:
     routes:
       approved: security
       changes_requested: developer
-      blocked: pause
+      blocked: fail
 
   security:
     agent: security
     routes:
       approved: signoff
       changes_requested: developer
-      blocked: pause
+      blocked: fail
 
   signoff:
     human: true

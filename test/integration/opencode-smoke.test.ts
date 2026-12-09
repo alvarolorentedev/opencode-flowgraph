@@ -48,7 +48,7 @@ name: checks
 entry: review
 limits: { max_steps: 1 }
 nodes:
-  review: { agent: reviewer, routes: { approved: complete, blocked: pause } }
+  review: { agent: reviewer, routes: { approved: complete, blocked: fail } }
 `,
       )
       await fs.writeFile(
@@ -60,7 +60,7 @@ limits: { max_steps: 4, timeout_seconds: 60 }
 nodes:
   dispatch: { fork: [developer, check], join: integrate }
   developer: { agent: developer, next: integrate }
-  check: { workflow: checks, routes: { complete: integrate, pause: integrate } }
+  check: { workflow: checks, routes: { complete: integrate, fail: integrate } }
   integrate: { agent: reviewer, next: complete }
 `,
       )
@@ -136,7 +136,7 @@ entry: approve
 limits: { max_steps: 4, timeout_seconds: 60 }
 nodes:
   approve: { human: true, routes: { approved: confirm } }
-  confirm: { human: true, routes: { approved: complete, rejected: pause } }
+  confirm: { human: true, routes: { approved: complete, rejected: fail } }
 `,
     )
 

@@ -308,26 +308,23 @@ The workflow's version-exists check is only for idempotent reruns. It does not v
 
 ```sh
 # 1. Bump the version (choose patch/minor/major) and set the same value in
-# src/version.ts, plugin.json, .agents/plugins/marketplace.json, and the Codex
-# adapter version strings.
+# src/version.ts, plugin.json, and .agents/plugins/marketplace.json.
 npm version patch --no-git-tag-version
 
 # 2. Commit the version bump and release notes
 git add package.json plugin.json .agents/plugins/marketplace.json src/version.ts \
-  src/adapters/codex/app-server.ts src/adapters/codex/harness.ts \
-  src/adapters/codex/mcp-server.ts README.md docs/development.md \
-  docs/releases/v1.3.3.md
-git commit -m "release: v1.3.3"
+  README.md docs/development.md docs/releases/v2.0.0.md
+git commit -m "release: v2.0.0"
 git push
 
 # 3. Tag and push the tag
-git tag v1.3.3
-git push origin v1.3.3
+git tag v2.0.0
+git push origin v2.0.0
 ```
 
 The tag must match `package.json`:
 
-- tag `v1.3.3` → version `1.3.3`
+- tag `v2.0.0` → version `2.0.0`
 
 The workflow runs typecheck and tests, builds and verifies the packed package,
 publishes with OIDC and automatic provenance, and creates a GitHub release. It

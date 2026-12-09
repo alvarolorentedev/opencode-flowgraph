@@ -21,7 +21,7 @@ nodes:
     routes:
       approved: complete
       changes_requested: developer
-      blocked: pause
+      blocked: fail
 `
 
 const agents = [
@@ -37,9 +37,40 @@ describe("workflow schema and loader", () => {
     expect(result.workflow?.limits.max_steps).toBe(12)
   })
 
+  it("rejects terminal pause in new authored workflows", () => {
+    const legacy = valid.replace("blocked: fail", "blocked: pause")
+    const result = parseWorkflowSource(legacy, { workflowID: "development" })
+    expect(result.workflow).toBeUndefined()
+    expect(result.errors.some((error) => error.code === "legacy_terminal_pause")).toBe(true)
+  })
+
+  it("requires complete and fail routes on call nodes", () => {
+    const source = `version: 1
+name: composition
+entry: call
+limits: { max_steps: 2 }
+nodes:
+  call:
+    workflow: child
+    routes: { complete: complete, pause: complete }
+`
+    const result = parseWorkflowSource(source, { workflowID: "composition" })
+    expect(result.workflow).toBeUndefined()
+    expect(result.errors.some((error) => error.code === "legacy_call_route_pause")).toBe(true)
+    expect(result.errors.some((error) => error.code === "call_route_fail_required")).toBe(true)
+  })
+
+  it("reserves fail as a node identifier", () => {
+    const source = valid.replace("  developer:\n    agent: developer", "  fail:\n    agent: developer")
+    const parsed = parseWorkflowSource(source, { workflowID: "development" }).workflow!
+    const result = validateGraph(parsed, buildGraph(parsed))
+    expect(result.errors.some((error) => error.code === "reserved_node_id")).toBe(true)
+  })
+
+
   it("accepts review artifacts only on human nodes", () => {
     const human = valid.replace(
-      "  reviewer:\n    agent: reviewer\n    routes:\n      approved: complete\n      changes_requested: developer\n      blocked: pause",
+      "  reviewer:\n    agent: reviewer\n    routes:\n      approved: complete\n      changes_requested: developer\n      blocked: fail",
       "  reviewer:\n    human: true\n    review: content\n    routes:\n      approved: complete",
     )
     const parsed = parseWorkflowSource(human, { workflowID: "development" })
@@ -171,9 +202,9 @@ describe("mermaid generation", () => {
     expect(first).toContain("n0 --> n1")
     expect(first).toContain("n1 -->|approved| complete[\"Complete\"]".replace('[\"Complete\"]', ""))
     expect(first).toContain("n1 -->|changes requested| n0")
-    expect(first).toContain("n1 -->|blocked| pause")
+    expect(first).toContain("n1 -->|blocked| fail")
     expect(first).toContain('complete["Complete"]')
-    expect(first).toContain('pause["Pause"]')
+    expect(first).toContain('fail["Failed"]')
   })
 
   it("escapes labels and cannot emit Mermaid directives", () => {

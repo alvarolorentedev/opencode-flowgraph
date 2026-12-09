@@ -12,6 +12,7 @@ import { errorDetail } from "./util/redact.js"
 import { withTimeout } from "./util/timeout.js"
 import { PLUGIN_VERSION } from "./version.js"
 import { renderRunGraphDiagram, type GraphTone } from "./ui/graph.js"
+import { terminalLabel } from "./workflow/graph.js"
 import {
   foreignControlToast,
   foreignPanelLine,
@@ -38,10 +39,6 @@ type GraphSource = {
 
 function requestID(): string {
   return `tui-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
-}
-
-function terminalLabel(target: string): string {
-  return target === "complete" ? "Complete" : target === "pause" ? "Pause" : target
 }
 
 function nodeMarker(node: RunGraphNode): string {
@@ -310,8 +307,7 @@ function WorkflowGraph(props: {
     const current = graph()
     const source = props.source()
     if (!current || !source) return
-    const confirm = current.blockers?.some((blocker) =>
-      blocker.type !== "permission" && blocker.type !== "human_input") ?? current.status === "blocked"
+    const confirm = current.controls.resumeRequiresConfirmation
     if (confirm) {
       const ok = await context.ui.dialog.confirm({
         title: "Retry ambiguous workflow steps?",
@@ -432,9 +428,9 @@ function WorkflowGraph(props: {
         run: () => {
           const current = graph()
           if (!current) return
-          if (current.status === "blocked" && current.controls.canRespond) void respond()
-          else if (current.status === "paused" || current.status === "blocked") void resume()
-          else void pause()
+          if (current.controls.canRespond) void respond()
+          else if (current.controls.canResume) void resume()
+          else if (current.controls.canPause) void pause()
         },
       },
       {
@@ -568,7 +564,7 @@ function WorkflowGraph(props: {
         {failure ? (
           <text fg={context.theme.text.feedback.error.base}>
             Failed: {failure.code} — {failure.message}
-            {failure.nodeID ? ` (${failure.nodeID})` : ""}
+            {failure.nodeID ? ` (${failure.nodeID}${failure.stepID ? ` / ${failure.stepID}` : ""})` : ""}
           </text>
         ) : null}
         {value.pendingPermissions.length > 0 ? (

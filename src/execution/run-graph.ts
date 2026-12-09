@@ -3,6 +3,7 @@ import { buildGraph, resolveTransition } from "../workflow/graph.js"
 import type { RunGraphNode, RunGraphOutput } from "../contract.js"
 import type { RunRecord, PermissionSummary, StepSummary, RunHarness } from "../state/types.js"
 import { activeSteps, blockersOf, displayNode } from "./checkpoint.js"
+import { runControls } from "./lifecycle.js"
 
 export function buildRunGraph(
   run: RunRecord,
@@ -84,8 +85,8 @@ export function buildRunGraph(
     }
   })
 
-  const terminal = run.status === "completed" || run.status === "failed" || run.status === "cancelled"
   const foreign = readOnly || harness !== undefined
+  const controls = runControls(run, { owned: !foreign, pendingPermissions })
   return {
     runID: run.runID,
     workflowID: run.workflowID,
@@ -105,20 +106,9 @@ export function buildRunGraph(
     mermaid: renderMermaid(graph),
     mermaidNodes,
     activeMermaidID: mermaidNodes.find((node) => node.nodeID === activeNode)?.mermaidID ?? null,
-    controls: {
-      canPause: !foreign && (run.status === "running" || run.status === "pausing"),
-      canResume: !foreign && pendingPermissions.length === 0 && (
-        (run.status === "paused" && run.pause?.reason !== "route") ||
-        (humanWaiting.length === 0 && (
-          run.status === "blocked" ||
-          (run.status === "running" && blockers.some((blocker) => blocker.type !== "permission"))
-        ))
-      ),
-      canRespond: !foreign && humanWaiting.length > 0 && run.status !== "paused" && run.status !== "pausing",
-      canCancel: !foreign && !terminal,
-    },
+    controls,
     pendingPermissions,
-    blocker: run.blocker === null ? null : { type: run.blocker.type, message: run.blocker.message },
+    blocker: blockers[0] === undefined ? null : { type: blockers[0].type, message: blockers[0].message },
     failure: run.failure,
     ...(harness === undefined ? {} : { harness }),
     ...(readOnly ? { readOnly: true as const } : {}),

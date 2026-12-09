@@ -104,7 +104,7 @@ entry: prep
 limits: { max_steps: 8 }
 nodes:
   prep: { agent: developer, next: check }
-  check: { workflow: child, routes: { complete: accepted, pause: inspect } }
+  check: { workflow: child, routes: { complete: accepted, fail: inspect } }
   accepted: { agent: reviewer, next: complete }
   inspect: { agent: reviewer, next: complete }
 `
@@ -115,7 +115,7 @@ entry: scan
 limits: { max_steps: 3 }
 nodes:
   scan: { agent: developer, next: decide }
-  decide: { agent: reviewer, routes: { approved: complete, blocked: pause } }
+  decide: { agent: reviewer, routes: { approved: complete, blocked: fail } }
 `
 
 const slow = `version: 1

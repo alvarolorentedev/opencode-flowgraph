@@ -102,6 +102,34 @@ describe("WorkflowStore", () => {
     expect(await store.getRun("prj_2", "run_0000000001_abcdef")).toBeUndefined()
   })
 
+  it("projects historical terminal route pauses as failed evidence", async () => {
+    const storage = new MemoryStorage()
+    const store = new WorkflowStore(storage)
+    const run = await store.createRun(runRecord({
+      status: "paused",
+      pause: { reason: "route", requestedAt: 1_100 },
+      completedAt: 1_100,
+      lastStep: {
+        stepID: "step_000001_a001",
+        seq: 1,
+        nodeID: "a",
+        outcome: "done",
+        status: "completed",
+        sessionID: "sess_a",
+        startedAt: 1_000,
+        completedAt: 1_100,
+      },
+    }))
+    expect(run.status).toBe("failed")
+    expect(run.pause).toBeNull()
+    expect(run.failure).toMatchObject({
+      code: "workflow_failed",
+      nodeID: "a",
+      stepID: "step_000001_a001",
+    })
+    expect((await store.listRuns("prj_1"))[0]?.status).toBe("failed")
+  })
+
   it("fails closed on corrupt records", async () => {
     const storage = new MemoryStorage()
     const store = new WorkflowStore(storage)

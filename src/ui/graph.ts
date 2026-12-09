@@ -1,4 +1,5 @@
 import type { RunGraphNode, RunGraphOutput } from "../contract.js"
+import { terminalLabel } from "../workflow/graph.js"
 
 export type GraphTone = RunGraphNode["state"] | "rejected" | "edge" | "edgeLabel"
 export type DiagramSpan = { text: string; tone?: GraphTone }
@@ -305,19 +306,18 @@ function buildNodes(graph: RunGraphOutput): LayoutNode[] {
   }))
 
   const terminals = new Set(graph.edges.filter((edge) => edge.terminal).map((edge) => edge.to))
-  for (const id of ["complete", "pause"] as const) {
-    if (!terminals.has(id)) continue
+  for (const id of terminals) {
     const state: RunGraphNode["state"] =
       id === "complete"
-        ? graph.status === "completed"
-          ? "completed"
-          : "pending"
-        : graph.status === "paused"
-          ? "paused"
-          : "pending"
+        ? graph.status === "completed" ? "completed" : "pending"
+        : graph.status === "failed"
+          ? "failed"
+          : id === "pause" && graph.status === "paused"
+            ? "paused"
+            : "pending"
     nodes.push({
       id,
-      label: id === "complete" ? "Complete" : "Pause",
+      label: terminalLabel(id as "complete" | "fail" | "pause"),
       state,
       routedBack: false,
       terminal: true,

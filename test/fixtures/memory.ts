@@ -42,7 +42,7 @@ nodes:
     routes:
       approved: complete
       changes_requested: developer
-      blocked: pause
+      blocked: fail
 `
 
 export function makeRunRecord(overrides: Partial<RunRecord> = {}): RunRecord {

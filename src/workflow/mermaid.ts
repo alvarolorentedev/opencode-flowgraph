@@ -1,4 +1,4 @@
-import type { Terminal } from "./schema.js"
+import { terminalLabel } from "./graph.js"
 import type { WorkflowGraph } from "./graph.js"
 
 export type MermaidNode = {
@@ -65,12 +65,12 @@ export function buildMermaidModel(graph: WorkflowGraph): MermaidModel {
     terminal: false,
   }))
 
-  const terminalOrder: Terminal[] = ["complete", "pause"]
+  const terminalOrder = ["complete", "fail", "pause"] as const
   for (const terminal of terminalOrder) {
     if (!graph.terminals[terminal]) continue
     nodes.push({
       id: terminal,
-      label: terminal === "complete" ? "Complete" : "Pause",
+      label: terminalLabel(terminal),
       terminal: true,
     })
   }

@@ -58,14 +58,14 @@ nodes:
     routes:
       approved: security
       changes_requested: developer
-      blocked: pause
+      blocked: fail
 
   security:
     agent: security
     routes:
       approved: complete
       changes_requested: developer
-      blocked: pause
+      blocked: fail
 ```
 
 ### Rules
@@ -76,7 +76,9 @@ nodes:
 - An agent node defines exactly one of `next` or `routes`. A human node always defines `routes`.
 - `next` is unconditional.
 - `routes` maps structured outcomes to targets.
-- `complete` and `pause` are reserved terminal targets.
+- `complete` and `fail` are reserved terminal targets. `complete` succeeds; `fail` records an unsuccessful workflow execution.
+- Node IDs `complete`, `fail`, and historical `pause` are reserved and cannot be used as workflow nodes.
+- Outcome names belong to the workflow author. The destination determines whether an outcome succeeds or fails; FlowGraph does not interpret names such as `approved`, `blocked`, or `ready`.
 - Every node must be reachable from `entry`.
 - Cycles are supported; `max_steps` and `max_repeat_transitions` bound them.
 - Unknown fields, duplicate YAML keys, aliases, merge keys, custom tags, and oversized files are rejected.
@@ -85,7 +87,7 @@ nodes:
 
 A fork declares 2–16 distinct branch entry nodes and a join. The join is an agent node dedicated to that fork. It runs once after every branch reaches it and receives the last result from each branch in declaration order. Branches may contain routes, loops, and nested forks. Each branch has its own nodes until the join, and every branch node needs a path to the join.
 
-A call references a workflow in the same repository by its YAML name. Map both child terminal outcomes, `complete` and `pause`, to caller targets. The child receives the parent's objective and recent results. Its final result passes back to the caller. Child steps, permissions, and failures are part of the same run.
+A call references a workflow in the same repository by its YAML name. Map both child terminal outcomes, `complete` and `fail`, to caller targets. The child receives the parent's objective and recent results. Its final result passes back to the caller. Child steps, permissions, and failures are part of the same run.
 
 ```yaml
 nodes:
@@ -93,7 +95,7 @@ nodes:
   security: { agent: security, next: integrate }
   verification:
     workflow: review
-    routes: { complete: integrate, pause: investigate }
+    routes: { complete: integrate, fail: investigate }
   investigate: { agent: reviewer, next: integrate }
   integrate: { agent: reviewer, next: complete }
 ```

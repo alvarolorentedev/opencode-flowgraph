@@ -213,7 +213,7 @@ describe("flowgraph CLI", () => {
       "entry: start",
       "limits: { max_steps: 2 }",
       "nodes:",
-      "  start: { workflow: missing, routes: { complete: complete, pause: complete } }",
+      "  start: { workflow: missing, routes: { complete: complete, fail: complete } }",
       "",
     ].join("\n"))
     const missing = await run(["validate", "parent"], missingProject)
@@ -230,7 +230,7 @@ describe("flowgraph CLI", () => {
       "entry: check",
       "limits: { max_steps: 3 }",
       "nodes:",
-      "  check: { workflow: child, routes: { complete: complete, pause: complete } }",
+      "  check: { workflow: child, routes: { complete: complete, fail: complete } }",
       "",
     ].join("\n"))
     await writeWorkflow(recursiveProject, ".flowgraph", "child", [
@@ -239,7 +239,7 @@ describe("flowgraph CLI", () => {
       "entry: loop",
       "limits: { max_steps: 2 }",
       "nodes:",
-      "  loop: { workflow: parent, routes: { complete: complete, pause: complete } }",
+      "  loop: { workflow: parent, routes: { complete: complete, fail: complete } }",
       "",
     ].join("\n"))
     const recursive = await run(["validate", "parent"], recursiveProject)

@@ -50,7 +50,6 @@ async function setup() {
     harness: native,
     repo,
     instanceID: "inst_test",
-    emit: async () => undefined,
     now: () => 2_000,
   })
   return { service, store, project }

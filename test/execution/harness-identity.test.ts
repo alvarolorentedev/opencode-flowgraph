@@ -73,7 +73,6 @@ describe("harness identity", () => {
       harness,
       repo: new WorkflowRepository(directory),
       instanceID: "inst_test",
-      emit: async () => undefined,
       now: () => 2_000,
     })
 
@@ -142,7 +141,6 @@ describe("harness identity", () => {
       harness,
       repo: new WorkflowRepository(directory),
       instanceID: "inst_test",
-      emit: async () => undefined,
       now: () => 2_000,
     })
     const legacy = await store.createRun(makeRunRecord({ project, status: "blocked" }))
@@ -158,7 +156,13 @@ describe("harness identity", () => {
     expect(detail.resumable).toBe(false)
     const graph = await service.getRunGraph(legacy.runID)
     expect(graph.readOnly).toBe(true)
-    expect(graph.controls).toEqual({ canPause: false, canResume: false, canRespond: false, canCancel: false })
+    expect(graph.controls).toEqual({
+      canPause: false,
+      canResume: false,
+      canRespond: false,
+      canCancel: false,
+      resumeRequiresConfirmation: false,
+    })
 
     await expect(service.resumeRun(legacy.runID, "resume", legacy.revision)).rejects.toBeInstanceOf(NotResumableError)
     await expect(service.pauseRun(legacy.runID, "pause", legacy.revision)).rejects.toBeInstanceOf(NotResumableError)

@@ -154,7 +154,13 @@ export const RunGraphOutputSchema = z
     mermaidNodes: z.array(z.object({ nodeID: z.string().max(64), mermaidID: z.string().max(64) }).strict()).max(200),
     activeMermaidID: z.string().max(64).nullable(),
     controls: z
-      .object({ canPause: z.boolean(), canResume: z.boolean(), canRespond: z.boolean(), canCancel: z.boolean() })
+      .object({
+        canPause: z.boolean(),
+        canResume: z.boolean(),
+        canRespond: z.boolean(),
+        canCancel: z.boolean(),
+        resumeRequiresConfirmation: z.boolean(),
+      })
       .strict(),
     pendingPermissions: z.array(PermissionSummarySchema).max(MAX_RUN_PERMISSIONS),
     blocker: z

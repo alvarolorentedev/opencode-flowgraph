@@ -22,7 +22,7 @@ nodes:
     routes:
       ready: developer
       needs_clarification: po
-      blocked: pause
+      blocked: fail
 
   developer:
     agent: developer
@@ -33,4 +33,4 @@ nodes:
     routes:
       passed: complete
       failed: developer
-      blocked: pause
+      blocked: fail

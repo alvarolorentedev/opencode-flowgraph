@@ -6,6 +6,7 @@ import path from "node:path"
 import { FileSystemStoragePort } from "../../storage/index.js"
 import { createFlowgraphRuntime, type FlowgraphRuntime } from "../../runtime/create.js"
 import { sha256 } from "../../util/hash.js"
+import { PLUGIN_VERSION } from "../../version.js"
 import { CODEX_MCP_CAPABILITIES, projectContextFromToolParams } from "./mcp-context.js"
 import { CodexHarness } from "./harness.js"
 import {
@@ -20,7 +21,6 @@ import {
   latestRunID,
 } from "./graph-view.js"
 
-const VERSION = "1.3.3"
 const tools = [
   { name: "flowgraph_list", description: "Discover project workflows and Codex agent profiles.", inputSchema: { type: "object", properties: {}, additionalProperties: false } },
   { name: "flowgraph_setup", description: "Create the FlowGraph starter workflow and missing developer and reviewer profiles without replacing existing files.", inputSchema: { type: "object", properties: {}, additionalProperties: false } },
@@ -212,7 +212,7 @@ const starterWorkflow = [
   "    routes:",
   "      approved: complete",
   "      changes_requested: developer",
-  "      blocked: pause",
+  "      blocked: fail",
   "",
 ].join("\n")
 
@@ -313,10 +313,10 @@ async function callTool(name: string, args: Message, runtime: FlowgraphRuntime):
     }
     case "flowgraph_pause": return text(await api.pauseRun(String(args.runID), randomUUID(), Number(args.expectedRevision)))
     case "flowgraph_resume": {
-      const detail = await api.getRun(String(args.runID))
-      const ambiguous = (detail.blockers ?? []).some((blocker) => blocker.type === "ambiguous_node" || blocker.type === "node_interrupted")
-      const confirmRetry = ambiguous && await elicit("The last Codex turn has no verified terminal result. Retry its workflow step only after the previous task is confirmed stopped?", ["retry_confirmed", "keep_blocked"]) === "retry_confirmed"
-      if (ambiguous && !confirmRetry) throw new Error("The run remains blocked because retry was not confirmed.")
+      const graph = await api.getRunGraph(String(args.runID))
+      const confirmRetry = graph.controls.resumeRequiresConfirmation &&
+        await elicit("The workflow checkpoint may repeat native work. Retry only after the previous task is confirmed stopped?", ["retry_confirmed", "keep_blocked"]) === "retry_confirmed"
+      if (graph.controls.resumeRequiresConfirmation && !confirmRetry) throw new Error("The run remains blocked because retry was not confirmed.")
       return text(await api.resumeRun(String(args.runID), randomUUID(), Number(args.expectedRevision), confirmRetry))
     }
     case "flowgraph_cancel": return text(await api.cancelRun(String(args.runID), randomUUID(), Number(args.expectedRevision)))
@@ -344,7 +344,7 @@ async function handle(message: Message): Promise<void> {
     reply(message.id, {
       protocolVersion: message.params?.protocolVersion ?? "2024-11-05",
       capabilities: CODEX_MCP_CAPABILITIES,
-      serverInfo: { name: "flowgraph", version: VERSION },
+      serverInfo: { name: "flowgraph", version: PLUGIN_VERSION },
     })
     return
   }

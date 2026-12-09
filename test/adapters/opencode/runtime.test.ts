@@ -195,6 +195,20 @@ describe("OpenCodeAdapter", () => {
     expect(calls.create).not.toHaveProperty("model")
   })
 
+  it("omits an unavailable coordinator model instead of failing the run", async () => {
+    const calls: Calls = {}
+    const adapter = new OpenCodeAdapter(context({
+      calls,
+      models: [{ providerID: "test", id: "model" }],
+      options: { coordinatorModel: "test/coordinator#low" },
+    }))
+
+    await expect(adapter.createRunScope!({ title: "run", metadata: {} })).resolves.toMatchObject({
+      ref: "sess_node_1",
+    })
+    expect(calls.create).not.toHaveProperty("model")
+  })
+
   it("marks running observations partial and terminal observations complete only with final totals", async () => {
     const running = new OpenCodeAdapter(context({
       defaultModel: { providerID: "test", id: "model" },

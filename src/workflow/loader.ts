@@ -10,6 +10,7 @@ import {
   type WorkflowDefinition,
 } from "./schema.js"
 import type { Diagnostic } from "./graph.js"
+import { legacyTerminalDiagnostics } from "./graph.js"
 import { isInside, resolvePhysicalPath, resolveWorkflowRoot, type WorkflowRootSource } from "./root.js"
 import { sha256 } from "../util/hash.js"
 
@@ -230,6 +231,10 @@ export function parseWorkflowSource(
   const parsed = WorkflowSchema.safeParse(value)
   if (!parsed.success) {
     return { errors: zodDiagnostics(parsed.error), warnings: [] }
+  }
+  const legacyTerminals = legacyTerminalDiagnostics(parsed.data)
+  if (legacyTerminals.length > 0) {
+    return { errors: legacyTerminals, warnings: [] }
   }
 
   if (options.workflowID !== undefined) {

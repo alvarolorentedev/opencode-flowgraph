@@ -13,8 +13,8 @@ nodes:
   security: { agent: security, next: integrate }
   verification:
     workflow: review
-    routes: { complete: integrate, pause: investigate }
+    routes: { complete: integrate, fail: investigate }
   investigate: { agent: reviewer, next: integrate }
   integrate:
     agent: reviewer
-    routes: { approved: complete, changes_requested: pause, blocked: pause }
+    routes: { approved: complete, changes_requested: fail, blocked: fail }

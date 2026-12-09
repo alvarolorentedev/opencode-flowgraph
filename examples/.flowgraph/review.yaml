@@ -18,4 +18,4 @@ nodes:
     routes:
       approved: complete
       changes_requested: developer
-      blocked: pause
+      blocked: fail

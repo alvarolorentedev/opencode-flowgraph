@@ -4,14 +4,16 @@
 
 Statuses: `running`, `pausing`, `paused`, `blocked`, `completed`, `failed`, `cancelled`.
 
+`completed` means a root workflow reached its `complete` terminal. `failed` means a root workflow reached its `fail` terminal or execution failed before a terminal. A historical terminal route pause is reported as `failed`, never as a resumable pause or a cancellation.
+
 `blocked` means all remaining branches need a native permission decision, a human decision, or explicit retry. While a sibling can make progress, the run stays `running` and exposes the blocked step separately.
-Flowgraph settles the grouping session when every remaining branch is waiting for human review and no node is active. The run stays available for the review decision. Restart reconciliation observes runs at their recorded location and checks harness ownership before settling a paused or completed grouping session.
+Flowgraph settles the grouping session when every remaining branch is waiting for human review and no node is active. The run stays available for the review decision. Restart reconciliation observes runs at their recorded location and checks harness ownership before settling a paused or terminal grouping session.
 
 
 - Each run has a stable root session. Agent steps use fresh native child sessions, including steps from called workflows. OpenCode wakes the run-scope session when a child finishes, but the run scope never does implementation work and its model errors are unrelated to the workflow. Human steps use no session; their decision is recorded against the root session.
 - Separate runs in the same checkout can execute concurrently. They share the files and can conflict if agents write the same paths.
 - The root workflow and all referenced definitions and hashes are snapshotted at start. Native agents are resolved when each session starts, so changes to agent definitions affect later steps.
-- A user pause drains admitted steps and preserves pending branches. A run blocked on a native permission or human decision is not paused; resolve the permission or answer the human step. The CLI starts the drain loop for a run whose previous process exited, so an interrupted active step becomes an explicit blocker and then pauses. A root terminal `pause` ends the run in a non-resumable state. A child's `pause` follows the caller's declared route.
+- A user pause drains admitted steps and preserves pending branches. A run blocked on a native permission or human decision is not paused; resolve the permission or answer the human step. The CLI starts the drain loop for a run whose previous process exited, so an interrupted active step becomes an explicit blocker and then pauses. A root `complete` is the only successful terminal; a root `fail` records an unsuccessful execution and every child `fail` follows the caller's declared route.
 - A node timeout requests interruption and keeps observing the same execution. After a confirmed stop, the affected branch waits as `node_interrupted` for `resumeRun` with `confirmRetry: true`. A genuinely uncertain stop retains its session and report access during reconciliation.
 - The workflow execution budget excludes time when every remaining branch is explicitly waiting. Native permission waits also suspend the affected node clock. The absolute wall-clock limit is seven days from run start. A verified retry can receive one persisted extension of up to its configured node timeout, sized to fill the gap in the remaining workflow budget.
 - A waiting human step checkpoints as a branch blocker. It never prompts, never times out as a node, and survives restart until `respondRun` records the decision.
@@ -92,6 +94,21 @@ embedded workflow snapshot, so moving the YAML file does not invalidate them.
 The plugin logs a warning, Codex includes it with discovery and setup results,
 and the CLI prints it to stderr until the old definitions are moved.
 
+### Upgrading to FlowGraph 2.0 terminal semantics
+
+FlowGraph 2.0 replaces the terminal `pause` destination with `complete` and
+`fail`. Update authored workflow files:
+
+- replace terminal `pause` targets with `fail`;
+- replace call-node routes `{ complete, pause }` with `{ complete, fail }`;
+- rename any node whose ID is `fail`, which is now reserved.
+
+Historical snapshots that still contain `pause` remain readable. Existing
+terminal route pauses are projected as `failed` with a `workflow_failed`
+failure; they are not cancelled or resumable. No state migration is required.
+Do not downgrade after a new run contains a `fail` terminal: older engines do
+not understand that name.
+
 Add `.flowgraph/state/` to `.gitignore` before starting a CLI run. It holds run
 records, objectives, and native session references and must not be committed.
 
@@ -128,6 +145,8 @@ Node sessions are child sessions of the workflow-run session, preserving native 
 ## Failure boundaries
 
 - Missing/invalid report after bounded corrections: node/run fails.
+- Explicit workflow `fail`: run fails with `workflow_failed`; the terminating step remains available through `failure.stepID` and `getRunStep`.
+- Historical snapshot with a now-reserved node ID: fail with `invalid_workflow_snapshot`; do not reinterpret the node as a terminal.
 - Native failure or interruption: explicit failure or blocked state.
 - Permission pending: blocked, never auto-approved.
 - Human step pending: blocked with `human_input`, never auto-answered.
