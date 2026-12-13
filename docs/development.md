@@ -274,7 +274,9 @@ You normally do not bump versions locally. To preview a version, run
 `npm version <version> --no-git-tag-version` and remember that the workflow owns
 `package.json`, `src/version.ts`, `plugin.json`, and
 `.agents/plugins/marketplace.json`. Publication happens only in GitHub Actions;
-there is no local tag-push release path.
+there is no local tag-push release path. The legacy OpenCode `/release` command
+predates candidate releases: do not use it, because pushing a tag no longer
+triggers publication.
 
 ### Recovering a failed candidate run
 
