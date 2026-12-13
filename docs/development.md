@@ -284,10 +284,12 @@ Dispatch `release.yml` for a specific main commit:
 gh workflow run release.yml --ref main -f sha=<full-main-sha> -f bump=patch
 ```
 
-A recovery run re-validates that commit. If its version is already tagged and
-published it verifies and reuses it; if the tag exists but publication failed it
-retries publication; otherwise it allocates the requested bump. It refuses to
-overwrite a published version, move a tag, or move `next` backwards.
+A recovery run re-validates that commit. The commit must be on `main` history;
+a dispatch for an unmerged branch commit is rejected before version allocation.
+If its version is already tagged and published it verifies and reuses it; if the
+tag exists but publication failed it retries publication; otherwise it allocates
+the requested bump. It refuses to overwrite a published version, move a tag, or
+move `next` backwards.
 
 ### Promoting a candidate
 
@@ -299,8 +301,9 @@ gh workflow run promote.yml --ref main -f version=2.0.2
 
 It only runs from `main` and requires the exact SemVer version. It refuses to
 promote unless the tag is on `main` history, the GitHub prerelease exists, the
-npm tarball integrity matches the release asset, and the version is strictly
-greater than the current `latest`. It then moves only the `latest` dist-tag
+npm tarball integrity matches the release asset, and the version is greater than
+the current `latest` (equal is accepted only to finish metadata after a partial
+promotion). It then moves only the `latest` dist-tag
 (`npm dist-tag add ... latest`), leaves `next` untouched, verifies both tags,
 and marks the GitHub release stable. Rerunning it after a partial failure
 finishes the remaining metadata step without moving tags again.
