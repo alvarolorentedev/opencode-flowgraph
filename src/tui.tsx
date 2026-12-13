@@ -1,13 +1,14 @@
 /** @jsxImportSource @opentui/solid */
 import { createSignal, onCleanup, onMount } from "solid-js"
 import { Plugin, usePlugin } from "@opencode/plugin/tui"
-import type { PanelInput } from "@opencode/plugin/tui/context"
+import type { PanelInput, Route } from "@opencode/plugin/tui/context"
 import type { RpcClient } from "@opencode/client/promise"
 import { FlowgraphRpc, type FlowgraphRpcDefinition } from "./rpc.js"
 import type { RunGraphOutput, RunGraphNode, WorkflowSummaryView } from "./contract.js"
 import type { RunStatus } from "./state/types.js"
 import { parseWorkflowCommand } from "./command.js"
 import { listLocatedRuns, waitForRunSession, watchRunGraph, type LocatedRun } from "./ui/runs.js"
+import { leavePageDestination } from "./ui/navigation.js"
 import { errorDetail } from "./util/redact.js"
 import { withTimeout } from "./util/timeout.js"
 import { PLUGIN_VERSION } from "./version.js"
@@ -663,7 +664,11 @@ function WorkflowPanel(props: { panel: PanelInput }) {
   )
 }
 
-function WorkflowPage(props: { data?: Record<string, unknown>; openRun: (sessionID: string) => void }) {
+function WorkflowPage(props: {
+  data?: Record<string, unknown>
+  openRun: (sessionID: string) => void
+  onBack: () => void
+}) {
   const context = usePlugin()
   const location = () => context.location ?? context.data.location.default()
   const rpc = () => context.client.rpc(FlowgraphRpc)
@@ -783,6 +788,9 @@ function WorkflowPage(props: { data?: Record<string, unknown>; openRun: (session
     return route.type === "plugin" && route.name === PAGE
   }
 
+  // A host dialog or overlay owns escape until it closes.
+  const canLeave = () => context.keymap.mode.current() === "base"
+
   context.keymap.layer(() => ({
     mode: "global",
     priority: 21,
@@ -791,6 +799,8 @@ function WorkflowPage(props: { data?: Record<string, unknown>; openRun: (session
       { id: "flowgraph.page.next", title: "Next workflow run", bind: "down", run: () => move(1) },
       { id: "flowgraph.page.previous", title: "Previous workflow run", bind: "up", run: () => move(-1) },
       { id: "flowgraph.page.open", title: "Open workflow run tab", bind: "o", run: openSelected },
+      { id: "flowgraph.page.back", title: "Leave workflow page", bind: "escape", enabled: canLeave, run: props.onBack },
+      { id: "flowgraph.page.leave", title: "Leave workflow page", bind: "q", enabled: canLeave, run: props.onBack },
     ],
   }))
 
@@ -852,7 +862,7 @@ function WorkflowPage(props: { data?: Record<string, unknown>; openRun: (session
         )
       })}
       <text> </text>
-      <text fg={context.theme.text.faint}>up/down select · o open run tab · r refresh · enter active session · p pause/resume · c cancel</text>
+      <text fg={context.theme.text.faint}>up/down select · o open run tab · r refresh · enter active session · p pause/resume · c cancel · esc/q leave</text>
       <text> </text>
       <WorkflowGraph
         id="page"
@@ -903,6 +913,20 @@ export default Plugin.define({
       return location().directory
     }
 
+    let returnRoute: Route | undefined
+
+    const openPage = (data?: Record<string, unknown>) => {
+      const route = context.ui.router.current()
+      if (route.type !== "plugin" || route.name !== PAGE) returnRoute = route
+      context.ui.router.navigate({ type: "plugin", name: PAGE, ...(data ? { data } : {}) })
+    }
+
+    const closePage = () => {
+      const route = returnRoute
+      returnRoute = undefined
+      context.ui.router.navigate(leavePageDestination(route))
+    }
+
     const openPanelInSession = (sessionID: string) => {
       context.ui.tabs.open(sessionID)
       context.ui.tabs.focus(sessionID)
@@ -922,7 +946,7 @@ export default Plugin.define({
           setTimeout(attempt, 50)
           return
         }
-        context.ui.router.navigate({ type: "plugin", name: PAGE })
+        openPage()
       }
       queueMicrotask(attempt)
     }
@@ -930,7 +954,7 @@ export default Plugin.define({
     const openGraph = () => {
       const sessionID = currentSessionID()
       if (sessionID && sessionRunID(sessionID) && context.ui.panel.open(PANEL)) return
-      context.ui.router.navigate({ type: "plugin", name: PAGE })
+      openPage()
     }
 
     const pickWorkflow = async (): Promise<string | undefined> => {
@@ -967,7 +991,7 @@ export default Plugin.define({
         toast(`Started ${workflowID} (${run.runID})`, "success")
         const runSessionID = await waitForRunSession(rpc(), directory, run.runID)
         if (runSessionID) openPanelInSession(runSessionID)
-        else context.ui.router.navigate({ type: "plugin", name: PAGE, data: { runID: run.runID, directory } })
+        else openPage({ runID: run.runID, directory })
       } catch (cause) {
         toast(errorDetail(cause, "Unable to start workflow"), "error")
       }
@@ -981,7 +1005,7 @@ export default Plugin.define({
         return
       }
       if (command.type === "runs") {
-        context.ui.router.navigate({ type: "plugin", name: PAGE })
+        openPage()
         return
       }
 
@@ -1018,7 +1042,7 @@ export default Plugin.define({
     }))
     const unregisterPage = context.ui.router.register({
       name: PAGE,
-      render: (input) => <WorkflowPage data={input.data} openRun={openPanelInSession} />,
+      render: (input) => <WorkflowPage data={input.data} openRun={openPanelInSession} onBack={closePage} />,
     })
     context.ui.slot({
       append: "session.panel",
