@@ -12,6 +12,7 @@ import {
   parseVersion,
   planPromotion,
   planRelease,
+  readTagVersion,
   shouldSkipRelease,
   supportsDistTagOIDC,
   verifyVersionFiles,
@@ -44,8 +45,10 @@ function promotionInput(overrides: Partial<PromotionInput> = {}): PromotionInput
     latestVersion: "2.0.1",
     nextVersion: "2.0.2",
     published: true,
-    publishedGitHead: "sha-tag",
+    // Tarball publishes carry no gitHead; the tag and integrity are the anchors.
+    publishedGitHead: null,
     tagSHA: "sha-tag",
+    tagVersion: "2.0.2",
     sourceOnMain: true,
     releaseExists: true,
     registryIntegrity: "sha512-abc",
@@ -128,13 +131,12 @@ describe("candidate release planning", () => {
     expect(plan).toMatchObject({ action: "publish", version: "2.0.2", prepared: true })
   })
 
-  it("recovers a published but untagged version from the same commit", () => {
+  it("recovers a directory-published version that records gitHead", () => {
     const plan = planRelease(
       releaseInput({
         packageVersion: "2.0.2",
         versions: ["2.0.1", "2.0.2"],
         publishedGitHead: "sha-main",
-        publishedIntegrity: "sha512-abc",
       }),
     )
     expect(plan).toMatchObject({ action: "recover", version: "2.0.2", createTag: true })
@@ -244,8 +246,13 @@ describe("stable promotion planning", () => {
     expect(planPromotion(promotionInput({ releaseExists: false })).reason).toContain("release")
   })
 
-  it("promotes a tarball-published candidate that has no gitHead", () => {
-    expect(planPromotion(promotionInput({ publishedGitHead: null })).action).toBe("promote")
+  it("requires the tag metadata to record the requested version", () => {
+    expect(planPromotion(promotionInput({ tagVersion: "2.0.3" })).reason).toContain("records version 2.0.3")
+    expect(planPromotion(promotionInput({ tagVersion: null })).reason).toContain("records version missing")
+  })
+
+  it("refuses a stale candidate that is older than next", () => {
+    expect(planPromotion(promotionInput({ nextVersion: "2.0.3" })).reason).toContain("older than next")
   })
 
   it("fails closed on identity and integrity mismatches", () => {
@@ -278,6 +285,41 @@ describe("version files", () => {
       rmSync(directory, { recursive: true, force: true })
     }
   })
+
+  it("reads the version recorded by a release tag without checking it out", () => {
+    const directory = mkdtempSync(path.join(os.tmpdir(), "flowgraph-tag-version-"))
+    try {
+      const git = (...args: string[]) => {
+        const result = spawnSync("git", args, { cwd: directory, encoding: "utf8" })
+        expect(result.status, result.stderr).toBe(0)
+        return result.stdout.trim()
+      }
+      mkdirSync(path.join(directory, "src"), { recursive: true })
+      mkdirSync(path.join(directory, ".agents/plugins"), { recursive: true })
+      writeFileSync(path.join(directory, "package.json"), `${JSON.stringify({ name: "fixture", version: "2.0.2" })}\n`)
+      writeFileSync(path.join(directory, "plugin.json"), `${JSON.stringify({ name: "flowgraph", version: "2.0.2" })}\n`)
+      writeFileSync(
+        path.join(directory, ".agents/plugins/marketplace.json"),
+        `${JSON.stringify({ plugins: [{ name: "flowgraph", source: { version: "2.0.2" } }] })}\n`,
+      )
+      writeFileSync(path.join(directory, "src/version.ts"), 'export const PLUGIN_VERSION = "2.0.2"\n')
+      git("init", "-b", "main")
+      git("config", "user.name", "Release test")
+      git("config", "user.email", "release@example.com")
+      git("add", ".")
+      git("commit", "-m", "release: v2.0.2")
+      git("tag", "-a", "v2.0.2", "-m", "release: v2.0.2")
+
+      expect(readTagVersion(directory, "v2.0.2")).toBe("2.0.2")
+
+      writeFileSync(path.join(directory, "plugin.json"), `${JSON.stringify({ name: "flowgraph", version: "9.9.9" })}\n`)
+      git("commit", "-am", "mismatched tag")
+      git("tag", "-a", "v9.9.9", "-m", "mismatched tag")
+      expect(() => readTagVersion(directory, "v9.9.9")).toThrow(/do not agree/)
+    } finally {
+      rmSync(directory, { recursive: true, force: true })
+    }
+  })
 })
 
 describe("release CLI", () => {
@@ -296,7 +338,7 @@ esac`,
       const result = spawnSync(
         bun,
         [script, "plan-release", "--bump", "patch", "--source-sha", "sha-main", "--tags", "{}", "--cwd", directory],
-        { encoding: "utf8", env: { ...process.env, FLOWGRAPH_NPM: npm } },
+        { encoding: "utf8", env: { ...process.env, FLOWGRAPH_NPM: npm, GITHUB_ACTIONS: "" } },
       )
       expect(result.status).toBe(0)
       expect(JSON.parse(result.stdout.trim())).toMatchObject({ action: "publish", version: "2.0.2", prepared: false })
@@ -344,10 +386,26 @@ esac`,
       const result = spawnSync(
         bun,
         [script, "plan-release", "--bump", "patch", "--source-sha", "sha-main", "--tags", "{}", "--cwd", directory],
-        { encoding: "utf8", env: { ...process.env, FLOWGRAPH_NPM: npm } },
+        { encoding: "utf8", env: { ...process.env, FLOWGRAPH_NPM: npm, GITHUB_ACTIONS: "" } },
       )
       expect(result.status).not.toBe(0)
       expect(result.stderr).toContain("registry unavailable")
+    } finally {
+      rmSync(directory, { recursive: true, force: true })
+    }
+  })
+
+  it("fails closed when Actions cannot verify origin/main", () => {
+    const directory = mkdtempSync(path.join(os.tmpdir(), "flowgraph-release-cli-"))
+    try {
+      writeFileSync(path.join(directory, "package.json"), `${JSON.stringify({ name: "fixture", version: "2.0.1" })}\n`)
+      const result = spawnSync(
+        bun,
+        [script, "plan-release", "--bump", "patch", "--source-sha", "sha-main", "--tags", "{}", "--cwd", directory],
+        { encoding: "utf8", env: { ...process.env, FLOWGRAPH_NPM: path.join(directory, "missing-npm"), GITHUB_ACTIONS: "true" } },
+      )
+      expect(result.status).not.toBe(0)
+      expect(result.stderr).toContain("origin/main is unavailable")
     } finally {
       rmSync(directory, { recursive: true, force: true })
     }

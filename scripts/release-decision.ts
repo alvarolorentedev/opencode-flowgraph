@@ -111,7 +111,6 @@ export interface ReleaseInput {
   /** Tag commits keyed by version (without the leading v). */
   tags?: Record<string, string>
   publishedGitHead?: string | null
-  publishedIntegrity?: string | null
 }
 
 export interface ReleasePlan {
@@ -225,6 +224,8 @@ export interface PromotionInput {
   published: boolean
   publishedGitHead: string | null
   tagSHA: string | null
+  /** Version recorded by the tag's package metadata (null when unreadable). */
+  tagVersion: string | null
   sourceOnMain: boolean
   releaseExists: boolean
   registryIntegrity: string | null
@@ -253,6 +254,9 @@ export function planPromotion(input: PromotionInput): PromotionPlan {
   if (!input.published) return fail(`Version ${input.version} is not published`)
   if (!input.tagSHA) return fail(`Release tag v${input.version} does not exist`)
   if (!input.sourceOnMain) return fail(`Release tag v${input.version} is not on main`)
+  if (!input.tagVersion || input.tagVersion !== input.version) {
+    return fail(`Tag v${input.version} records version ${input.tagVersion ?? "missing"}, not ${input.version}`)
+  }
   if (!input.releaseExists) return fail(`GitHub release v${input.version} does not exist`)
   // npm omits gitHead for tarball publishes; when present it must corroborate
   // the tag, and integrity remains the required check either way.
@@ -276,6 +280,9 @@ export function planPromotion(input: PromotionInput): PromotionPlan {
         reason: "Version is already latest; finish release metadata idempotently",
       }
     }
+  }
+  if (input.nextVersion && compareVersions(input.version, input.nextVersion) < 0) {
+    return fail(`Candidate ${input.version} is older than next ${input.nextVersion}; promote the newest candidate`)
   }
   return {
     action: "promote",
@@ -323,27 +330,39 @@ export function writeVersionFiles(root: string, version: string): void {
   writeFileSync(versionFile, source.replace(/PLUGIN_VERSION = "[^"]+"/u, `PLUGIN_VERSION = "${version}"`))
 }
 
-export function verifyVersionFiles(root: string, expected?: string): string {
-  const versions: Record<string, string> = {
-    "package.json": String(readJSON(root, "package.json").version),
-    "plugin.json": String(readJSON(root, "plugin.json").version),
+function versionRecord(read: (relative: string) => string): Record<string, string> {
+  const marketplace = JSON.parse(read(".agents/plugins/marketplace.json")) as {
+    plugins?: Array<{ name?: string; source?: { version?: string } }>
   }
-  const marketplace = readJSON(root, ".agents/plugins/marketplace.json")
-  const plugins = marketplace.plugins as Array<{ name?: string; source?: { version?: string } }> | undefined
-  versions[".agents/plugins/marketplace.json"] = String(plugins?.find((entry) => entry.name === "flowgraph")?.source?.version)
-  const versionSource = readFileSync(path.join(root, "src/version.ts"), "utf8")
-  versions["src/version.ts"] = /PLUGIN_VERSION = "([^"]+)"/u.exec(versionSource)?.[1] ?? "missing"
+  return {
+    "package.json": String((JSON.parse(read("package.json")) as { version?: string }).version),
+    "plugin.json": String((JSON.parse(read("plugin.json")) as { version?: string }).version),
+    ".agents/plugins/marketplace.json": String(marketplace.plugins?.find((entry) => entry.name === "flowgraph")?.source?.version),
+    "src/version.ts": /PLUGIN_VERSION = "([^"]+)"/u.exec(read("src/version.ts"))?.[1] ?? "missing",
+  }
+}
 
-  const values = Object.values(versions)
-  const first = expected ?? values[0]
-  const mismatches = Object.entries(versions).filter(([, value]) => value !== first)
-  if (mismatches.length > 0) {
+function versionRecordValue(versions: Record<string, string>, expected?: string): string {
+  const first = expected ?? Object.values(versions)[0]
+  if (Object.values(versions).some((value) => value !== first)) {
     const detail = Object.entries(versions)
       .map(([file, value]) => `${file}=${value}`)
       .join(", ")
     throw new Error(`Version files do not agree on ${first}: ${detail}`)
   }
   return first
+}
+
+export function verifyVersionFiles(root: string, expected?: string): string {
+  return versionRecordValue(versionRecord((relative) => readFileSync(path.join(root, relative), "utf8")), expected)
+}
+
+/** Read the version recorded by a release tag without checking it out. */
+export function readTagVersion(root: string, tag: string): string {
+  const git = process.env.FLOWGRAPH_GIT || "git"
+  return versionRecordValue(
+    versionRecord((relative) => execFileSync(git, ["show", `${tag}:${relative}`], { cwd: root, encoding: "utf8" })),
+  )
 }
 
 function parseFlags(argv: string[]): Record<string, string> {
@@ -380,21 +399,17 @@ function distTags(root: string): Record<string, string> {
   return npmJSON(root, ["view", PACKAGE_NAME, "dist-tags", "--json"]) as Record<string, string>
 }
 
-function manifest(root: string, version: string): { gitHead?: string; integrity?: string } {
-  const result = npmJSON(root, ["view", `${PACKAGE_NAME}@${version}`, "--json"]) as {
-    gitHead?: string
-    dist?: { integrity?: string }
-  }
-  return { gitHead: result.gitHead, integrity: result.dist?.integrity }
-}
-
 function verifySourceOnMain(root: string): void {
   if (process.env.FLOWGRAPH_ALLOW_NON_MAIN === "1") return
   const git = process.env.FLOWGRAPH_GIT || "git"
   try {
     execFileSync(git, ["rev-parse", "--verify", "origin/main"], { cwd: root, stdio: "ignore" })
   } catch {
-    // Local checkouts without an origin/main ref cannot gate on history.
+    // Local checkouts without an origin/main ref cannot gate on history; a CI
+    // checkout without one could hide an off-main dispatch, so fail closed.
+    if (process.env.GITHUB_ACTIONS === "true") {
+      throw new Error("origin/main is unavailable; cannot verify the candidate is on main")
+    }
     return
   }
   try {
@@ -443,11 +458,9 @@ function main(argv: string[]): void {
     const versions = publishedVersions(root)
     const tags = distTags(root)
     let gitHead: string | null = null
-    let integrity: string | null = null
     if (versions.includes(packageVersion)) {
-      const published = manifest(root, packageVersion)
-      gitHead = published.gitHead ?? null
-      integrity = published.integrity ?? null
+      const result = npmJSON(root, ["view", `${PACKAGE_NAME}@${packageVersion}`, "--json"]) as { gitHead?: string }
+      gitHead = result.gitHead ?? null
     }
     const plan = planRelease({
       packageVersion,
@@ -457,7 +470,6 @@ function main(argv: string[]): void {
       distTags: tags,
       tags: flags.tags ? (JSON.parse(flags.tags) as Record<string, string>) : releaseTags(root),
       publishedGitHead: gitHead,
-      publishedIntegrity: integrity,
     })
     process.stdout.write(`${JSON.stringify(plan)}\n`)
     if (plan.action === "fail") process.exit(1)
@@ -503,14 +515,24 @@ function main(argv: string[]): void {
   }
 
   if (command === "plan-promotion") {
+    const version = flags.version ?? ""
+    let tagVersion: string | null = null
+    if (flags["tag-sha"] && flags["tag-sha"] !== "none" && version) {
+      try {
+        tagVersion = readTagVersion(root, `v${version}`)
+      } catch {
+        tagVersion = null
+      }
+    }
     const plan = planPromotion({
-      version: flags.version ?? "",
+      version,
       ref: flags.ref ?? "",
       latestVersion: flags.latest && flags.latest !== "none" ? flags.latest : null,
       nextVersion: flags.next && flags.next !== "none" ? flags.next : null,
       published: flags.published === "true",
       publishedGitHead: flags["published-git-head"] && flags["published-git-head"] !== "none" ? flags["published-git-head"] : null,
       tagSHA: flags["tag-sha"] && flags["tag-sha"] !== "none" ? flags["tag-sha"] : null,
+      tagVersion,
       sourceOnMain: flags["source-on-main"] === "true",
       releaseExists: flags["release-exists"] === "true",
       registryIntegrity: flags["registry-integrity"] && flags["registry-integrity"] !== "none" ? flags["registry-integrity"] : null,
