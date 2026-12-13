@@ -64,7 +64,7 @@ Add FlowGraph to the existing `plugins` array in your project's `opencode.jsonc`
 }
 ```
 
-These examples target `@alvarolorentedev/opencode-flowgraph@2.0.1`; omit the version suffix to follow the latest release.
+These examples target `@alvarolorentedev/opencode-flowgraph@2.0.1`; omit the version suffix to follow the latest release. Use `@next` for release-candidate dogfooding and an exact version for reproducible installs.
 
 **2. Define your agents**
 

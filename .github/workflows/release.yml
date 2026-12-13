@@ -1,37 +1,63 @@
-name: Release
+name: Release candidate
 
+# Package-affecting merges to main become npm `next` candidates. Stable users
+# stay on `latest` until a maintainer dispatches promote.yml. The version commit
+# and tag are pushed by this workflow, so main must allow the Actions app to
+# bypass branch protection for pushes (see docs/development.md).
 on:
   push:
-    tags:
-      - "v*"
+    branches: [main]
+    paths:
+      - "src/**"
+      - "index.ts"
+      - "rpc.ts"
+      - "package.json"
+      - "bun.lock"
+      - "plugin.json"
+      - "mcp.json"
+      - "skills/**"
+      - "assets/**"
+      - "examples/**"
+      - "scripts/**"
+      - "vite.*.config.*"
+      - "tsconfig*.json"
+      - "opencode.jsonc"
+      - ".github/workflows/release.yml"
   workflow_dispatch:
     inputs:
-      tag:
-        description: Existing version tag to validate and release
+      sha:
+        description: Full main commit SHA to re-release
         required: true
         type: string
-      publish:
-        description: Publish to npm and create the GitHub release
-        required: true
-        default: false
-        type: boolean
+      bump:
+        description: Version bump for recovery runs (wins over the Release-Bump trailer)
+        required: false
+        default: patch
+        type: choice
+        options: [patch, minor, major]
 
 permissions:
   contents: write
   id-token: write
 
+# release.yml and promote.yml share this group so a promotion can never race a
+# candidate publication.
 concurrency:
-  group: release-${{ github.ref }}
+  group: npm-publication
   cancel-in-progress: false
 
+env:
+  PACKAGE: "@alvarolorentedev/opencode-flowgraph"
+
 jobs:
-  publish:
+  candidate:
     runs-on: ubuntu-latest
-    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.publish)
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v6
         with:
-          ref: ${{ inputs.tag || github.ref }}
+          ref: ${{ github.event.inputs.sha || 'main' }}
+          fetch-depth: 0
 
       - uses: oven-sh/setup-bun@v2
         with:
@@ -43,86 +69,222 @@ jobs:
           registry-url: https://registry.npmjs.org
           package-manager-cache: false
 
-      - name: Install
-        run: bun install --frozen-lockfile
-
-      - name: Verify tag matches package version
+      - name: Decide whether this commit is a release candidate
+        id: decide
+        env:
+          CHANGED_FILES: ""
+          COMMIT_MESSAGE: ""
+          ACTOR: ${{ github.actor }}
+          REF: ${{ github.ref }}
+          EVENT_NAME: ${{ github.event_name }}
+          SOURCE_SHA: ${{ github.event.inputs.sha }}
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.event.after }}
         run: |
           set -euo pipefail
-          RELEASE_TAG="$RELEASE_TAG_INPUT"
-          TAG="${RELEASE_TAG#v}"
-          PKG="$(node -p "require('./package.json').version")"
-          if [ "$TAG" != "$PKG" ]; then
-            echo "Tag $RELEASE_TAG does not match package.json version $PKG" >&2
-            exit 1
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+            echo "Recovery run for $SOURCE_SHA; skipping the change filter."
+            exit 0
           fi
+          if [ -z "$BEFORE" ] || [ "$BEFORE" = "0000000000000000000000000000000000000000" ]; then
+            CHANGED="$(git diff-tree --no-commit-id --name-only -r "$AFTER")"
+          else
+            CHANGED="$(git diff --name-only "$BEFORE" "$AFTER")"
+          fi
+          export CHANGED_FILES="$CHANGED"
+          export COMMIT_MESSAGE="$(git log -1 --format=%B "$AFTER")"
+          SKIP_TRAILER="$(bun -e '
+            import { shouldSkipRelease } from "./scripts/release-decision.ts";
+            console.log(shouldSkipRelease(process.env.EVENT_NAME, process.env.COMMIT_MESSAGE));
+          ')"
+          if [ "$SKIP_TRAILER" = "true" ]; then
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+            echo "skip: release-trailer"
+            exit 0
+          fi
+          node --input-type=module -e '
+            import { appendFileSync } from "node:fs";
+            const patterns = [
+              /^src\//, /^index\.ts$/, /^rpc\.ts$/, /^package\.json$/, /^bun\.lock$/,
+              /^plugin\.json$/, /^mcp\.json$/, /^skills\//, /^assets\//, /^examples\//,
+              /^scripts\//, /^vite\..*\.config\..*$/, /^tsconfig.*\.json$/, /^opencode\.jsonc$/,
+              /^\.github\/workflows\/release\.yml$/,
+            ];
+            const files = (process.env.CHANGED_FILES || "").split("\n").filter(Boolean);
+            const message = (process.env.COMMIT_MESSAGE || "").trim();
+            let publish = true;
+            let reason = "package-change";
+            if ((process.env.REF || "") !== "refs/heads/main") { publish = false; reason = "not-main" }
+            else if ((process.env.ACTOR || "") === "github-actions[bot]") { publish = false; reason = "automation-actor" }
+            else if (/^release: v/.test(message)) { publish = false; reason = "release-commit" }
+            else if (files.length === 0) { publish = false; reason = "no-changed-files" }
+            else if (!files.some((file) => patterns.some((pattern) => pattern.test(file)))) {
+              publish = false; reason = "no-package-changes";
+            }
+            console.log((publish ? "publish: " : "skip: ") + reason);
+            appendFileSync(process.env.GITHUB_OUTPUT, "publish=" + publish + "\n");
+          '
+
+      - name: Install
+        if: steps.decide.outputs.publish == 'true'
+        run: bun install --frozen-lockfile
+
+      # Allocate before the gates so every gate runs on the exact versioned
+      # commit that gets tagged and published (verify:pack compares the built
+      # CLI version with package.json).
+      - name: Allocate the candidate version
+        id: allocate
+        if: steps.decide.outputs.publish == 'true'
         env:
-          RELEASE_TAG_INPUT: ${{ inputs.tag || github.ref_name }}
+          BUMP_INPUT: ${{ github.event.inputs.bump }}
+        run: |
+          set -euo pipefail
+          SOURCE_SHA="$(git rev-parse HEAD)"
+          BUMP="$BUMP_INPUT"
+          if [ -z "$BUMP" ]; then
+            BUMP="$(git log -1 --format=%B | sed -n 's/^Release-Bump: *\(minor\|major\)$/\1/p' | tail -1)"
+          fi
+          BUMP="${BUMP:-patch}"
+          PLAN="$(bun scripts/release-decision.ts plan-release --bump "$BUMP" --source-sha "$SOURCE_SHA")"
+          echo "$PLAN"
+          FIELDS="$(node -e '
+            const plan = JSON.parse(process.argv[1]);
+            console.log([plan.action, plan.version, plan.prepared, plan.createTag].join(" "));
+          ' "$PLAN")"
+          read -r ACTION VERSION PREPARED CREATE_TAG <<< "$FIELDS"
+          echo "action=$ACTION" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "prepared=$PREPARED" >> "$GITHUB_OUTPUT"
+          echo "create_tag=$CREATE_TAG" >> "$GITHUB_OUTPUT"
+          if [ "$PREPARED" = "false" ]; then
+            bun scripts/release-decision.ts write-version --version "$VERSION"
+            bun install
+            git add package.json bun.lock src/version.ts plugin.json .agents/plugins/marketplace.json
+            git -c user.name="github-actions[bot]" \
+              -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+              commit -m "release: v$VERSION"
+          fi
+          bun scripts/release-decision.ts verify-version --version "$VERSION"
+          if [ "$CREATE_TAG" = "true" ]; then
+            git -c user.name="github-actions[bot]" \
+              -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+              tag -a "v$VERSION" -m "release: v$VERSION"
+          fi
 
       - name: Typecheck
+        if: steps.decide.outputs.publish == 'true'
         run: bun run typecheck
 
       - name: Tests
+        if: steps.decide.outputs.publish == 'true'
         run: bun run test
 
       - name: Pinned OpenCode integration
+        if: steps.decide.outputs.publish == 'true'
         run: bun run test:integration:pinned
 
       - name: Build package
+        if: steps.decide.outputs.publish == 'true'
         run: bun run build
-
-      - name: Verify packed install
-        run: bun run verify:pack
-
-      - name: Prepare versioned release artifact
-        run: |
-          set -euo pipefail
-          mkdir -p .release
-          npm pack --ignore-scripts --pack-destination .release
-          (cd .release && shasum -a 512 *.tgz > SHA512SUMS)
 
       # Upgrade npm only after the pinned OpenCode test, which relies on the
       # npm 10 CLI supplied by setup-node to install its pinned App Server binary.
       - name: Ensure npm supports trusted publishing
+        if: steps.decide.outputs.publish == 'true'
         run: |
+          set -euo pipefail
           npm install -g npm@latest
           node --version
-          npm --version
+          bun scripts/release-decision.ts check-npm --version "$(npm --version)"
 
-      # No NODE_AUTH_TOKEN. npm exchanges the GitHub OIDC token for a
-      # short-lived publish credential using the package's trusted publisher.
-      # Every release publishes to the latest dist-tag, and the version check
-      # makes the bootstrap/tag flow idempotent.
-      - name: Publish to npm with trusted publishing
+      - name: Pack and verify candidate tarball
+        id: pack
+        if: steps.decide.outputs.publish == 'true'
         run: |
           set -euo pipefail
-          PKG_VERSION="$(node -p "require('./package.json').version")"
-          if ! npm view @alvarolorentedev/opencode-flowgraph version >/dev/null 2>&1; then
-            echo "@alvarolorentedev/opencode-flowgraph is not on npm yet. Complete the first-publish bootstrap in docs/development.md." >&2
+          VERSION="${{ steps.allocate.outputs.version }}"
+          mkdir -p .release
+          npm pack --ignore-scripts --pack-destination .release >/dev/null
+          TARBALL="$(ls .release/*.tgz)"
+          node scripts/verify-pack.mjs --tarball "$TARBALL"
+          (cd .release && shasum -a 512 *.tgz > SHA512SUMS)
+          INTEGRITY="$(node -e '
+            const crypto = require("node:crypto");
+            const fs = require("node:fs");
+            const hash = crypto.createHash("sha512").update(fs.readFileSync(process.argv[1])).digest("base64");
+            console.log("sha512-" + hash);
+          ' "$TARBALL")"
+          printf '%s\n' "$INTEGRITY" > .release/integrity
+          echo "tarball=$TARBALL" >> "$GITHUB_OUTPUT"
+          echo "integrity=$INTEGRITY" >> "$GITHUB_OUTPUT"
+
+      - name: Push release commit and tag
+        if: steps.decide.outputs.publish == 'true' && (steps.allocate.outputs.create_tag == 'true' || steps.allocate.outputs.prepared == 'false')
+        env:
+          VERSION: ${{ steps.allocate.outputs.version }}
+        run: |
+          set -euo pipefail
+          if ! git push --atomic --no-force origin "HEAD:main" "refs/tags/v$VERSION"; then
+            echo "Push rejected: main moved or branch protection blocked the release commit." >&2
+            echo "A queued run for the newer main commit will release it; do not force-push." >&2
             exit 1
           fi
-          if npm view "@alvarolorentedev/opencode-flowgraph@${PKG_VERSION}" version >/dev/null 2>&1; then
-            echo "@alvarolorentedev/opencode-flowgraph@${PKG_VERSION} is already published; skipping publish."
-          else
-            npm publish --ignore-scripts --provenance --access public --tag latest
-          fi
 
-      - name: Create GitHub release
-        run: |
-          set -euo pipefail
-          RELEASE_TAG="$RELEASE_TAG_INPUT"
-          if ! gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
-            NOTES="docs/releases/${RELEASE_TAG}.md"
-            PKG_VERSION="$(node -p "require('./package.json').version")"
-            RELEASE_FLAGS=()
-            if [[ "$PKG_VERSION" == *-* ]]; then RELEASE_FLAGS+=(--prerelease); fi
-            if [ -f "$NOTES" ]; then
-              gh release create "$RELEASE_TAG" --notes-file "$NOTES" "${RELEASE_FLAGS[@]}"
-            else
-              gh release create "$RELEASE_TAG" --generate-notes "${RELEASE_FLAGS[@]}"
-            fi
-          fi
-          gh release upload "$RELEASE_TAG" .release/*.tgz .release/SHA512SUMS --clobber
+      - name: Publish candidate to next
+        if: steps.decide.outputs.publish == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG_INPUT: ${{ inputs.tag || github.ref_name }}
+          VERSION: ${{ steps.allocate.outputs.version }}
+          TARBALL: ${{ steps.pack.outputs.tarball }}
+          LOCAL_INTEGRITY: ${{ steps.pack.outputs.integrity }}
+          SOURCE_SHA: ${{ github.event.inputs.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          TAG="v$VERSION"
+          LATEST_BEFORE="$(npm view "$PACKAGE" dist-tags.latest 2>/dev/null || true)"
+          LATEST_BEFORE="${LATEST_BEFORE:-none}"
+          NEXT_BEFORE="$(npm view "$PACKAGE" dist-tags.next 2>/dev/null || true)"
+          NEXT_BEFORE="${NEXT_BEFORE:-none}"
+
+          if npm view "$PACKAGE@$VERSION" version >/dev/null 2>&1; then
+            REGISTRY_INTEGRITY="$(npm view "$PACKAGE@$VERSION" dist.integrity)"
+            if [ "$REGISTRY_INTEGRITY" != "$LOCAL_INTEGRITY" ]; then
+              echo "Registry integrity $REGISTRY_INTEGRITY does not match local $LOCAL_INTEGRITY; refusing to republish." >&2
+              exit 1
+            fi
+            echo "$PACKAGE@$VERSION is already published with matching integrity; skipping publish."
+          else
+            ERROR="$(npm view "$PACKAGE@$VERSION" version 2>&1 || true)"
+            if ! printf '%s' "$ERROR" | grep -q 'E404'; then
+              printf '%s\n' "$ERROR" >&2
+              exit 1
+            fi
+            npm publish "$TARBALL" --ignore-scripts --provenance --access public --tag next
+          fi
+
+          bun scripts/release-decision.ts check-tags \
+            --latest "$LATEST_BEFORE" --next-mode at-least --next "$VERSION"
+          if [ "$NEXT_BEFORE" != "none" ] && [ "$NEXT_BEFORE" != "$VERSION" ]; then
+            echo "next moved from $NEXT_BEFORE to $(npm view "$PACKAGE" dist-tags.next); verify it did not go backwards." >&2
+          fi
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "GitHub release $TAG already exists; leaving its state unchanged."
+          elif [ -f "docs/releases/$TAG.md" ]; then
+            gh release create "$TAG" --prerelease --title "$TAG" --notes-file "docs/releases/$TAG.md"
+          else
+            gh release create "$TAG" --prerelease --title "$TAG" --generate-notes
+          fi
+          gh release upload "$TAG" .release/*.tgz .release/SHA512SUMS --clobber
+
+          {
+            echo "## Release candidate $VERSION"
+            echo ""
+            echo "- Source commit: $SOURCE_SHA"
+            echo "- Release commit: $(git rev-parse HEAD)"
+            echo "- Immutable tag: $TAG"
+            echo "- Registry integrity: $LOCAL_INTEGRITY"
+            echo "- Tarball SHA512: $(cat .release/SHA512SUMS)"
+            echo "- npm dist-tag: next (latest unchanged: $LATEST_BEFORE)"
+          } >> "$GITHUB_STEP_SUMMARY"

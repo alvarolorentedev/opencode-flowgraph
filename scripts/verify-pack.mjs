@@ -21,6 +21,17 @@ const sourcePackage = JSON.parse(readFileSync(path.join(root, "package.json"), "
 const PACKAGE = sourcePackage.name
 const VERSION = sourcePackage.version
 
+let suppliedTarball
+const args = process.argv.slice(2)
+for (let index = 0; index < args.length; index += 1) {
+  if (args[index] === "--tarball") {
+    suppliedTarball = args[++index]
+    if (!suppliedTarball) throw new Error("--tarball requires a path")
+  } else {
+    throw new Error(`Unknown argument: ${args[index]}`)
+  }
+}
+
 function log(message) {
   console.log(`verify-pack: ${message}`)
 }
@@ -78,16 +89,23 @@ try {
     assert.ok(existsSync(path.join(root, artifact)), `${artifact} is missing; run bun run build first`)
   }
 
-  if (npm) {
-    log("packing with npm")
-    run(npm, ["pack", "--pack-destination", packDir, "--ignore-scripts"], { cwd: root })
+  let tarball
+  if (suppliedTarball) {
+    tarball = path.resolve(suppliedTarball)
+    assert.ok(existsSync(tarball), `supplied tarball does not exist: ${tarball}`)
+    log(`verifying supplied tarball ${tarball}`)
   } else {
-    log("packing with bun (npm unavailable)")
-    run(bun, ["pm", "pack", "--destination", packDir, "--ignore-scripts", "--quiet"], { cwd: root })
+    if (npm) {
+      log("packing with npm")
+      run(npm, ["pack", "--pack-destination", packDir, "--ignore-scripts"], { cwd: root })
+    } else {
+      log("packing with bun (npm unavailable)")
+      run(bun, ["pm", "pack", "--destination", packDir, "--ignore-scripts", "--quiet"], { cwd: root })
+    }
+    const tarballs = readdirSync(packDir).filter((name) => name.endsWith(".tgz"))
+    assert.equal(tarballs.length, 1, `expected one tarball, found ${tarballs.join(", ") || "none"}`)
+    tarball = path.join(packDir, tarballs[0])
   }
-  const tarballs = readdirSync(packDir).filter((name) => name.endsWith(".tgz"))
-  assert.equal(tarballs.length, 1, `expected one tarball, found ${tarballs.join(", ") || "none"}`)
-  const tarball = path.join(packDir, tarballs[0])
 
   const project = path.join(staging, "consumer")
   mkdirSync(project, { recursive: true })
