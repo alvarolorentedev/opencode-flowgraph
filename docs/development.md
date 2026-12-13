@@ -305,9 +305,11 @@ It only runs from `main` and requires the exact SemVer version. It refuses to
 promote unless the tag is on `main` history, the GitHub prerelease exists, the
 npm tarball integrity matches the release asset, and the version is greater than
 the current `latest` (equal is accepted only to finish metadata after a partial
-promotion). It then moves only the `latest` dist-tag
-(`npm dist-tag add ... latest`), leaves `next` untouched, verifies both tags,
-and marks the GitHub release stable. Rerunning it after a partial failure
+promotion). npm does not record `gitHead` for tarball publishes, so candidate
+identity is anchored on the immutable tag and matching integrity; a recorded
+`gitHead` is corroboration only when present. It then moves only the `latest`
+dist-tag (`npm dist-tag add ... latest`), leaves `next` untouched, verifies both
+tags, and marks the GitHub release stable. Rerunning it after a partial failure
 finishes the remaining metadata step without moving tags again.
 
 There is no downgrade path. To roll back, publish a new higher version and

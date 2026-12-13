@@ -153,9 +153,10 @@ export function planRelease(input: ReleaseInput): ReleasePlan {
   const packageTagSHA = tags[packageVersion] ?? null
   const highestPublished = maxVersion(versions)
 
-  // Main's package version normally equals the last release. Only a commit
-  // that npm reports as its publish source is a recoverable release commit.
-  if (published && publishedGitHead === sourceSHA) {
+  // Main's package version normally equals the last release. npm does not
+  // record gitHead for tarball publishes, so the release tag at this commit is
+  // the durable identity when gitHead is absent.
+  if (published && (publishedGitHead === sourceSHA || packageTagSHA === sourceSHA)) {
     if (latestVersion === packageVersion) {
       return fail(`Version ${packageVersion} is already latest; run promote.yml for metadata changes instead of the candidate workflow`)
     }
@@ -253,8 +254,10 @@ export function planPromotion(input: PromotionInput): PromotionPlan {
   if (!input.tagSHA) return fail(`Release tag v${input.version} does not exist`)
   if (!input.sourceOnMain) return fail(`Release tag v${input.version} is not on main`)
   if (!input.releaseExists) return fail(`GitHub release v${input.version} does not exist`)
-  if (!input.publishedGitHead || input.publishedGitHead !== input.tagSHA) {
-    return fail(`Published gitHead ${input.publishedGitHead ?? "missing"} does not match tag commit ${input.tagSHA}`)
+  // npm omits gitHead for tarball publishes; when present it must corroborate
+  // the tag, and integrity remains the required check either way.
+  if (input.publishedGitHead && input.publishedGitHead !== input.tagSHA) {
+    return fail(`Published gitHead ${input.publishedGitHead} does not match tag commit ${input.tagSHA}`)
   }
   if (!input.registryIntegrity || !input.artifactIntegrity || input.registryIntegrity !== input.artifactIntegrity) {
     return fail(

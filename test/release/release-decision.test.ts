@@ -166,6 +166,17 @@ describe("candidate release planning", () => {
     expect(plan).toMatchObject({ action: "recover", createTag: false })
   })
 
+  it("recovers a tagged release commit when npm records no gitHead", () => {
+    const plan = planRelease(
+      releaseInput({
+        packageVersion: "2.0.2",
+        versions: ["2.0.1", "2.0.2"],
+        tags: { "2.0.2": "sha-main" },
+      }),
+    )
+    expect(plan).toMatchObject({ action: "recover", version: "2.0.2", createTag: false })
+  })
+
   it("allocates a new version when main still carries the last release", () => {
     const plan = planRelease(
       releaseInput({
@@ -231,6 +242,10 @@ describe("stable promotion planning", () => {
     expect(planPromotion(promotionInput({ sourceOnMain: false })).reason).toContain("not on main")
     expect(planPromotion(promotionInput({ tagSHA: null })).reason).toContain("tag")
     expect(planPromotion(promotionInput({ releaseExists: false })).reason).toContain("release")
+  })
+
+  it("promotes a tarball-published candidate that has no gitHead", () => {
+    expect(planPromotion(promotionInput({ publishedGitHead: null })).action).toBe("promote")
   })
 
   it("fails closed on identity and integrity mismatches", () => {
