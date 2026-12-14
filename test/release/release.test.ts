@@ -1,18 +1,16 @@
 import { spawnSync } from "node:child_process"
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { analyzeCommits } from "@semantic-release/commit-analyzer"
 import { afterEach, describe, expect, it } from "vitest"
 import {
-  candidateVersionProblem,
-  identityDecision,
   promotionDecision,
-  publishDecision,
+  publishOutcome,
   registryState,
   syncVersion,
-  visibilityOutcome,
+  versionProblem,
 } from "../../scripts/release.ts"
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..")
@@ -70,7 +68,7 @@ describe("semantic-release configuration", () => {
     )
     expect(exec?.[1]).toMatchObject({
       verifyConditionsCmd: "bun run lint:commits",
-      prepareCmd: expect.stringContaining("bun scripts/release.ts sync ${nextRelease.version}"),
+      prepareCmd: "bun scripts/release.ts sync ${nextRelease.version} && bun run build",
       publishCmd: "bun scripts/release.ts publish ${nextRelease.version}",
       successCmd: "bun scripts/release.ts finalize ${nextRelease.version}",
     })
@@ -79,6 +77,13 @@ describe("semantic-release configuration", () => {
         Array.isArray(plugin) && plugin[0] === "@semantic-release/npm",
     )
     expect(npm?.[1]).toMatchObject({ npmPublish: false, tarballDir: ".release" })
+  })
+
+  it("lints commits in CI before semantic-release publishes them", () => {
+    const ci = readFileSync(path.join(root, ".github/workflows/ci.yml"), "utf8")
+    const release = readFileSync(path.join(root, ".github/workflows/release.yml"), "utf8")
+    expect(ci).toContain("bun run lint:commits")
+    expect(release).toContain("bunx semantic-release")
   })
 })
 
@@ -137,31 +142,24 @@ describe("registry decisions", () => {
     expect(registryState({ code: 1, stdout: "", stderr: "npm error code E500" })).toBe("error")
   })
 
-  it("reuses only an identical published version and fails closed otherwise", () => {
+  it("publishes only a missing version and never republishes an accepted one", () => {
     const base = { source: "abc", gitHead: "abc", integrity: "sha512-one", publishedIntegrity: "sha512-one" }
-    expect(publishDecision({ ...base, lookup: "missing" })).toBe("publish")
-    expect(publishDecision({ ...base, lookup: "found" })).toBe("existing")
-    expect(publishDecision({ ...base, lookup: "found", gitHead: "other" })).toBe("error")
-    expect(publishDecision({ ...base, lookup: "found", publishedIntegrity: "sha512-two" })).toBe("error")
-    expect(publishDecision({ ...base, lookup: "error" })).toBe("error")
-  })
-
-  it("treats an accepted but not yet visible publish as pending", () => {
-    const base = { source: "abc", gitHead: "abc", integrity: "sha512-one", publishedIntegrity: "sha512-one" }
-    expect(visibilityOutcome({ ...base, lookup: "found", accepted: true })).toBe("verified")
-    expect(visibilityOutcome({ ...base, lookup: "missing", accepted: true })).toBe("pending")
-    expect(visibilityOutcome({ ...base, lookup: "missing", accepted: false })).toBe("error")
-    expect(visibilityOutcome({ ...base, lookup: "error", accepted: true })).toBe("error")
+    expect(publishOutcome({ ...base, lookup: "missing", accepted: false })).toBe("publish")
+    expect(publishOutcome({ ...base, lookup: "missing", accepted: true })).toBe("pending")
+    expect(publishOutcome({ ...base, lookup: "found", accepted: false })).toBe("existing")
+    expect(publishOutcome({ ...base, lookup: "found", accepted: true, gitHead: "other" })).toBe("error")
+    expect(publishOutcome({ ...base, lookup: "found", accepted: true, publishedIntegrity: "sha512-two" })).toBe("error")
+    expect(publishOutcome({ ...base, lookup: "error", accepted: true })).toBe("error")
   })
 })
 
 describe("candidate version guards", () => {
   it("refuses lower-than-latest and backwards candidates", () => {
-    expect(candidateVersionProblem({ version: "2.0.2", latest: "2.0.1" })).toBeUndefined()
-    expect(candidateVersionProblem({ version: "2.0.1", latest: "2.0.1" })).toMatch(/newer than latest/u)
-    expect(candidateVersionProblem({ version: "2.0.0", latest: "2.0.1" })).toMatch(/newer than latest/u)
-    expect(candidateVersionProblem({ version: "2.0.1", next: "2.0.2" })).toMatch(/move next backwards/u)
-    expect(candidateVersionProblem({ version: "2.0.2-rc.1" })).toMatch(/stable SemVer/u)
+    expect(versionProblem({ version: "2.0.2", latest: "2.0.1" })).toBeUndefined()
+    expect(versionProblem({ version: "2.0.1", latest: "2.0.1" })).toMatch(/newer than latest/u)
+    expect(versionProblem({ version: "2.0.0", latest: "2.0.1" })).toMatch(/newer than latest/u)
+    expect(versionProblem({ version: "2.0.1", next: "2.0.2" })).toMatch(/move next backwards/u)
+    expect(versionProblem({ version: "2.0.2-rc.1" })).toMatch(/stable SemVer/u)
   })
 })
 
@@ -175,21 +173,6 @@ describe("promotion decisions", () => {
     expect(promotionDecision({ version: "2.0.1", latest: "2.1.0" })).toBe("downgrade")
     expect(promotionDecision({ version: "2.0.1", latest: "2.0.0", next: "2.1.0" })).toBe("stale")
     expect(promotionDecision({ version: "2.1.0-rc.1", latest: "2.0.1" })).toBe("invalid")
-  })
-})
-
-describe("artifact identity", () => {
-  it("requires the tag, registry source and tarball bytes to agree", () => {
-    const base = {
-      tagSource: "abc",
-      registryGitHead: "abc",
-      registryIntegrity: "sha512-one",
-      artifactIntegrity: "sha512-one",
-    }
-    expect(identityDecision(base)).toBe("match")
-    expect(identityDecision({ ...base, tagSource: "" })).toBe("unverified")
-    expect(identityDecision({ ...base, registryGitHead: "other" })).toBe("mismatch")
-    expect(identityDecision({ ...base, artifactIntegrity: "sha512-two" })).toBe("mismatch")
   })
 })
 
@@ -208,5 +191,36 @@ describe("commit policy", () => {
       encoding: "utf8",
     })
     expect(invalid.status).not.toBe(0)
+  }, 120_000)
+
+  function history(messages: string[]): string {
+    const directory = mkdtempSync(path.join(os.tmpdir(), "flowgraph-lint-"))
+    directories.push(directory)
+    const git = (...args: string[]) =>
+      spawnSync("git", ["-c", "user.name=Lint", "-c", "user.email=lint@example.com", ...args], {
+        cwd: directory,
+        encoding: "utf8",
+      })
+    git("init", "--quiet")
+    git("commit", "--allow-empty", "--message", "chore: start the release history", "--quiet")
+    git("tag", "v1.0.0")
+    for (const message of messages) git("commit", "--allow-empty", "--message", message, "--quiet")
+    copyFileSync(path.join(root, "commitlint.config.js"), path.join(directory, "commitlint.config.js"))
+    writeFileSync(path.join(directory, "package.json"), readFileSync(path.join(root, "package.json")))
+    symlinkSync(path.join(root, "node_modules"), path.join(directory, "node_modules"), "dir")
+    return directory
+  }
+
+  it("lints the commits since the last release tag, not only a release-bearing subject", () => {
+    const directory = history(["feat: add a release channel", "Update the release process"])
+    const result = spawnSync("bun", ["run", "lint:commits"], { cwd: directory, encoding: "utf8" })
+    expect(result.status).not.toBe(0)
+    expect(`${result.stdout}${result.stderr}`).toContain("Update the release process")
+  }, 120_000)
+
+  it("accepts a history of release-bearing and non-release commits", () => {
+    const directory = history(["feat: add a release channel", "docs: explain releases", "Merge pull request #11 from topic"])
+    const result = spawnSync("bun", ["run", "lint:commits"], { cwd: directory, encoding: "utf8" })
+    expect(result.status, `${result.stdout}${result.stderr}`).toBe(0)
   }, 120_000)
 })

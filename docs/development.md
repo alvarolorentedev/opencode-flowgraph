@@ -250,19 +250,21 @@ documentation in the same pull request; breaking changes need migration notes.
 A package-affecting push to `main` runs `.github/workflows/release.yml`:
 
 1. `bun install --frozen-lockfile`.
-2. commitlint on the commits since the last `v*` tag.
+2. `bun run typecheck` and `bun run test`, so a failed check never reaches
+   publication.
 3. the pinned OpenCode 2.3.2 integration suite, before the npm CLI upgrade.
-4. npm 11.21.3 for OIDC publication.
+4. the newest npm CLI, accepted only inside the trusted-publishing range
+   (11.21+ on 11.x or 12.2+ on 12.x).
 5. `semantic-release` with a normal release branch
-   (`{ "name": "main", "channel": "next" }`). It selects the version, generates
-   notes and the tag; the exec prepare hook syncs the four version files and
-   runs `bun run check` and `bun run build`.
-6. `@semantic-release/npm` packs once into `.release/`; the exec publish hook
-   verifies that exact tarball with `verify:pack --tarball`, checks the registry
-   for an existing version, publishes with
+   (`{ "name": "main", "channel": "next" }`). It re-lints the commit range it
+   analyzes, selects the version, generates notes and the tag; the exec prepare
+   hook syncs the four version files and builds, and `@semantic-release/npm`
+   packs once into `.release/`.
+6. the exec publish hook verifies that exact tarball with
+   `verify:pack --tarball`, publishes it with
    `npm publish <tarball> --tag next --provenance --access public`, and waits for
    bounded fresh registry reads after npm accepts the write.
-7. The GitHub release is a prerelease with the tarball and `SHA512SUMS`; `latest`
+7. the GitHub release is a prerelease with the tarball and `SHA512SUMS`; `latest`
    is never moved.
 
 `concurrency: npm-publication` serializes candidate publication and promotion.
@@ -333,8 +335,8 @@ Published versions and tags are never removed, moved or republished.
 
 - Public GitHub repository and a cloud-hosted Ubuntu runner.
 - Node 22.14+ (semantic-release 25 supports Node 22.14+ and 24.10+).
-- npm 11.21+ on 11.x or 12.2+ on 12.x for OIDC dist-tag operations. The release
-  workflow pins npm 11.21.3; promotion must install a version in that range.
+- npm 11.21+ on 11.x or 12.2+ on 12.x for OIDC dist-tag operations. Both
+  workflows install the newest npm CLI and fail closed outside that range.
 - npm account with 2FA enabled.
 
 Both workflows use npm Trusted Publishing (OIDC); the repository has no
