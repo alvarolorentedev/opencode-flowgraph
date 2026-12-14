@@ -414,8 +414,8 @@ standard plugins do not provide:
 
 This replaces a 1000-line bespoke release engine (`scripts/release-decision.ts`
 552, `release.yml` 290, `promote.yml` 140, and an 18-line `verify-pack.mjs`
-delta), a 366-line (37%) reduction, and the superseded 800-line semantic-release
-attempt (533-line script and promotion workflow), a 166-line (21%) reduction.
+delta), a 366-line (37%) reduction, and the superseded 799-line semantic-release
+attempt (533-line script and promotion workflow), a 165-line (21%) reduction.
 Against that attempt's pushed 659-line predecessor, the combined scope is 25
 lines smaller. Each remaining piece covers a guarantee standard plugins do not
 provide: `scripts/release.ts` syncs Flowgraph's extra version files, proves and
@@ -427,10 +427,10 @@ gates, serialized ordering and exact-version dispatch; `.releaserc.json` and
 (506 lines: 496-line release suite plus 10-line type declaration), documentation
 and generated lockfiles are excluded from this count and reported separately.
 The tracked `main` baseline was only a 128-line latest-only workflow with no
-promotion or exact-artifact guarantees;
-adding `promote.yml` and the candidate safeguards necessarily exceeds that
-baseline. Do not add a second version allocator, commit classifier,
-release-note generator or release script.
+promotion or exact-artifact guarantees; the branch diff for this combined scope
+is +595/-89 lines (net +506, 634 after) because it adds those safeguards. Do not
+add a second version allocator, commit classifier, release-note generator or
+release script.
 
 ### Verify
 
