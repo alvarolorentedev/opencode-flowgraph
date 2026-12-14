@@ -587,10 +587,8 @@ nodes:
     })
     const seeded = await store.mutateRun("prj_1", run.runID, null, (draft) => {
       draft.runSessionID = root.ref
-      draft.currentNode = "a"
-      draft.nextNode = "a"
       draft.stepCount = 1
-      draft.activeStep = {
+      draft.execution!.branches[0]!.active = {
         stepID,
         stepIndex: 1,
         attempt: 1,
@@ -684,10 +682,8 @@ nodes:
     const node = await native.createSession({ parent: root.ref, agentRef: "developer", title: "a", metadata: {} })
     await store.mutateRun("prj_1", run.runID, null, (draft) => {
       draft.runSessionID = root.ref
-      draft.currentNode = "a"
-      draft.nextNode = "a"
       draft.stepCount = 1
-      draft.activeStep = {
+      draft.execution!.branches[0]!.active = {
         stepID: "step_000001_a001",
         stepIndex: 1,
         attempt: 1,

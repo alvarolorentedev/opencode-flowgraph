@@ -21,7 +21,7 @@ import type { ActiveStep, Blocker, Branch, FailureInfo, PermissionSummary, RunRe
 import { RunOwnershipError, type RunLock, type RunLockManager } from "../state/concurrency.js"
 import { runHarnessAccess, type ExecutionSnapshot, type HarnessAdapter } from "./harness.js"
 import type { InvocationRegistry } from "./report-intake.js"
-import { activeSteps, advance, blockersOf, definitionOf, executionBudget, executionElapsed, FrontierLimitError, initialize, MAX_WALL_TIME_MS, nodeBudget, projectCheckpoint, RepeatedTransitionError, reservedSnapshotNodeConflict, reviewGateID, trackTransition } from "./checkpoint.js"
+import { activeSteps, advance, blockersOf, definitionOf, executionBudget, executionElapsed, FrontierLimitError, MAX_WALL_TIME_MS, nodeBudget, projectCheckpoint, RepeatedTransitionError, reservedSnapshotNodeConflict, reviewGateID, trackTransition } from "./checkpoint.js"
 import { isTerminalStatus } from "./lifecycle.js"
 
 const OBSERVATION_MS = 5_000
@@ -453,7 +453,7 @@ export class WorkflowRunner {
     return isTerminalStatus(run.status) || run.status === "paused" ||
       (run.status === "blocked" && blockers.length > 0 &&
         blockers.every((blocker) => blocker.type === "human_input" || blocker.type === "recovery") &&
-        !run.execution?.branches.some((branch) => branch.retryAt !== undefined))
+        !run.execution!.branches.some((branch) => branch.retryAt !== undefined))
   }
 
   /**
@@ -522,16 +522,15 @@ export class WorkflowRunner {
       if (signal.aborted) return
       let run = await this.requireRun(projectID, runID)
       if (isTerminalStatus(run.status)) {
-        for (const branch of initialize(run).branches) {
+        for (const branch of run.execution!.branches) {
           if (branch.active && branch.active.phase !== "creating") this.register(run, branch, branch.active)
         }
         return
       }
       if (run.status === "paused" && !checkRunDeadline(run, this.now())) return
       const instanceID = this.deps.instanceID
-      if (!run.execution || recovering.size > 0 || (instanceID && run.owner.instanceID !== instanceID)) {
+      if (recovering.size > 0 || (instanceID && run.owner.instanceID !== instanceID)) {
         run = await this.update(run, (draft) => {
-          initialize(draft)
           if (instanceID) draft.owner = { instanceID, hostname: hostname(), pid: process.pid }
           projectCheckpoint(draft, this.now())
         })
@@ -556,14 +555,14 @@ export class WorkflowRunner {
           }
           return run
         }
-        const dueRetry = run.execution?.branches.find((branch) => branch.retryAt !== undefined && this.now() >= branch.retryAt)
+        const dueRetry = run.execution!.branches.find((branch) => branch.retryAt !== undefined && this.now() >= branch.retryAt)
         if (dueRetry && run.status !== "pausing" && this.now() < run.startedAt + MAX_WALL_TIME_MS) {
           run = await this.releaseRetry(run, dueRetry)
         }
         const timeout = checkRunDeadline(run, this.now())
         const stopping = activeSteps(run).some((step) => step.stopRequestedAt !== undefined &&
           this.now() - step.stopRequestedAt < STOP_RECONCILIATION_MS) ||
-          run.execution?.branches.some((branch) => branch.retryAt !== undefined && !branch.active)
+          run.execution!.branches.some((branch) => branch.retryAt !== undefined && !branch.active)
         const waitingForRetry = run.waitingSince !== undefined && run.recoveryExtensionMs === undefined &&
           blockersOf(run).some((blocker) => blocker.type === "node_interrupted" || blocker.type === "recovery")
         if (timeout && ((!stopping && !waitingForRetry) || this.now() >= run.startedAt + MAX_WALL_TIME_MS)) return this.fail(run, timeout)
@@ -1370,7 +1369,7 @@ export class WorkflowRunner {
 
   private async cleanup(run: RunRecord): Promise<RunRecord> {
     const active = activeSteps(run)
-    if (active.length === 0 && !run.execution?.branches.length) return run
+    if (active.length === 0 && !run.execution!.branches.length) return run
     const request = new Set(active.filter((step) => step.stopRequestedAt === undefined).map((step) => step.stepID))
     if (request.size > 0) run = await this.update(run, (draft) => {
       for (const step of activeSteps(draft)) {
@@ -1477,7 +1476,7 @@ export class WorkflowRunner {
           completedAt: this.now(),
         }
       }
-      const previousBlocker = run.execution?.branches.find((branch) => branch.active?.stepID === step.stepID)?.blocker
+      const previousBlocker = run.execution!.branches.find((branch) => branch.active?.stepID === step.stepID)?.blocker
       if (blocker && previousBlocker?.type === blocker.type && previousBlocker.message === blocker.message) {
         blocker.since = previousBlocker.since
       }
@@ -1505,24 +1504,22 @@ export class WorkflowRunner {
         draft.cancel.interruptAccepted ||= stopped.some((item) => item.accepted)
         draft.cancel.nativeStopConfirmed = allConfirmed
       }
-      if (draft.execution) {
-        if (cleanupResolved) {
-          draft.execution.branches = []
-          draft.execution.joins = {}
-        } else {
-          const blockers = new Map(settled.map((item) => [item.record.stepID, item.blocker]))
-          for (const branch of draft.execution.branches) {
-            if (!branch.active) continue
-            const blocker = blockers.get(branch.active.stepID)
-            if (blocker === undefined) {
-              delete branch.active
-              delete branch.blocker
-              delete branch.permissions
-            } else {
-              branch.active.phase = "ambiguous"
-              branch.blocker = blocker
-              delete branch.permissions
-            }
+      if (cleanupResolved) {
+        draft.execution!.branches = []
+        draft.execution!.joins = {}
+      } else {
+        const blockers = new Map(settled.map((item) => [item.record.stepID, item.blocker]))
+        for (const branch of draft.execution!.branches) {
+          if (!branch.active) continue
+          const blocker = blockers.get(branch.active.stepID)
+          if (blocker === undefined) {
+            delete branch.active
+            delete branch.blocker
+            delete branch.permissions
+          } else {
+            branch.active.phase = "ambiguous"
+            branch.blocker = blocker
+            delete branch.permissions
           }
         }
       }
@@ -1531,11 +1528,11 @@ export class WorkflowRunner {
   }
 
   private async permissionsFor(run: RunRecord, step: ActiveStep): Promise<PermissionSummary[]> {
-    const persisted = run.execution?.branches.find((branch) => branch.active?.stepID === step.stepID)?.permissions
+    const persisted = run.execution!.branches.find((branch) => branch.active?.stepID === step.stepID)?.permissions
     const state = await this.permissions(step.sessionID)
     if (state.state === "pending") return state.items
     if (state.state === "none") return []
-    return run.execution ? persisted ?? [] : run.pendingPermissions
+    return persisted ?? []
   }
 
   async livePermissions(run: RunRecord): Promise<PermissionSummary[]> {
@@ -1570,7 +1567,6 @@ export class WorkflowRunner {
       const updated = await runner.update(run, (draft) => {
         draft.recentControlRequests[requestID] = { operation: "pause", at: runner.now(), revision: draft.revision + 1 }
         if (isTerminalStatus(draft.status) || draft.status === "paused") return
-        initialize(draft)
         draft.status = "pausing"
         projectCheckpoint(draft, runner.now())
       })
@@ -1598,8 +1594,7 @@ export class WorkflowRunner {
         permissionStates.flatMap((state, index) => {
           if (state.state === "pending") return state.items
           if (state.state === "none") return []
-          return run.execution ? run.execution.branches.find((branch) => branch.active?.stepID === active[index]?.stepID)?.permissions ?? []
-            : run.pendingPermissions
+          return run.execution!.branches.find((branch) => branch.active?.stepID === active[index]?.stepID)?.permissions ?? []
         })
           .map((item) => [item.requestID, item] as const),
       ).values())
@@ -1611,7 +1606,7 @@ export class WorkflowRunner {
         throw new NotResumableError("cannot confirm whether a permission request is pending; refusing to retry")
       }
 
-      const execution = initialize(run)
+      const execution = run.execution!
       const retries = execution.branches.filter((branch) => branch.blocker?.type === "recovery")
       if (retries.length > 0 && !confirmRetry && run.status !== "paused") {
         throw new AmbiguousResumeError("this recovery checkpoint requires explicit retry confirmation")
@@ -1630,7 +1625,7 @@ export class WorkflowRunner {
       const observed = await Promise.all(ambiguous.map(async (branch) => ({ branch, snapshot: await runner.inspect(branch.active!) })))
       const requesting = observed.filter(({ branch, snapshot }) => branch.active!.stopRequestedAt === undefined && !isStopped(snapshot))
       if (requesting.length > 0) run = await runner.update(run, (draft) => {
-        for (const branch of initialize(draft).branches) {
+        for (const branch of draft.execution!.branches) {
           if (requesting.some((item) => item.branch.id === branch.id)) branch.active!.stopRequestedAt = runner.now()
         }
       })
@@ -1701,7 +1696,7 @@ export class WorkflowRunner {
       const accounting = await runner.accountingForSteps(run, records)
       const updated = await runner.update(run, (draft) => {
         draft.recentControlRequests[requestID] = { operation: "resume", at: runner.now(), revision: draft.revision + 1 }
-        const branches = initialize(draft).branches
+        const branches = draft.execution!.branches
         for (const branch of branches) {
           if (pending.has(branch.id) && branch.active) {
             branch.active.retryAuthorized = true
@@ -1754,8 +1749,7 @@ export class WorkflowRunner {
       }
       const deadline = checkRunDeadline(run, runner.now())
       if (deadline) return runner.fail(run, deadline)
-      if (!run.execution) throw new NotResumableError("the run has no pending nodes")
-      const waiting = run.execution.branches.filter((branch) =>
+      const waiting = run.execution!.branches.filter((branch) =>
         !branch.active && branch.blocker?.type === "human_input" && branch.blocker.nodeID === branch.nodeID)
       const matches = decision.gateID === undefined
         ? waiting.filter((item) => decision.nodeID === undefined || item.nodeID === decision.nodeID)
@@ -1788,7 +1782,7 @@ export class WorkflowRunner {
       if (run.stepCount >= run.maxSteps) return runner.fail(run, runner.stepLimit(run, branch.nodeID))
       if (!canAdmitStep(run)) throw new NotResumableError("the remaining step budget is reserved by active executions")
 
-      const stepIndex = run.execution.nextStep
+      const stepIndex = run.execution!.nextStep
       let attempt = 1
       while (await runner.store.getStep(run.project.id, run.runID, newStepID(stepIndex, attempt))) attempt += 1
       const stepID = newStepID(stepIndex, attempt)
@@ -1839,7 +1833,6 @@ export class WorkflowRunner {
       const updated = await runner.update(run, (draft) => {
         draft.recentControlRequests[requestID] = { operation: "cancel", at: runner.now(), revision: draft.revision + 1 }
         if (isTerminalStatus(draft.status)) return
-        initialize(draft)
         draft.status = "cancelled"
         draft.cancel = { requestedAt: runner.now(), interruptAccepted: false }
         draft.completedAt = runner.now()

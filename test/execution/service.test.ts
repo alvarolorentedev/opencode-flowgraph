@@ -457,6 +457,17 @@ nodes:
     await expect(service.findRun("dangling-request")).rejects.toMatchObject({ name: "StateCorruptionError" })
   })
 
+  it("admits a sequential run with its canonical execution frontier", async () => {
+    const { service, store, project } = await setup()
+    await service.saveWorkflow("sample", source, null)
+    const started = await service.startRun("sample", "frontier at admission", "frontier-request")
+    const admitted = await store.getRun(project.id, started.runID)
+    expect(admitted?.execution?.branches).toMatchObject([{ id: "root", nodeID: "developer" }])
+    expect(admitted?.nextNode).toBe("developer")
+    expect(admitted?.currentNode).toBe("developer")
+    expect(admitted?.activeStep).toBeNull()
+  })
+
   it("keeps the durable run and harness identity when the idempotency write fails", async () => {
     const { service, store, project } = await setup(undefined, new FailingIdemStorage())
     await service.saveWorkflow("sample", source, null)
