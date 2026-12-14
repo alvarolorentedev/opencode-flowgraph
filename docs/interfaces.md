@@ -334,6 +334,7 @@ Workflow page:
 | `p` | Answer a blocked human step; otherwise pause or resume |
 | `c` | Cancel the run |
 | `r` | Refresh |
+| `esc` / `q` | Leave the page: return to the session it was opened from, otherwise home. A dialog keeps `esc` until it closes. |
 
 Session panel:
 
