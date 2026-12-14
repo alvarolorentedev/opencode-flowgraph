@@ -176,12 +176,26 @@ inventory. The restart suite uses a real child process and
 dangling-index, and failed-idempotency-write cases.
 
 For Taskfeed: persist the request identity before calling `startRun`. After a
-restart, call `findRun` with that identity. `found` means adopt the run and keep
-observing. `not_found` means the attempt can be retired in that scope while
-preserving the worktree, commits, candidate, and PR. Any RPC error, a full
-`listRuns` page, or an out-of-scope record (`invalid_state`) stays ambiguous:
-keep the reservation and re-observe. Do not infer non-admission from
-`listRuns`, which is capped at 200 while the project cap is 500.
+restart, call `findRun` with that identity on the same project storage and
+harness context, and establish that no admission is still in flight before
+acting. `found` means adopt the run and keep observing. `not_found` proves
+absence only from that queried storage at that moment:
+
+- Uncertain admission, no contrary evidence: the request identity is persisted
+  but no run ID or other admission receipt was ever observed, the verified
+  storage is intact and the scope is the same. Retire only the stale request
+  and retry while preserving the worktree, commits, candidate, and PR.
+- A known or suspected admission followed by `not_found`: a run handle or prior
+  admission receipt exists, or admission may still be in flight. The result is
+  inconsistent/unknown, not non-admission. Keep the execution reservation, do
+  not retire or retry, and re-observe. Retry only after the provider or harness
+  affirmatively settles the original execution; a missing record cannot prove
+  that a known execution stopped.
+
+Any RPC error, a full `listRuns` page, or an out-of-scope record
+(`invalid_state`) stays ambiguous: keep the reservation and re-observe. Do not
+infer non-admission from `listRuns`, which is capped at 200 while the project
+cap is 500.
 
 Recovery preserves completed steps and join arrivals. A step that finished before the last checkpoint is reconciled from its saved result or native session and report. Existing sequential records are read in place and resume with one branch. A user `pause` drain is not restart reconciliation and does not consume `max_recovery_attempts`; an interrupted or retried pause stays `pausing` and remains resumable. If a native permission appears while the drain waits, the CLI stops with exit `1`, leaves the run `pausing`, and prints the resume command; resolve the permission before resuming.
 
