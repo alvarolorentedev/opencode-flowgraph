@@ -29,6 +29,8 @@ export type ExecutionSnapshot = {
   /** Separate native-turn accounting when one logical step uses multiple turns. */
   turnAccounting?: TurnAccounting[]
   backgroundWork?: BackgroundWorkObservation
+  /** Terminal assistant text observed for direct native use; never parsed by the workflow engine. */
+  summary?: string
   error?: { message: string; type?: string; retryAfterMs?: number }
 }
 
@@ -39,6 +41,8 @@ export type PendingPermissions =
   | { state: "unknown" }
 
 export type SubmissionState = "admitted" | "not_admitted" | "unknown"
+
+export type SessionRecoveryState = "created" | "missing" | "unknown"
 
 export const HarnessCapabilitiesSchema = z
   .object({
@@ -119,7 +123,7 @@ export interface HarnessAdapter {
   readonly capabilities: HarnessCapabilities
   /** Allocate a ref that createSession/createRunScope can safely reuse. */
   reserveSessionRef?(): SessionRef | undefined
-  recoverSession?(input: { ref: SessionRef; metadata: Record<string, string>; parent?: SessionRef }): Promise<"created" | "missing" | "unknown">
+  recoverSession?(input: { ref: SessionRef; metadata: Record<string, string>; parent?: SessionRef; workspace?: string }): Promise<SessionRecoveryState>
 
   listAgents(): Promise<AgentDescriptor[]>
   /** Re-resolve at admission time; return selectable=false with a reason if unusable. */
@@ -131,6 +135,7 @@ export interface HarnessAdapter {
     /** Optional readable fallback; adapters with native naming may ignore it. */
     title?: string
     metadata: Record<string, string>
+    workspace?: string
   }): Promise<{ ref: SessionRef }>
 
   createSession(input: {
@@ -140,6 +145,7 @@ export interface HarnessAdapter {
     title?: string
     metadata: Record<string, string>
     parent?: SessionRef
+    workspace?: string
   }): Promise<{ ref: SessionRef }>
 
   /**
@@ -152,6 +158,7 @@ export interface HarnessAdapter {
     submission: SubmissionRef
     text: string
     metadata?: Record<string, string>
+    workspace?: string
   }): Promise<void>
 
   /**
