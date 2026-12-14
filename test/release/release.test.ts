@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process"
+import { createHash } from "node:crypto"
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import os from "node:os"
 import path from "node:path"
@@ -34,6 +35,135 @@ function fixture(): string {
 afterEach(() => {
   for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true })
 })
+
+function fakeCommand(directory: string, name: string, body: string): string {
+  const file = path.join(directory, name)
+  writeFileSync(
+    file,
+    `#!/usr/bin/env node
+const fs = require("node:fs")
+const statePath = process.env.RELEASE_TEST_STATE
+const state = JSON.parse(fs.readFileSync(statePath, "utf8"))
+const args = process.argv.slice(2)
+state.calls.push([${JSON.stringify(name.slice(5))}, ...args])
+fs.writeFileSync(statePath, JSON.stringify(state))
+function save() { fs.writeFileSync(statePath, JSON.stringify(state)) }
+${body}
+`,
+    { mode: 0o755 },
+  )
+  return file
+}
+
+function cliFixture(options: {
+  version?: string
+  source?: string
+  distTags?: { latest?: string; next?: string }
+  manifest?: { gitHead?: string; integrity?: string } | null
+  release?: { isDraft: boolean; isPrerelease: boolean }
+  onMain?: boolean
+  failReleaseEdit?: boolean
+} = {}) {
+  const version = options.version ?? "2.1.0"
+  const source = options.source ?? "abc123"
+  const directory = mkdtempSync(path.join(os.tmpdir(), "flowgraph-release-cli-"))
+  directories.push(directory)
+  mkdirSync(path.join(directory, ".release"), { recursive: true })
+  const staging = path.join(directory, "staging")
+  mkdirSync(path.join(staging, "package"), { recursive: true })
+  writeFileSync(
+    path.join(staging, "package", "package.json"),
+    JSON.stringify({ name: "@alvarolorentedev/opencode-flowgraph", version, gitHead: source }),
+  )
+  const tarball = path.join(directory, ".release", `alvarolorentedev-opencode-flowgraph-${version}.tgz`)
+  const packed = spawnSync("tar", ["-czf", tarball, "-C", staging, "package"], { encoding: "utf8" })
+  if (packed.status !== 0) throw new Error(packed.stderr)
+  const integrity = `sha512-${createHash("sha512").update(readFileSync(tarball)).digest("base64")}`
+  const manifest = options.manifest === undefined ? { gitHead: source, integrity } : options.manifest
+  const state = {
+    onMain: options.onMain ?? true,
+    tags: { [`v${version}`]: source },
+    published: manifest ? { [version]: manifest } : {},
+    distTags: options.distTags ?? { latest: "2.0.1", next: version },
+    release: options.release ?? { isDraft: false, isPrerelease: true },
+    failReleaseEdit: options.failReleaseEdit ?? false,
+    calls: [] as Array<[string, ...string[]]>,
+  }
+  const statePath = path.join(directory, "state.json")
+  writeFileSync(statePath, JSON.stringify(state))
+  const scripts = {
+    git: fakeCommand(
+      directory,
+      "fake-git",
+      `const [command, ...rest] = args
+if (command === "rev-list") {
+  const source = state.tags[(rest[rest.length - 1] || "").replace(/^refs\\/tags\\//, "")]
+  if (!source) { process.stderr.write("unknown tag\\n"); process.exit(1) }
+  process.stdout.write(source + "\\n")
+  process.exit(0)
+}
+if (command === "merge-base" && rest.includes("--is-ancestor")) process.exit(state.onMain ? 0 : 1)
+process.exit(1)`,
+    ),
+    npm: fakeCommand(
+      directory,
+      "fake-npm",
+      `if (args[0] === "view") {
+  if (args[2] === "dist-tags") { process.stdout.write(JSON.stringify(state.distTags)); process.exit(0) }
+  const spec = args[1] || ""
+  if (spec.startsWith("@")) {
+    const manifest = state.published[spec.slice(spec.lastIndexOf("@") + 1)]
+    if (!manifest) { process.stderr.write("npm error code E404\\n"); process.exit(1) }
+    process.stdout.write(JSON.stringify({ gitHead: manifest.gitHead, dist: { integrity: manifest.integrity } }))
+    process.exit(0)
+  }
+}
+process.stderr.write("unexpected npm call: " + args.join(" ") + "\\n")
+process.exit(1)`,
+    ),
+    gh: fakeCommand(
+      directory,
+      "fake-gh",
+      `if (args[0] === "release" && args[1] === "view") {
+  process.stdout.write(JSON.stringify({ isDraft: state.release.isDraft, isPrerelease: state.release.isPrerelease }))
+  process.exit(0)
+}
+if (args[0] === "release" && args[1] === "edit") {
+  if (state.failReleaseEdit) { process.stderr.write("GitHub API failure\\n"); process.exit(1) }
+  if (args.includes("--draft=false")) state.release.isDraft = false
+  if (args.includes("--prerelease=false")) state.release.isPrerelease = false
+  if (args.includes("--prerelease")) state.release.isPrerelease = true
+  save()
+  process.exit(0)
+}
+process.stderr.write("unexpected gh call: " + args.join(" ") + "\\n")
+process.exit(1)`,
+    ),
+  }
+  return { directory, statePath, scripts }
+}
+
+function runRelease(fixture: ReturnType<typeof cliFixture>, args: string[], ref = "refs/heads/main") {
+  const result = spawnSync("bun", [path.join(root, "scripts/release.ts"), ...args], {
+    cwd: fixture.directory,
+    encoding: "utf8",
+    env: {
+      ...process.env,
+      FLOWGRAPH_RELEASE_ROOT: fixture.directory,
+      FLOWGRAPH_NPM: fixture.scripts.npm,
+      FLOWGRAPH_GIT: fixture.scripts.git,
+      FLOWGRAPH_GH: fixture.scripts.gh,
+      RELEASE_TEST_STATE: fixture.statePath,
+      GITHUB_ACTIONS: "true",
+      GITHUB_REF: ref,
+    },
+  })
+  const state = JSON.parse(readFileSync(fixture.statePath, "utf8")) as {
+    calls: Array<[string, ...string[]]>
+    release: { isDraft: boolean; isPrerelease: boolean }
+  }
+  return { result, state }
+}
 
 async function classify(messages: string[]): Promise<string | null> {
   return analyzeCommits(
@@ -205,6 +335,98 @@ describe("registry decisions", () => {
     expect(recoveryDecision({ state: "missing", status: "accepted" })).toBe("blocked")
     expect(recoveryDecision({ state: "missing", status: "published" })).toBe("blocked")
     expect(recoveryDecision({ state: "error", status: undefined })).toBe("error")
+  })
+})
+
+describe("release CLI with mocked registry", () => {
+  it("refuses promotion planning off main and for unverified, invalid or unknown versions", () => {
+    const offMain = runRelease(cliFixture(), ["plan-promotion", "--version", "2.1.0"], "refs/heads/topic")
+    expect(offMain.result.status).not.toBe(0)
+    expect(offMain.result.stderr).toContain("only refs/heads/main is trusted")
+
+    const invalid = runRelease(cliFixture(), ["plan-promotion", "--version", "2.1.0-rc.1"])
+    expect(invalid.result.status).not.toBe(0)
+    expect(invalid.result.stderr).toContain("stable SemVer")
+
+    const unpublished = runRelease(cliFixture({ manifest: null }), ["plan-promotion", "--version", "2.1.0"])
+    expect(unpublished.result.status).not.toBe(0)
+    expect(unpublished.result.stderr).toContain("is not published")
+
+    const tampered = runRelease(
+      cliFixture({ manifest: { gitHead: "abc123", integrity: "sha512-other" } }),
+      ["plan-promotion", "--version", "2.1.0"],
+    )
+    expect(tampered.result.status).not.toBe(0)
+    expect(tampered.result.stderr).toContain("does not match the recorded tarball")
+
+    const offMainTag = runRelease(cliFixture({ onMain: false }), ["plan-promotion", "--version", "2.1.0"])
+    expect(offMainTag.result.status).not.toBe(0)
+    expect(offMainTag.result.stderr).toContain("is not on main history")
+  })
+
+  it("plans only a newer verified candidate and treats a repeated promotion as current", () => {
+    const planned = runRelease(cliFixture(), ["plan-promotion", "--version", "2.1.0"])
+    expect(planned.result.status, planned.result.stderr).toBe(0)
+    expect(JSON.parse(planned.result.stdout)).toEqual({ action: "promote", next: "2.1.0" })
+
+    const current = runRelease(
+      cliFixture({ distTags: { latest: "2.1.0", next: "2.2.0" } }),
+      ["plan-promotion", "--version", "2.1.0"],
+    )
+    expect(current.result.status, current.result.stderr).toBe(0)
+    expect(JSON.parse(current.result.stdout)).toEqual({ action: "already", next: "2.2.0" })
+  })
+
+  it("refuses stale candidates and accidental downgrades", () => {
+    const stale = runRelease(
+      cliFixture({ distTags: { latest: "2.0.1", next: "2.2.0" } }),
+      ["plan-promotion", "--version", "2.1.0"],
+    )
+    expect(stale.result.status).not.toBe(0)
+    expect(stale.result.stderr).toContain("older than next 2.2.0")
+
+    const downgrade = runRelease(
+      cliFixture({ distTags: { latest: "2.2.0", next: "2.1.0" } }),
+      ["plan-promotion", "--version", "2.1.0"],
+    )
+    expect(downgrade.result.status).not.toBe(0)
+    expect(downgrade.result.stderr).toContain("refusing to downgrade")
+  })
+
+  it("repairs release metadata idempotently after a partial promotion without republishing", () => {
+    const fixture = cliFixture({
+      distTags: { latest: "2.1.0", next: "2.1.0" },
+      release: { isDraft: false, isPrerelease: true },
+    })
+    const repaired = runRelease(fixture, ["check-tags", "--version", "2.1.0", "--next", "2.1.0"])
+    expect(repaired.result.status, repaired.result.stderr).toBe(0)
+    expect(repaired.result.stdout).toContain("next stays at 2.1.0")
+    expect(repaired.state.release).toEqual({ isDraft: false, isPrerelease: false })
+    expect(repaired.state.calls.some(([name, ...args]) => name === "npm" && args[0] !== "view")).toBe(false)
+    expect(repaired.state.calls.some(([name, ...args]) => name === "gh" && args.includes("download"))).toBe(false)
+  })
+
+  it("fails closed when release metadata cannot be repaired or next changed", () => {
+    const failing = runRelease(
+      cliFixture({
+        distTags: { latest: "2.1.0", next: "2.1.0" },
+        release: { isDraft: false, isPrerelease: true },
+        failReleaseEdit: true,
+      }),
+      ["check-tags", "--version", "2.1.0", "--next", "2.1.0"],
+    )
+    expect(failing.result.status).not.toBe(0)
+    expect(failing.result.stderr).toContain("cannot mark GitHub release v2.1.0 stable")
+
+    const movedNext = runRelease(
+      cliFixture({
+        distTags: { latest: "2.1.0", next: "2.2.0" },
+        release: { isDraft: false, isPrerelease: false },
+      }),
+      ["check-tags", "--version", "2.1.0", "--next", "2.1.0"],
+    )
+    expect(movedNext.result.status).not.toBe(0)
+    expect(movedNext.result.stderr).toContain("registry next is 2.2.0, not 2.1.0")
   })
 })
 

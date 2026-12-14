@@ -412,16 +412,22 @@ standard plugins do not provide:
 | `scripts/verify-pack.mjs` (release delta) | 26 | `--tarball` verification without rebuilding. |
 | **Total** | **634** | |
 
-This replaces a 982-line bespoke release engine, a 348-line (35%) reduction,
-and the superseded 800-line semantic-release attempt (533-line script and
-promotion workflow), a 166-line (21%) reduction. Against that attempt's pushed
-659-line predecessor, the combined scope is 25 lines smaller. The remaining
-glue exists because standard semantic-release plugins do not sync Flowgraph's
-extra version files, verify and publish an already-packed tarball, record
-registry visibility, or validate an exact promotion. Tests (274 lines),
-documentation and generated lockfiles are excluded from this count and
-reported separately. The tracked `main` baseline was only a
-128-line latest-only workflow with no promotion or exact-artifact guarantees;
+This replaces a 1000-line bespoke release engine (`scripts/release-decision.ts`
+552, `release.yml` 290, `promote.yml` 140, and an 18-line `verify-pack.mjs`
+delta), a 366-line (37%) reduction, and the superseded 800-line semantic-release
+attempt (533-line script and promotion workflow), a 166-line (21%) reduction.
+Against that attempt's pushed 659-line predecessor, the combined scope is 25
+lines smaller. Each remaining piece covers a guarantee standard plugins do not
+provide: `scripts/release.ts` syncs Flowgraph's extra version files, proves and
+publishes the already-packed tarball, reads bounded registry visibility, records
+publication attempts, recovers and checks promotion identity; the workflows add
+gates, serialized ordering and exact-version dispatch; `.releaserc.json` and
+`commitlint.config.js` declare the standard release policy; and
+`verify-pack.mjs --tarball` verifies the exact bytes without rebuilding. Tests
+(506 lines: 496-line release suite plus 10-line type declaration), documentation
+and generated lockfiles are excluded from this count and reported separately.
+The tracked `main` baseline was only a 128-line latest-only workflow with no
+promotion or exact-artifact guarantees;
 adding `promote.yml` and the candidate safeguards necessarily exceeds that
 baseline. Do not add a second version allocator, commit classifier,
 release-note generator or release script.
