@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url"
 import { analyzeCommits } from "@semantic-release/commit-analyzer"
 import { afterEach, describe, expect, it } from "vitest"
 import {
+  finalizeProblem,
   promotionDecision,
   publishOutcome,
   registryState,
@@ -173,6 +174,14 @@ describe("promotion decisions", () => {
     expect(promotionDecision({ version: "2.0.1", latest: "2.1.0" })).toBe("downgrade")
     expect(promotionDecision({ version: "2.0.1", latest: "2.0.0", next: "2.1.0" })).toBe("stale")
     expect(promotionDecision({ version: "2.1.0-rc.1", latest: "2.0.1" })).toBe("invalid")
+  })
+})
+
+describe("candidate finalize guard", () => {
+  it("finalizes drafts and candidates but refuses to change a stable release", () => {
+    expect(finalizeProblem({ isDraft: true, isPrerelease: false })).toBeUndefined()
+    expect(finalizeProblem({ isDraft: false, isPrerelease: true })).toBeUndefined()
+    expect(finalizeProblem({ isDraft: false, isPrerelease: false })).toMatch(/already stable/u)
   })
 })
 

@@ -276,10 +276,22 @@ async function recover(version: string): Promise<void> {
   finalize(version)
 }
 
+/** Never turn an already-published stable release back into a candidate. */
+export function finalizeProblem(release: { isDraft?: boolean; isPrerelease?: boolean }): string | undefined {
+  if (release.isDraft === false && release.isPrerelease === false) {
+    return "the GitHub release is already stable; refusing to change a published release"
+  }
+  return undefined
+}
+
 function finalize(version: string): void {
   requireStable(version)
   // The GitHub plugin already attached the tarball; add the checksum file and
   // publish the draft without ever making it the GitHub Latest release.
+  const view = gh("release", "view", `v${version}`, "--json", "isDraft,isPrerelease")
+  if (view.code !== 0) fail(`cannot inspect GitHub release v${version}: ${view.stderr.trim()}`)
+  const problem = finalizeProblem(JSON.parse(view.stdout) as { isDraft?: boolean; isPrerelease?: boolean })
+  if (problem) fail(`v${version}: ${problem}`)
   const tarball = findTarball(version, true)
   if (tarballIdentity(tarball).version !== version) fail(`tested tarball does not record version ${version}`)
   const file = path.join(releaseDir, "SHA512SUMS")
