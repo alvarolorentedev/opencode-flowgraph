@@ -387,24 +387,28 @@ long-lived npm token. Configure one trusted-publisher entry per workflow file at
 - `.github/workflows/release.yml` with **Allow npm publish**
 - `.github/workflows/promote.yml` with **Allow npm dist-tag**
 
-Both jobs run in the `npm` GitHub environment. Set **Environment name** to
-`npm` in both trusted-publisher entries, create the `npm` environment, and add
-required reviewers if promotion needs a manual approval gate. An existing
-trusted publisher configured with a blank environment must be updated to `npm`
-or the OIDC exchange fails with `ENEEDAUTH`.
+Use the workflow filenames `release.yml` and `promote.yml` in the
+**Workflow filename** fields. Both jobs run in the `npm` GitHub environment.
+Set **Environment name** to `npm` in both trusted-publisher entries, create the
+`npm` environment, and add required reviewers if promotion needs a manual
+approval gate. An existing trusted publisher configured with a blank environment
+must be updated to `npm` or the OIDC exchange fails with `ENEEDAUTH`.
 
-You can also configure trusted publishing with npm CLI 11.15+:
+Configure `release.yml` with npm CLI 11.21+:
 
 ```sh
 npm trust github @alvarolorentedev/opencode-flowgraph \
   --repo alvarolorentedev/opencode-flowgraph \
   --file release.yml \
+  --environment npm \
   --allow-publish
-npm trust github @alvarolorentedev/opencode-flowgraph \
-  --repo alvarolorentedev/opencode-flowgraph \
-  --file promote.yml \
-  --allow-dist-tag
 ```
+
+Configure `promote.yml` in the npm **Trusted Publisher** UI: npm CLI 11.21.3
+supports only `--allow-publish` and `--allow-stage-publish` for
+`npm trust github`, not **Allow npm dist-tag**. Use workflow filename
+`promote.yml`, repository `alvarolorentedev/opencode-flowgraph`, environment
+`npm`, and enable **Allow npm dist-tag**.
 
 Verify with `npm trust list @alvarolorentedev/opencode-flowgraph`. A new
 trusted-publisher configuration must complete its first successful OIDC action
