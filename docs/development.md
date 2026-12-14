@@ -400,8 +400,9 @@ On Node 25.4.0 and Bun 1.4.5 (the repository still targets Node 22):
   failed. The failure is the pre-existing `loads the plugin source configured by
   the project` smoke timeout; it reproduces identically at HEAD `103956d` in the
   main worktree. The model restart cases pass, including the persisted-report
-  case that now uses a real SIGKILL and clears the simulated stale ownership
-  lock before restart.
+  case that now uses a real SIGKILL, clears the simulated stale ownership lock
+  before restart, and verifies `findRun` through the restarted OpenCode RPC
+  (found for the admitted request, `not_found` for an unknown one).
 - `bun run build` and `bun run verify:pack` passed, including the real npm
   pack/install check.
 - The report-scoped lookup is additive: existing `listRuns`/`getRun` clients are

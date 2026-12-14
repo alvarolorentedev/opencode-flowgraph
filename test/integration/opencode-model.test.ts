@@ -563,6 +563,13 @@ nodes:
       await clearRunLock(beforeCrash.run.project, runID)
       server = await serve(project, home)
 
+      const found = (await route(server, "findRun", { requestID: "report-restart-start" })) as {
+        state: string
+        run?: { runID: string }
+      }
+      expect(found).toMatchObject({ state: "found", run: { runID } })
+      expect(await route(server, "findRun", { requestID: "never-admitted" })).toEqual({ state: "not_found" })
+
       let run: Record<string, unknown> | undefined
       for (let attempt = 0; attempt < 240; attempt++) {
         const response = await route(server, "getRun", { runID })
