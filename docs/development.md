@@ -227,6 +227,28 @@ release engine. `.releaserc.json` defines the policy; `scripts/release.ts` is
 the small project glue for version-file sync, exact-tarball publication and
 explicit promotion.
 
+### Release implementation scope
+
+semantic-release plugins own version allocation, Conventional Commit
+classification, release notes, the immutable tag and the GitHub release. The
+remaining handwritten release implementation is deliberately limited to the
+guarantees those plugins do not provide. At the semantic-release adoption:
+
+| Component | Lines | Responsibility |
+| --- | ---: | --- |
+| `scripts/release.ts` | 380 | Sync the four Flowgraph version files, verify and publish the exact packed tarball, bounded npm visibility reads, recovery and promotion identity checks. |
+| `scripts/release.mjs` | 8 | Entry point for the protected workflows; delegates to `release.ts`. |
+| `.releaserc.json` | 26 | Declarative semantic-release plugin configuration and `main` -> `next`. |
+| `.github/workflows/release.yml` | 86 | Gates, npm CLI check, candidate publication and exact-version recovery. |
+| `.github/workflows/promote.yml` | 123 | Exact-version promotion, registry verification and release metadata. |
+
+This replaces the superseded custom engine (982 lines:
+`scripts/release-decision.ts` 552, `release.yml` 290, `promote.yml` 140), a
+359-line (36.6%) net reduction with no lost release guarantee. Do not add a
+second version allocator, commit classifier, release-note generator or release
+script. Prefer a maintained semantic-release plugin, and keep custom code to
+exact-artifact identity, bounded registry visibility and explicit promotion.
+
 ### Version policy
 
 Releases follow [SemVer 2.0.0](https://semver.org/) and
@@ -244,6 +266,17 @@ Do not bump `package.json`, `plugin.json`,
 lint:commits` and CI's commitlint step reject an invalid commit even when the
 pull-request title is valid. Public behavior changes must update the matching
 documentation in the same pull request; breaking changes need migration notes.
+The legacy OpenCode `/release` command in `opencode.jsonc` predates candidate
+releases, and that file is protected from agent edits. Do not use it. A
+maintainer should replace its template with the flow described below:
+
+```text
+Use Conventional Commits; package-affecting merges to main publish to npm @next
+through .github/workflows/release.yml. Do not bump version files, push a tag or
+publish locally. Recover a failed candidate by dispatching release.yml with the
+exact version. Promote @latest only by dispatching promote.yml with that verified
+version; never move latest, tags or versions by hand.
+```
 
 ### Candidate release (`@next`)
 
