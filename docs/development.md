@@ -389,7 +389,7 @@ Never bump version files, create a tag, publish locally or move a dist-tag. To
 inspect what semantic-release would do, run a read-only dry run:
 
 ```sh
-bun run release -- --dry-run --no-ci
+GITHUB_TOKEN="$(gh auth token)" bun run release -- --dry-run --no-ci
 ```
 
 `publishConfig.tag` is `next`, so even an accidental local `npm publish` cannot
