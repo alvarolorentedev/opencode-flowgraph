@@ -1,0 +1,89 @@
+name: Promote release
+
+# Explicit maintainer action: move npm `latest` to a verified `next` candidate.
+# No downgrade path; rolling back latest needs a separate explicit decision.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Exact published version to promote to latest (for example 2.0.2)
+        required: true
+        type: string
+
+permissions:
+  contents: write
+  id-token: write
+
+# Serialize with candidate publication (release.yml) so latest can never be
+# moved while a candidate is being published.
+concurrency:
+  group: npm-publication
+  cancel-in-progress: false
+  queue: max
+
+env:
+  PACKAGE: "@alvarolorentedev/opencode-flowgraph"
+
+jobs:
+  promote:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: npm
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
+
+      - name: Ensure npm supports OIDC dist-tag operations
+        run: |
+          set -euo pipefail
+          npm install -g npm@11.21.3
+          node --version
+          bun scripts/release.ts check-npm --version "$(npm --version)"
+
+      - name: Install
+        run: bun install --frozen-lockfile
+
+      # One call verifies the tag is on main, the registry identity matches the
+      # tag and the recorded tarball, and the version is not a downgrade or a
+      # stale candidate. It never rebuilds or republishes.
+      - name: Plan the promotion
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ github.event.inputs.version }}
+        run: |
+          set -euo pipefail
+          PLAN="$(bun scripts/release.ts plan-promotion --version "$VERSION")"
+          echo "$PLAN"
+          echo "action=$(node -p 'JSON.parse(process.argv[1]).action' "$PLAN")" >> "$GITHUB_OUTPUT"
+          echo "next=$(node -p 'JSON.parse(process.argv[1]).next ?? ""' "$PLAN")" >> "$GITHUB_OUTPUT"
+
+      - name: Move the latest dist-tag
+        if: steps.plan.outputs.action == 'promote'
+        run: npm dist-tag add "$PACKAGE@$VERSION" latest
+
+      # Rerunning after a partial failure verifies the tags again, repairs the
+      # GitHub release metadata and fails closed if either step cannot finish.
+      - name: Verify registry tags and finish the release metadata
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ github.event.inputs.version }}
+          NEXT_BEFORE: ${{ steps.plan.outputs.next }}
+        run: |
+          set -euo pipefail
+          bun scripts/release.ts check-tags --version "$VERSION" --next "$NEXT_BEFORE"
+          npm view "$PACKAGE" dist-tags
+          echo "Promoted $PACKAGE@$VERSION to latest; next stays at ${NEXT_BEFORE:-<unset>}."

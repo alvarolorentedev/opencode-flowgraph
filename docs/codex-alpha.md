@@ -2,8 +2,11 @@
 
 FlowGraph Alpha runs locally in Codex Desktop and uses the same versioned
 workflow runtime as the OpenCode npm plugin. The Git-backed **FlowGraph Alpha**
-marketplace pins version `2.0.1`; matching version tags publish to npm's
-`latest` tag through the repository's release workflow.
+marketplace selects npm's `next` channel, so a fresh install resolves the current
+validated candidate instead of a stale version pinned in an old release tag.
+Package-affecting merges publish candidates to `next`; a stable version moves
+`latest` only through explicit maintainer promotion. Use an exact npm version
+(for example in `opencode.jsonc`) when you need reproducibility.
 
 ## Requirements
 
@@ -16,14 +19,26 @@ FlowGraph does not require Bun or a FlowGraph source checkout.
 
 ## Register the marketplace once
 
-In Terminal, register the FlowGraph GitHub marketplace at the release tag:
+In Terminal, register the FlowGraph GitHub marketplace from `main` (or from a
+release tag created after this selector was introduced):
 
 ```sh
-codex plugin marketplace add alvarolorentedev/opencode-flowgraph --ref v2.0.1
+codex plugin marketplace add alvarolorentedev/opencode-flowgraph --ref main
 ```
 
 This adds the Git-backed marketplace catalog to Codex. FlowGraph itself is
-installed from the exact npm version recorded in that catalog.
+installed from the npm `next` candidate selected by that catalog; the npm
+package carries its own exact version.
+
+Exact tag-pinned catalogs are intentionally not used for Alpha.
+semantic-release tags the analyzed source commit and the release does not
+write a version-bump commit to protected `main`, so the tagged tree cannot
+carry a newly allocated exact version without a branch write or tag rewrite.
+The `next` selector keeps the Git-backed install path working without a stale
+pin; use an exact npm version in `opencode.jsonc` (or `npm install
+@alvarolorentedev/opencode-flowgraph@<version>`) when byte-for-byte
+reproducibility is required. A maintainer can add a separate post-release pin
+update workflow if exact tag catalogs become mandatory.
 
 ## Install in Codex Desktop
 
@@ -92,7 +107,7 @@ workspace. FlowGraph's mobile path has not yet been device-validated.
   ```sh
   codex plugin remove flowgraph@flowgraph-alpha
   codex plugin marketplace remove flowgraph-alpha
-  codex plugin marketplace add alvarolorentedev/opencode-flowgraph --ref v2.0.1
+  codex plugin marketplace add alvarolorentedev/opencode-flowgraph --ref main
   codex plugin add flowgraph@flowgraph-alpha
   ```
 
@@ -105,8 +120,10 @@ workspace. FlowGraph's mobile path has not yet been device-validated.
   choose **Remove**.
 
 Uninstalling removes the plugin from Codex. It leaves project workflows and
-agent profiles in place. Every FlowGraph release publishes to npm's `latest`
-tag; this marketplace installs the exact version recorded in its catalog.
+agent profiles in place. New candidates publish to npm's `next` tag, while
+`latest` changes only through explicit promotion; this marketplace follows the
+`next` selector, and an installed plugin keeps the exact npm package version it
+resolved.
 
 ## OpenCode alternative
 
