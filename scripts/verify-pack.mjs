@@ -148,10 +148,11 @@ try {
   const marketplaceManifest = JSON.parse(readFileSync(path.join(root, ".agents", "plugins", "marketplace.json"), "utf8"))
   assert.equal(pluginManifest.name, "flowgraph")
   assert.equal(pluginManifest.version, VERSION)
-  // The repository marketplace is versioned by the release prepare hook, not
-  // committed; a recovery checkout may legitimately lag the supplied tarball.
+  // The Git-backed Codex marketplace follows the npm `next` channel, so a tag
+  // copied from main never carries a stale exact version. Recovery checks a
+  // supplied tarball whose catalog may predate this selector.
   if (!suppliedTarball) {
-    assert.equal(marketplaceManifest.plugins.find((plugin) => plugin.name === "flowgraph")?.source.version, VERSION)
+    assert.equal(marketplaceManifest.plugins.find((plugin) => plugin.name === "flowgraph")?.source.version, "next")
   }
   assert.equal(pluginManifest.extensions["com.openai"].interface.displayName, "FlowGraph")
   assert.equal(pluginManifest.extensions["com.openai"].interface.developerName, "Alvaro Lorente")

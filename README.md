@@ -157,7 +157,7 @@ Restart OpenCode in your project and enter:
 Register the marketplace in Terminal:
 
 ```bash
-codex plugin marketplace add alvarolorentedev/opencode-flowgraph --ref v2.0.1
+codex plugin marketplace add alvarolorentedev/opencode-flowgraph --ref main
 ```
 
 Open **Codex Desktop → Plugins Directory → FlowGraph Alpha → FlowGraph → Install**. Open a trusted project and ask:

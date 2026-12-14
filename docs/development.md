@@ -224,10 +224,10 @@ Update the plugin entry in `opencode.json(c)` and any agent prompts that call th
 
 FlowGraph uses [semantic-release](https://semantic-release.gitbook.io/) as the
 release engine. `.releaserc.json` defines the policy. `scripts/release.ts` is the
-minimal project glue for version-file sync, exact-tarball publication, bounded
-registry visibility reads, recovery and explicit promotion. semantic-release
-owns version allocation, Conventional Commit classification, release notes, the
-immutable tag and the GitHub release.
+minimal project glue for packaged version-file sync, exact-tarball publication,
+bounded registry visibility reads, recovery and explicit promotion.
+semantic-release owns version allocation, Conventional Commit classification,
+release notes, the immutable tag and the GitHub release.
 
 ### Version policy
 
@@ -241,13 +241,14 @@ semantic-release analyzes, not only on pull-request titles:
 - `docs:`, `test:`, `ci:`, `build:`, `chore:`, `refactor:` and merge commits do
   not publish by themselves.
 
-Do not bump `package.json`, `plugin.json`,
-`.agents/plugins/marketplace.json` or `src/version.ts` by hand. `bun run
-lint:commits` runs commitlint over the commits since the previous release tag,
-skipping an empty range when the tag points at `HEAD` for recovery; CI and the
-release workflow reject an invalid commit even when the pull-request title is
-valid. Public behavior changes must update the matching documentation
-in the same pull request; breaking changes need migration notes.
+Do not bump `package.json`, `plugin.json` or `src/version.ts` by hand. The
+Git-backed Codex catalog at `.agents/plugins/marketplace.json` deliberately
+selects the npm `next` dist-tag instead of a frozen version, so it never needs a
+release commit. `bun run lint:commits` runs commitlint over the commits since
+the previous release tag, skipping an empty range when the tag points at `HEAD`
+for recovery; CI and the release workflow reject an invalid commit even when the
+pull-request title is valid. Public behavior changes must update the matching
+documentation in the same pull request; breaking changes need migration notes.
 
 ### Candidate release (`@next`)
 
@@ -258,23 +259,31 @@ follows an earlier package-affecting merge so a final non-package merge cannot
 strand a release. Pull-request branches never publish.
 
 1. `bun install --frozen-lockfile`.
-2. `bun run typecheck`, `bun run test` and the pinned OpenCode 2.3.2 integration
-   suite. A failed check never reaches publication.
+2. `bun run check` (typecheck and the full unit suite) plus the pinned OpenCode
+   2.3.2 integration suite. A failed check never reaches publication.
 3. `bun run lint:commits` over the actual commit range.
 4. npm **11.21.3**, checked against the trusted-publishing range (11.21+ on
    11.x or 12.2+ on 12.x).
 5. `semantic-release` with `{ "name": "main", "channel": "next" }`. It allocates
    an ordinary SemVer version, generates notes, creates the immutable
    `v<version>` tag and a draft GitHub release with the packed tarball.
-6. The exec prepare hook syncs the four version files and builds.
-   `@semantic-release/npm` packs once into `.release/` without publishing.
+6. The exec prepare hook syncs `package.json`, `plugin.json` and
+   `src/version.ts` and builds. `@semantic-release/npm` packs once into
+   `.release/` without publishing. The Codex marketplace selector stays `next`;
+   it is not rewritten to a version that the tagged tree cannot contain.
 7. The exec publish hook verifies that exact file with
    `verify:pack --tarball`, records a publication attempt on the draft release,
-   runs `npm publish <tarball> --tag next --provenance --access public`, and
-   retries bounded registry reads. It never publishes a second pack, never
-   moves `latest` and fails closed on registry errors.
-8. The exec success hook uploads `SHA512SUMS` and marks a non-latest GitHub
-   prerelease. Promotion later turns that release stable.
+   and runs `npm publish <tarball> --tag next --provenance --access public`.
+   It passes the checked-out source commit as `GITHUB_SHA` so provenance, the
+   tarball `gitHead`, the tag and the registry `gitHead` agree even when a
+   queued run checked out a newer `main` than its event SHA. It retries bounded
+   registry reads, never publishes a second pack, never moves `latest` and
+   fails closed on registry errors.
+8. The exec success hook verifies the registry `gitHead` and integrity against
+   the tag and recorded tarball, requires `next` to point at this version (or a
+   newer candidate to have advanced it), then uploads `SHA512SUMS` and marks a
+   non-latest GitHub prerelease. An accepted but still invisible version is a
+   failed run, not a success; promotion later turns the finalized release stable.
 
 `concurrency: npm-publication` serializes candidate publication and promotion.
 The workflow checks out `main` after acquiring the lock, so accumulated merges
@@ -288,7 +297,8 @@ only creates and pushes the immutable version tag.
 An npm version can be accepted before its metadata is visible. The release body
 records `attempting`, `accepted` or `published`; any recorded attempt, including
 a nonzero or interrupted publish, is never republished from a later registry
-miss and stays blocked until the registry confirms the published identity.
+miss. Acceptance without visibility fails the run and leaves the candidate for
+a later exact-version recovery once the registry confirms it.
 
 ### Recovering a failed candidate
 
@@ -298,12 +308,19 @@ Dispatch the release workflow from `main` with the exact version:
 gh workflow run release.yml --ref main -f version=2.1.0
 ```
 
-Recovery requires the `v<version>` tag on `main`, downloads the recorded tarball
-and verifies its version, source and `verify:pack` result. An already-published
-identical version only repairs the release metadata. A recorded attempt that is
-still invisible is reported and never republished. Only a version with no
-recorded publication attempt is published. Recovery never rebuilds, repacks or
-moves the tag.
+Recovery requires the `v<version>` tag on `main`, checks the GitHub release
+exists, downloads the recorded tarball and verifies its version, source and
+`verify:pack` result. It attests the tag's source commit, never the newer
+`main` checkout. An already-published identical version only repairs the
+release metadata. A recorded attempt that is still invisible is reported and
+never republished. Only a version with no recorded publication attempt is
+published. Recovery never rebuilds, repacks or moves the tag.
+
+If semantic-release pushed the tag but the workflow stopped before creating the
+GitHub release or uploading the tarball, the exact bytes were never recorded.
+Recovery fails closed with a fix-forward instruction: merge a new
+release-bearing commit so semantic-release allocates the next version. Never
+rebuild or republish a version inferred from a missing asset.
 
 ### Explicit stable promotion (`@latest`)
 
@@ -316,12 +333,20 @@ gh workflow run promote.yml --ref main -f version=2.1.0
 
 The workflow must run from `main` and requires an exact stable version. It
 refuses a version that is unknown, unverified, older than `next`, lower than the
-current `latest`, or whose registry `gitHead` and integrity do not match the tag
-and the recorded tarball. It then moves only `latest` with
+current `latest`, not the current `next` candidate for a new move, or whose
+registry `gitHead` and integrity do not match the tag and the recorded tarball.
+It also refuses a new move unless the matching GitHub release is already a
+finalized non-draft prerelease, so an unfinalized draft can never become stable.
+It then moves only `latest` with
 `npm dist-tag add @alvarolorentedev/opencode-flowgraph@<version> latest`, verifies
-that `next` is unchanged, and marks the matching GitHub prerelease stable. It
-does not rebuild, republish or bump the version. Rerunning after a partial
-failure is idempotent.
+that `next` was not rewound, and marks the matching GitHub prerelease stable. It
+does not rebuild, republish or bump the version.
+
+Rerunning after a partial failure is idempotent: an already-moved `latest` is
+accepted and only the release metadata is repaired. That metadata-only repair
+still works after a newer candidate has advanced `next`; it never moves `next`
+backwards. A promotion preflight failure before the move leaves stable users on
+the previous `latest`.
 
 There is no implicit rollback or downgrade. Recover from a bad stable release by
 publishing and promoting a new higher version, then deprecating the bad one:
@@ -337,6 +362,10 @@ npm deprecate @alvarolorentedev/opencode-flowgraph@2.1.0 "Broken release; use 2.
 - `@latest` for stable users; candidates never move it.
 - An exact version (`@alvarolorentedev/opencode-flowgraph@2.1.0`) for
   reproducible installs.
+- The Git-backed Codex Alpha marketplace catalog selects `next`, so adding it at
+  `main` or a release tag resolves the current validated candidate and never
+  carries a stale exact pin. Use the exact npm version when reproducibility
+  matters (for example in `opencode.jsonc`).
 - Dist-tags are pointers. A normal SemVer range can resolve a published `@next`
   candidate while `latest` is unchanged. Pin exactly if that matters.
 
@@ -406,33 +435,62 @@ standard plugins do not provide:
 
 | Component | Lines | Responsibility |
 | --- | ---: | --- |
-| `scripts/release.ts` | 378 | Sync four version files, prove and publish the exact tarball, bounded visibility reads, attempt marker, recovery and promotion identity checks. |
+| `scripts/release.ts` | 350 | Sync the three packaged version files, prove and publish the exact tarball, attest the source SHA, bounded visibility reads, attempt marker, recovery and promotion identity checks. |
 | `.github/workflows/release.yml` | 92 | Candidate gates, semantic-release run and exact-version recovery. |
 | `.github/workflows/promote.yml` | 89 | Exact-version promotion, tag verification and release stabilization. |
 | `.releaserc.json` | 25 | Declarative semantic-release policy and `main` -> `next`. |
 | `commitlint.config.js` | 6 | Conventional Commit enforcement policy. |
-| `scripts/verify-pack.mjs` (release delta) | 26 | `--tarball` verification without rebuilding. |
-| **Total** | **616** | |
+| `scripts/verify-pack.mjs` (release delta) | 27 | `--tarball` verification without rebuilding. |
+| **Total** | **589** | |
 
-This replaces a 1000-line bespoke release engine (`scripts/release-decision.ts`
-552, `release.yml` 290, `promote.yml` 140, and an 18-line `verify-pack.mjs`
-delta), a 384-line (38%) reduction, and the superseded 799-line semantic-release
-attempt (533-line script and promotion workflow), a 183-line (23%) reduction.
-Against that attempt's pushed 659-line predecessor, the combined scope is 43
-lines smaller. Each remaining piece covers a guarantee standard plugins do not
-provide: `scripts/release.ts` syncs Flowgraph's extra version files, proves and
-publishes the already-packed tarball, reads bounded registry visibility, records
-publication attempts, recovers and checks promotion identity; the workflows add
-gates, serialized ordering and exact-version dispatch; `.releaserc.json` and
+Each remaining piece covers a guarantee standard plugins do not provide:
+`scripts/release.ts` keeps `package.json`, `plugin.json` and `src/version.ts`
+consistent, proves and publishes the already-packed tarball while attesting the
+actual source SHA, reads bounded registry visibility, records publication
+attempts, recovers, and checks promotion identity; the workflows add gates,
+serialized ordering and exact-version dispatch; `.releaserc.json` and
 `commitlint.config.js` declare the standard release policy; and
-`verify-pack.mjs --tarball` verifies the exact bytes without rebuilding. Tests
-(510 lines: 500-line release suite plus 10-line type declaration), documentation
-and generated lockfiles are excluded from this count and reported separately.
-The tracked `main` baseline was only a 128-line latest-only workflow with no
-promotion or exact-artifact guarantees; the branch diff for this combined scope
-is +577/-89 lines (net +488, 616 after) because it adds those safeguards. Do not
-add a second version allocator, commit classifier, release-note generator or
-release script.
+`verify-pack.mjs --tarball` verifies the exact bytes without rebuilding. The
+Codex marketplace catalog carries the `next` selector instead of a version, so
+`syncVersion` no longer rewrites it. Tests (665 lines: a 655-line release suite
+plus a 10-line type declaration), documentation and generated lockfiles are
+excluded from this count and reported separately.
+
+This round removed the duplicate version allocator, commit classifier,
+release-note generator and the pure decision wrappers, leaving semantic-release,
+npm and GitHub as the release engine and only the exact-artifact, visibility,
+recovery and promotion glue above. The Git-backed Codex catalog follows the
+`next` selector because semantic-release tags the analyzed source commit and
+does not write a version-bump commit to protected `main`; an exact pin in a tag
+tree would require a branch write or tag rewrite, which the release policy
+forbids. This incompatibility is documented for maintainer decision; exact
+reproducibility remains available through the npm version. Measured against the tracked `main` baseline
+(a single 128-line latest-only workflow with no candidate allocation, promotion
+or exact-artifact guarantees), the combined scope diff is +550/-89 lines (net
+**+461**, 589 after): the baseline did not contain these guarantees, so a net
+reduction against it is not achievable without dropping them. The smallest
+viable implementation and its tradeoff are recorded here for maintainer
+decision; it is 27 lines smaller than the pre-correction branch state (616).
+Do not add a second commit classifier, release-note generator or release script.
+
+### Read-only candidate check
+
+Before this change, at source `84b363c4cdb94fa56be12111af3041bf541128c9`
+(47 commits after `v2.0.1`), a read-only run of the configured
+`@semantic-release/commit-analyzer` selected a **minor** release, predicting
+`2.1.0` from `2.0.1`. The candidate is unused: `npm view
+@alvarolorentedev/opencode-flowgraph@2.1.0 version` returns `E404`. The tracked
+merge of #18, `c4b53013e9c89893ed22d18699ff2a70abac2443`, is an ancestor of that
+source. Run the same check with:
+
+```sh
+git describe --tags --abbrev=0 --match 'v[0-9]*'
+npm view @alvarolorentedev/opencode-flowgraph@2.1.0 version
+```
+
+A full `bun run release -- --dry-run` also ran, but semantic-release refused to
+select a version because the local `main` branch is behind `origin/main`; no tag,
+publish or dist-tag move happened.
 
 ### Verify
 
@@ -448,9 +506,11 @@ npm audit signatures
 - **Configuration expired**: recreate the trusted publisher and act within 2 days.
 - **`latest moved` / `next ahead`**: the candidate step refuses to continue. Inspect `npm view ... dist-tags`; do not move a tag by hand.
 - **Integrity mismatch**: never republish the version. Investigate, then release a new version.
-- **Accepted but not visible**: the candidate is pending at npm. Do not rerun a publish; promotion fails until the version is visible.
+- **Accepted but not visible**: the candidate run fails; the version is pending at npm. Do not rerun a publish. Dispatch `release.yml` with the exact version once the registry shows it; promotion also refuses it until it is visible.
+- **Tag without a release or tarball**: recovery fails closed with a fix-forward instruction. Merge a new release-bearing commit; never rebuild or republish the missing bytes.
+- **Unfinalized draft candidate**: promotion refuses it. Finish candidate publication/recovery so the release is a verified non-draft prerelease first.
 - **Failed publish with an existing tag**: dispatch `release.yml` with the exact version; recovery publishes the recorded tarball without rebuilding.
-- **Newer `next` candidate**: promote the newest candidate; a lower version is refused as stale.
+- **Newer `next` candidate**: promote the newest candidate; a lower version is refused as stale. Metadata-only promotion reruns still work after `next` advances.
 
 ## Agent-first readiness verification (2026-12-01)
 
