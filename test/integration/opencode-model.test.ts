@@ -523,8 +523,8 @@ nodes:
       }
     })
     const providerPort = await listenLoopback(mockProvider)
-    // A long poll interval keeps the runner from routing the finished step before the kill,
-    // so restart recovery must reconcile the persisted report itself.
+    // Keep a long fallback poll interval while native completion notifications may
+    // still route promptly; restarting must preserve the completed result either way.
     const { directory, project, home } = await onceProject(providerPort, "flowgraph-report-restart-integration-", {
       pollIntervalMs: 60_000,
       allowBackgroundWork: true,
@@ -541,7 +541,7 @@ nodes:
       await waitForWorkflow(server, "once")
       const started = await route(server, "startRun", {
         workflowID: "once",
-        objective: "verify durable report recovery",
+        objective: "verify durable report across restart",
         requestID: "report-restart-start",
       })
       const runID = String(started.runID)
@@ -554,7 +554,8 @@ nodes:
       expect(reports).toBe(1)
       expect(followUpReached).toBe(true)
 
-      // The turn and its report are durable before the kill; only the routing is lost.
+      // The turn and its report are durable before the kill. Restarting must preserve
+      // the completed result, or reconcile the persisted report, without re-sending work.
       await wait(2_000)
       const beforeCrash = (await route(server, "getRun", { runID })) as {
         run: { project: { id: string; canonical: string } }

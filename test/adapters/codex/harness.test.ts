@@ -127,12 +127,17 @@ rl.on("line", (line) => {
       project: { id: "codex_fixture", canonical: project, directory: project },
       workflowRoot: workflows,
       storage: new FileSystemStoragePort({ directory: state }),
+      // The detected notification path must not depend on polling; the missing
+      // notification path keeps polling/thread-read reconciliation.
+      options: { pollIntervalMs: notifyCompletion ? 60_000 : 5, recoveryGraceMs: 50 },
       harness: async (context) => {
         adapter = new CodexHarness({ project, agentDirectory: agents, sessionDirectory: sessions, protectedStateDirectory: protectedState, codexHome: root, codex: fakeCodex, pluginID: "flowgraph@flowgraph-local", intake: context.intake, invocations: context.invocations })
         await adapter.start()
         return adapter
       },
     })
+    const changed: string[] = []
+    const unsubscribe = adapter!.observeSessionChanges((session) => changed.push(session))
     try {
       expect((await runtime.harness.listAgents()).map((agent) => agent.id)).toEqual(["developer"])
       expect(adapter?.capabilities.security.protectedPaths).toBe("best_effort")
@@ -149,6 +154,7 @@ rl.on("line", (line) => {
       expect(finalStep.audit?.toolCalls).toEqual([{ name: "mcp:node_repl/js", status: "completed", at: finalStep.completedAt, mutating: true, nativeID: "tool_test_1" }])
       expect(finalStep.audit?.mutatingToolCalls).toBe(1)
       expect(detail.run.stepCount).toBe(1)
+      expect(changed).toContain("thread_test")
       const callsRead = await fs.readFile(calls, "utf8")
       const messages = callsRead.trim().split("\n").map((line) => JSON.parse(line))
       const threadStart = messages.find((message) => message.method === "thread/start").params
@@ -171,6 +177,7 @@ rl.on("line", (line) => {
       expect(argv).toContain("agents.enabled=false")
       expect(argv).toContain('web_search="disabled"')
     } finally {
+      unsubscribe()
       await runtime.shutdown()
       await adapter?.close()
     }

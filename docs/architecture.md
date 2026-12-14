@@ -101,11 +101,13 @@ The OpenCode RPC entry (`src/rpc.ts`) is a re-export of the adapter’s RPC defi
 - `cancel`
 - `completionInstruction` (optional)
 - `submissionState` (optional)
+- `observeSessionChanges` (optional wake hint)
 
 Key rules:
 
 - `submit` resolves after admission, not after completion.
 - `inspect` is cheap and repeatable; it returns a terminal state only when the harness is finished.
+- `observeSessionChanges` only wakes the runner to re-observe with bounded polling as fallback; it never validates a result or advances a transition.
 - `pendingPermissions` returns `unknown` when the adapter cannot prove absence.
 - `cancel` returns `true` only when the stop is confirmed.
 - Adapters must be safe for concurrent calls on different sessions.
