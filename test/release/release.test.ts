@@ -161,6 +161,18 @@ describe("version file sync", () => {
   it("rejects prerelease versions", () => {
     expect(() => syncVersion("3.1.4-rc.1", { root: fixture(), source: "deadbeef" })).toThrow(/non-stable/u)
   })
+
+  it("keeps the source SHA when semantic-release/npm bumps the version", () => {
+    const directory = fixture()
+    syncVersion("3.1.4", { root: directory, source: "deadbeef" })
+    const result = spawnSync(
+      "npm",
+      ["version", "3.1.4", "--no-git-tag-version", "--allow-same-version"],
+      { cwd: directory, encoding: "utf8" },
+    )
+    expect(result.status, result.stderr).toBe(0)
+    expect(JSON.parse(readFileSync(path.join(directory, "package.json"), "utf8")).gitHead).toBe("deadbeef")
+  }, 120_000)
 })
 
 describe("registry decisions", () => {
