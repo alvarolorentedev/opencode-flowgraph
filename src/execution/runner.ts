@@ -22,7 +22,7 @@ import { RunOwnershipError, type RunLock, type RunLockManager } from "../state/c
 import { runHarnessAccess, type ExecutionSnapshot, type HarnessAdapter } from "./harness.js"
 import type { InvocationRegistry } from "./report-intake.js"
 import { activeSteps, advance, blockersOf, definitionOf, executionBudget, executionElapsed, FrontierLimitError, MAX_WALL_TIME_MS, nodeBudget, projectCheckpoint, RepeatedTransitionError, reservedSnapshotNodeConflict, reviewGateID, trackTransition } from "./checkpoint.js"
-import { isTerminalStatus } from "./lifecycle.js"
+import { isTerminalStatus, pendingHumanBlockers } from "./lifecycle.js"
 
 const OBSERVATION_MS = 5_000
 const NATIVE_REQUEST_MS = 20_000
@@ -297,6 +297,27 @@ function mergeAccounting(existing: StepRecord, observation: NativeObservation | 
   return { ...existing, ...mergedAccounting(existing, observation) }
 }
 
+function retryBudgetAvailable(run: RunRecord): boolean {
+  return run.recovery.attempts < run.workflowSnapshot.limits.max_recovery_attempts
+}
+
+function completedStepRecord(
+  run: RunRecord,
+  active: ActiveStep,
+  snapshot: ExecutionSnapshot,
+  result: NonNullable<StepRecord["result"]>,
+  now: number,
+  existing?: StepRecord,
+): StepRecord & { result: NonNullable<StepRecord["result"]> } {
+  return {
+    ...stepRecord(run, active, snapshot, existing),
+    status: "completed",
+    result,
+    nativeOutcome: "succeeded",
+    completedAt: snapshot.finishedAt ?? now,
+  }
+}
+
 
 export class WorkflowRunner {
   private readonly store: WorkflowStore
@@ -372,14 +393,19 @@ export class WorkflowRunner {
     return run
   }
 
-  private async accountingForSteps(run: RunRecord, steps: StepRecord[]): Promise<{ usage: RunRecord["usage"]; audit: RunRecord["audit"] }> {
-    if (!steps.some((step) => run.steps.some((item) => item.stepID === step.stepID))) {
-      return steps.reduce((current, step) => ({
-        usage: mergeUsage(current.usage, step.usage),
-        audit: mergeAudit(current.audit, scopeAudit(step.audit, step.stepID)),
-      }), { usage: run.usage, audit: run.audit })
-    }
+  private async canonicalReport(run: RunRecord, stepID: string, sessionID: string) {
+    const report = await this.store.getReport(run.project.id, run.runID, stepID)
+    return report?.sessionID === sessionID ? report : undefined
+  }
 
+  private stopConfirmed(active: ActiveStep, snapshot: ExecutionSnapshot | undefined): boolean {
+    return !this.submissionOutstanding(active) && isStopped(snapshot)
+  }
+
+  private async accountingForSteps(run: RunRecord, steps: StepRecord[]): Promise<{ usage: RunRecord["usage"]; audit: RunRecord["audit"] }> {
+    if (steps.length === 0) return { usage: run.usage, audit: run.audit }
+    // One canonical rebuild from persisted step records keeps corrected and
+    // repeated settlements idempotent instead of merging deltas onto aggregates.
     const replacements = new Map(steps.map((step) => [step.stepID, step]))
     const ids = [...new Set([...run.steps.map((step) => step.stepID), ...steps.map((step) => step.stepID)])]
     const records = await Promise.all(ids.map(async (stepID) => replacements.get(stepID) ??
@@ -817,7 +843,7 @@ export class WorkflowRunner {
     options: { preserveActive?: boolean; step?: StepRecord; delay?: number } = {},
   ): Promise<RunRecord> {
     const now = this.now()
-    const retry = run.recovery.attempts < run.workflowSnapshot.limits.max_recovery_attempts && run.status !== "pausing"
+    const retry = run.status !== "pausing" && retryBudgetAvailable(run)
     const active = run.execution!.branches.find((current) => current.id === branch.id)!.active
     const unusedSession = !retry && options.preserveActive && active?.phase === "ready" && active.resultAttempts === 0
     let saved = options.step
@@ -848,7 +874,7 @@ export class WorkflowRunner {
   }
 
   private async releaseRetry(run: RunRecord, branch: Branch): Promise<RunRecord> {
-    if (run.recovery.attempts >= run.workflowSnapshot.limits.max_recovery_attempts) {
+    if (!retryBudgetAvailable(run)) {
       return this.queueRetry(run, branch, branch.blocker?.message ?? "The node needs another attempt.", { preserveActive: branch.active !== undefined })
     }
     const now = this.now()
@@ -1032,12 +1058,9 @@ export class WorkflowRunner {
 
     switch (snapshot.state) {
       case "succeeded": {
-        const report = await this.store.getReport(run.project.id, run.runID, stepID)
-        if (report?.sessionID === sessionID) {
-          return { type: "completed", step: {
-            ...stepRecord(run, active, snapshot), status: "completed", result: report.result, nativeOutcome: "succeeded",
-            completedAt: snapshot.finishedAt ?? this.now(),
-          } }
+        const report = await this.canonicalReport(run, stepID, sessionID)
+        if (report !== undefined) {
+          return { type: "completed", step: completedStepRecord(run, active, snapshot, report.result, this.now()) }
         }
         if (!this.harness.capabilities.results.corrections) {
           return { type: "failed", observation: snapshot, failure: {
@@ -1176,12 +1199,12 @@ export class WorkflowRunner {
       }
       case "timeout": {
         let snapshot = await this.inspect(active)
-        if (!isStopped(snapshot) && active.stopRequestedAt === undefined) {
+        if (!this.stopConfirmed(active, snapshot) && active.stopRequestedAt === undefined) {
           run = await updateBranch((draft) => { draft.active!.stopRequestedAt = this.now() })
           void this.interrupt(active.sessionID).catch(() => undefined)
           return false
         }
-        if (!isStopped(snapshot) && this.now() - (active.stopRequestedAt ?? this.now()) < STOP_RECONCILIATION_MS) {
+        if (!this.stopConfirmed(active, snapshot) && this.now() - (active.stopRequestedAt ?? this.now()) < STOP_RECONCILIATION_MS) {
           return this.applyObservation(run, branch, active, { type: "blocked", blocker: {
             type: "ambiguous_node", message: `node "${active.nodeID}" exceeded its timeout; native execution could not be confirmed stopped yet`,
             since: this.now(), nodeID: active.nodeID, stepID: active.stepID,
@@ -1192,16 +1215,10 @@ export class WorkflowRunner {
           return this.applyObservation(run, branch, active, { type: "blocked", blocker: background, observation: snapshot })
         }
         if (snapshot?.state === "succeeded") {
-          const report = await this.store.getReport(projectID, run.runID, active.stepID)
-          if (report?.sessionID === active.sessionID) {
+          const report = await this.canonicalReport(run, active.stepID, active.sessionID)
+          if (report !== undefined) {
             const existing = await this.store.getStep(projectID, run.runID, active.stepID)
-            const step = {
-              ...stepRecord(run, active, snapshot, existing),
-              status: "completed" as const,
-              result: report.result,
-              nativeOutcome: "succeeded" as const,
-              completedAt: snapshot.finishedAt ?? this.now(),
-            }
+            const step = completedStepRecord(run, active, snapshot, report.result, this.now(), existing)
             return this.applyObservation(run, branch, active, { type: "completed", step })
           }
           return this.applyObservation(run, branch, active, {
@@ -1220,7 +1237,7 @@ export class WorkflowRunner {
             nodeID: active.nodeID, stepID: active.stepID, nativeErrorType: snapshot.error?.type,
           } })
         }
-        const stopped = isStopped(snapshot)
+        const stopped = this.stopConfirmed(active, snapshot)
         if (stopped && active.retryAuthorized) {
           const permissions = await this.permissions(active.sessionID)
           if (permissions.state === "pending") return false
@@ -1382,7 +1399,7 @@ export class WorkflowRunner {
         await this.interrupt(step.sessionID).catch(() => false) : false
       const after = request.has(step.stepID) && !isStopped(before) ? await this.inspect(step) : undefined
       const observation = after ?? before
-      const confirmed = !this.submissionOutstanding(step) && isStopped(observation)
+      const confirmed = this.stopConfirmed(step, observation)
       if (confirmed) this.invocations.unregister(step.sessionID)
       return {
         accepted,
@@ -1396,8 +1413,8 @@ export class WorkflowRunner {
       const observation = stopped[index]?.observation
       const confirmed = stopped[index]?.confirmed === true
       const background = observation === undefined ? undefined : this.backgroundBlocker(observation, step)
-      const report = await this.store.getReport(run.project.id, run.runID, step.stepID)
-      const completed = observation?.state === "succeeded" && report?.sessionID === step.sessionID
+      const report = await this.canonicalReport(run, step.stepID, step.sessionID)
+      const completed = observation?.state === "succeeded" && report !== undefined
       const failure = run.failure?.stepID === step.stepID ? run.failure : undefined
       const merged = stepRecord(run, step, observation, existing)
       let blocker: Blocker | undefined
@@ -1405,13 +1422,7 @@ export class WorkflowRunner {
       if (completed) {
         // Completion may race cancellation. Persist the canonical report but
         // never advance the cancelled/failed graph.
-        record = {
-          ...merged,
-          status: "completed",
-          result: report.result,
-          nativeOutcome: "succeeded",
-          completedAt: observation.finishedAt ?? this.now(),
-        }
+        record = completedStepRecord(run, step, observation, report.result, this.now(), existing)
         blocker = background
       } else if (existing !== undefined && existing.status !== "running" &&
           (existing.status !== "ambiguous" || !confirmed)) {
@@ -1611,7 +1622,7 @@ export class WorkflowRunner {
       if (retries.length > 0 && !confirmRetry && run.status !== "paused") {
         throw new AmbiguousResumeError("this recovery checkpoint requires explicit retry confirmation")
       }
-      const human = execution.branches.filter((branch) => branch.blocker?.type === "human_input")
+      const human = pendingHumanBlockers(run)
       const pendingWork = execution.branches.some((branch) => branch.active || branch.blocker?.type === "permission")
       if (human.length > 0 && !pendingWork && run.status !== "paused") {
         throw new NotResumableError("the run is waiting for a human decision; answer the human step instead")
@@ -1623,7 +1634,8 @@ export class WorkflowRunner {
           unknownPermissionSteps.has(branch.active.stepID)))
       if (ambiguous.length > 0 && !confirmRetry) throw new AmbiguousResumeError()
       const observed = await Promise.all(ambiguous.map(async (branch) => ({ branch, snapshot: await runner.inspect(branch.active!) })))
-      const requesting = observed.filter(({ branch, snapshot }) => branch.active!.stopRequestedAt === undefined && !isStopped(snapshot))
+      const requesting = observed.filter(({ branch, snapshot }) =>
+        branch.active!.stopRequestedAt === undefined && !runner.stopConfirmed(branch.active!, snapshot))
       if (requesting.length > 0) run = await runner.update(run, (draft) => {
         for (const branch of draft.execution!.branches) {
           if (requesting.some((item) => item.branch.id === branch.id)) branch.active!.stopRequestedAt = runner.now()
@@ -1639,7 +1651,7 @@ export class WorkflowRunner {
           snapshot = (await runner.inspect(active)) ?? before
         }
         const saved = await runner.store.getStep(projectID, run.runID, active.stepID)
-        const report = await runner.store.getReport(projectID, run.runID, active.stepID)
+        const report = await runner.canonicalReport(run, active.stepID, active.sessionID)
         const background = snapshot === undefined ? undefined : runner.backgroundBlocker(snapshot, active)
         if (background !== undefined) {
           const merged = stepRecord(run, active, snapshot, saved)
@@ -1665,7 +1677,7 @@ export class WorkflowRunner {
           })
           throw new NotResumableError(background.message)
         }
-        if (!isStopped(snapshot)) {
+        if (!runner.stopConfirmed(active, snapshot)) {
           if (accepted !== false || (active.stopRequestedAt !== undefined &&
               runner.now() - active.stopRequestedAt < STOP_RECONCILIATION_MS)) {
             outcomes.push({ branch, pending: true as const })
@@ -1674,7 +1686,7 @@ export class WorkflowRunner {
           throw new NotResumableError(`could not confirm node "${active.nodeID}" stopped`)
         }
         const completed = (saved?.status === "completed" && saved.result !== undefined) ||
-          (snapshot?.state === "succeeded" && report?.sessionID === active.sessionID)
+          (snapshot?.state === "succeeded" && report !== undefined)
         if (completed || snapshot?.state === "succeeded") {
           // Completion may race cancellation. Leave the step active for recovery to
           // reconcile its canonical report; never replace it with a retry.
