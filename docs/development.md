@@ -414,7 +414,7 @@ standard plugins do not provide:
 This replaces a 982-line bespoke release engine, a 348-line (35%) reduction,
 and the superseded 800-line semantic-release attempt (533-line script and
 promotion workflow), a 166-line (21%) reduction. Against that attempt's pushed
-675-line predecessor, the combined scope is 41 lines smaller. The remaining
+659-line predecessor, the combined scope is 25 lines smaller. The remaining
 glue exists because standard semantic-release plugins do not sync Flowgraph's
 extra version files, verify and publish an already-packed tarball, record
 registry visibility, or validate an exact promotion. Tests (269 lines),
