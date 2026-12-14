@@ -48,7 +48,7 @@ jobs:
           set -euo pipefail
           npm install -g npm@latest
           node --version
-          bun scripts/release-decision.ts check-npm --version "$(npm --version)"
+          bun scripts/release.mjs check-npm --version "$(npm --version)"
 
       - name: Plan the promotion
         id: plan
@@ -58,26 +58,16 @@ jobs:
           REF: ${{ github.ref }}
         run: |
           set -euo pipefail
-          LATEST="$(npm view "$PACKAGE" dist-tags.latest 2>/dev/null || true)"
-          LATEST="${LATEST:-none}"
-          NEXT="$(npm view "$PACKAGE" dist-tags.next 2>/dev/null || true)"
-          NEXT="${NEXT:-none}"
+          TAGS="$(bun scripts/release.mjs dist-tags)"
+          LATEST="$(node -p 'JSON.parse(process.argv[1]).latest ?? "none"' "$TAGS")"
+          NEXT="$(node -p 'JSON.parse(process.argv[1]).next ?? "none"' "$TAGS")"
 
-          PUBLISHED=false
-          GIT_HEAD=none
-          REGISTRY_INTEGRITY=none
-          if npm view "$PACKAGE@$VERSION" version >/dev/null 2>&1; then
-            PUBLISHED=true
-            MANIFEST="$(npm view "$PACKAGE@$VERSION" --json)"
-            GIT_HEAD="$(node -e 'const m = JSON.parse(process.argv[1]); console.log(m.gitHead || "none")' "$MANIFEST")"
-            REGISTRY_INTEGRITY="$(node -e 'const m = JSON.parse(process.argv[1]); console.log(m.dist?.integrity || "none")' "$MANIFEST")"
-          fi
+          REGISTRY="$(bun scripts/release.mjs registry-info --version "$VERSION")"
+          PUBLISHED="$(node -p 'JSON.parse(process.argv[1]).published' "$REGISTRY")"
+          GIT_HEAD="$(node -p 'JSON.parse(process.argv[1]).gitHead ?? "none"' "$REGISTRY")"
+          REGISTRY_INTEGRITY="$(node -p 'JSON.parse(process.argv[1]).integrity ?? "none"' "$REGISTRY")"
 
-          TAG_SHA=none
-          if git rev-parse -q --verify "refs/tags/v$VERSION" >/dev/null; then
-            TAG_SHA="$(git rev-list -n 1 "v$VERSION")"
-          fi
-
+          TAG_SHA="$(git rev-parse -q --verify "refs/tags/v$VERSION^{commit}" || echo none)"
           SOURCE_ON_MAIN=false
           if [ "$TAG_SHA" != "none" ] && git merge-base --is-ancestor "$TAG_SHA" origin/main; then
             SOURCE_ON_MAIN=true
@@ -92,17 +82,11 @@ jobs:
           if [ "$RELEASE_EXISTS" = "true" ]; then
             mkdir -p .release
             if gh release download "v$VERSION" --pattern '*.tgz' --dir .release --clobber; then
-              ARTIFACT_INTEGRITY="$(node -e '
-                const crypto = require("node:crypto");
-                const fs = require("node:fs");
-                const tarball = fs.readdirSync(".release").find((file) => file.endsWith(".tgz"));
-                const hash = crypto.createHash("sha512").update(fs.readFileSync(".release/" + tarball)).digest("base64");
-                console.log("sha512-" + hash);
-              ')"
+              ARTIFACT_INTEGRITY="$(bun scripts/release.mjs tarball-integrity --tarball "$(ls .release/*.tgz)")"
             fi
           fi
 
-          PLAN="$(bun scripts/release-decision.ts plan-promotion \
+          PLAN="$(bun scripts/release.mjs plan-promotion \
             --version "$VERSION" \
             --ref "$REF" \
             --latest "$LATEST" \
@@ -115,8 +99,7 @@ jobs:
             --registry-integrity "$REGISTRY_INTEGRITY" \
             --artifact-integrity "$ARTIFACT_INTEGRITY")"
           echo "$PLAN"
-          ACTION="$(node -p 'JSON.parse(process.argv[1]).action' "$PLAN")"
-          echo "action=$ACTION" >> "$GITHUB_OUTPUT"
+          echo "action=$(node -p 'JSON.parse(process.argv[1]).action' "$PLAN")" >> "$GITHUB_OUTPUT"
           echo "next_before=$NEXT" >> "$GITHUB_OUTPUT"
 
       - name: Move the latest dist-tag
@@ -132,7 +115,7 @@ jobs:
           NEXT_BEFORE: ${{ steps.plan.outputs.next_before }}
         run: |
           set -euo pipefail
-          bun scripts/release-decision.ts check-tags --latest "$VERSION" --next "$NEXT_BEFORE"
+          bun scripts/release.mjs check-tags --latest "$VERSION" --next "$NEXT_BEFORE"
           npm view "$PACKAGE" dist-tags
           if gh release view "v$VERSION" --json isPrerelease -q '.isPrerelease' 2>/dev/null | grep -qx true; then
             gh release edit "v$VERSION" --prerelease=false
