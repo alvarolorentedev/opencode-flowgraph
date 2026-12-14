@@ -570,3 +570,23 @@ and the gates were rerun on the merged tree:
   paths. An out-of-scope record raises `invalid_state`, so it is never returned
   as an in-scope run and never counted as evidence that no run was admitted.
 
+## Uncapped objective verification (2026-12-14)
+
+Verified locally with Bun 1.4.5:
+
+- `bun run check` — typecheck plus 41 passed / 2 skipped test files
+  (484 passed, 11 skipped; the skipped files are the opt-in OpenCode
+  integration suites).
+- `bun run build:gui`, `bun run build:codex`, and the real npm
+  pack/install `bun run verify:pack` all passed.
+- `bun run test:integration:pinned` on OpenCode 2.3.2 passed ten tests with
+  zero skips, including the `limits.maxObjectiveBytes: null` capability and a
+  17,735-byte Unicode objective roundtrip through RPC.
+- Unit coverage includes the exact 18,937- and 17,735-byte objectives,
+  objectives above 24 KiB and 128 KiB, multibyte Unicode, complete prompt
+  forwarding through OpenCode, Codex App Server, MCP, server command, RPC, and
+  CLI adapters, nested workflow calls, restart persistence, delimiter escaping,
+  and pre-admission storage-limit rejection with no orphaned run, source,
+  harness sidecar, or idempotency entry. The companion Taskfeed repository is
+  outside this workspace; `docs/taskfeed-2.0.md` records its required schema and
+  objective-cap changes.
