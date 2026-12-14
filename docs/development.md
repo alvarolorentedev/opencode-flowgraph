@@ -278,11 +278,12 @@ strand a release. Pull-request branches never publish.
 
 `concurrency: npm-publication` serializes candidate publication and promotion.
 The workflow checks out `main` after acquiring the lock, so accumulated merges
-release from the newest commit. Every newer `main` push queues a run, so a run
-that publishes an older checkout is followed by one that analyzes any newer
-release-bearing commits; a final merge is not silently lost. The workflow has
-no tag trigger and writes no branch; semantic-release only creates and pushes
-the immutable version tag.
+release from the newest commit. Every push to `main` queues its own run: if
+`main` moves during the gates, semantic-release exits without tagging when its
+checkout is behind, and the queued run checks out the newest commit and
+analyzes any newer release-bearing commits, so a final merge is not silently
+lost. The workflow has no tag trigger and writes no branch; semantic-release
+only creates and pushes the immutable version tag.
 
 An npm version can be accepted before its metadata is visible. The release body
 records `attempting`, `accepted` or `published`; any recorded attempt, including
