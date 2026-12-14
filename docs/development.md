@@ -403,15 +403,15 @@ standard plugins do not provide:
 
 | Component | Lines | Responsibility |
 | --- | ---: | --- |
-| `scripts/release.ts` | 386 | Sync four version files, prove and publish the exact tarball, bounded visibility reads, attempt marker, recovery and promotion identity checks. |
+| `scripts/release.ts` | 378 | Sync four version files, prove and publish the exact tarball, bounded visibility reads, attempt marker, recovery and promotion identity checks. |
 | `.github/workflows/release.yml` | 110 | Candidate gates, semantic-release run and exact-version recovery. |
 | `.github/workflows/promote.yml` | 89 | Exact-version promotion, tag verification and release stabilization. |
 | `.releaserc.json` | 25 | Declarative semantic-release policy and `main` -> `next`. |
 | `commitlint.config.js` | 6 | Conventional Commit enforcement policy. |
 | `scripts/verify-pack.mjs` (release delta) | 22 | `--tarball` verification without rebuilding. |
-| **Total** | **638** | |
+| **Total** | **630** | |
 
-This replaces a 982-line bespoke release engine, a 344-line (35%) reduction.
+This replaces a 982-line bespoke release engine, a 352-line (36%) reduction.
 The remaining glue exists because standard semantic-release plugins do not
 sync Flowgraph's extra version files, verify and publish an already-packed
 tarball, record registry visibility, or validate an exact promotion. Tests

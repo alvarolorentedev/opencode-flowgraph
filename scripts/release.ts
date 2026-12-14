@@ -10,7 +10,7 @@
  */
 import { spawnSync } from "node:child_process"
 import { createHash } from "node:crypto"
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { compare, gt, lt, prerelease, valid } from "semver"
@@ -153,24 +153,16 @@ function checkTarball(tarball: string, version: string, source: string, strict: 
   if ((strict || packed.gitHead) && packed.gitHead !== source) fail(`tested tarball records ${packed.gitHead ?? "no source"}, not ${source}`)
 }
 function findTarball(version: string, source: string, download: boolean, strict: boolean): string {
-  const matching = () => {
-    if (!existsSync(releaseDir)) return []
-    return readdirSync(releaseDir)
-      .filter((name) => name.endsWith(".tgz") && !name.startsWith("._"))
-      .map((name) => path.join(releaseDir, name))
-      .filter((file) => tarballIdentity(file).version === version)
+  // npm names a scoped tarball <scope>-<name>-<version>.tgz.
+  const file = path.join(releaseDir, `${PACKAGE.slice(1).replace("/", "-")}-${version}.tgz`)
+  if (!existsSync(file) && download) {
+    mkdirSync(releaseDir, { recursive: true })
+    const result = gh("release", "download", `v${version}`, "--pattern", "*.tgz", "--dir", releaseDir, "--clobber")
+    if (result.code !== 0) fail(`cannot download the tested tarball for v${version}: ${result.stderr.trim()}`)
   }
-  const local = matching()
-  if (local.length === 1) return checkTarball(local[0]!, version, source, strict), local[0]!
-  if (local.length > 1) fail(`multiple packed tarballs for ${version} in ${releaseDir}`)
-  if (!download) fail(`no packed tarball for ${version} in ${releaseDir}`)
-  mkdirSync(releaseDir, { recursive: true })
-  const result = gh("release", "download", `v${version}`, "--pattern", "*.tgz", "--dir", releaseDir, "--clobber")
-  if (result.code !== 0) fail(`cannot download the tested tarball for v${version}: ${result.stderr.trim()}`)
-  const downloaded = matching()
-  if (downloaded.length !== 1) fail(`expected one tested tarball for v${version}, found ${downloaded.length}`)
-  checkTarball(downloaded[0]!, version, source, strict)
-  return downloaded[0]!
+  if (!existsSync(file)) fail(`no packed tarball for ${version} in ${releaseDir}`)
+  checkTarball(file, version, source, strict)
+  return file
 }
 function tagSource(tag: string): string {
   const result = git("rev-list", "-n", "1", `refs/tags/${tag}`)
