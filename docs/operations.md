@@ -148,9 +148,10 @@ never received in the `startRun` response.
   `findRun` returns `not_found`.
 - `not_found` is positive evidence only for that project storage. The OpenCode
   plugin and the standalone CLI use different backends; a different server or
-  project database is a different scope. A matching run in a sibling worktree is
-  returned as `found` with its `project`, so the caller can detect the mismatch
-  instead of assuming the assigned worktree is idle.
+  project database is a different scope. A matching run in a sibling worktree
+  that shares this project key is returned as `found` with its `project`, so the
+  caller can detect the mismatch instead of assuming the assigned worktree is
+  idle.
 - An unreadable or corrupt inventory is an RPC error (`unavailable` or
   `invalid_state`), never `not_found`. Keep the execution reservation and
   re-observe.
