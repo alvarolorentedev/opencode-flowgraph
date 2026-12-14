@@ -1,3 +1,4 @@
+import { EXTENSION_ID, RESOURCE_MIME_TYPE } from "@modelcontextprotocol/ext-apps/server"
 import type { RunGraphOutput } from "../../contract.js"
 import type { RunSummary } from "../../state/types.js"
 import { isTerminalStatus } from "../../execution/lifecycle.js"
@@ -6,7 +7,7 @@ import { PLUGIN_VERSION } from "../../version.js"
 
 export const GRAPH_TOOL_NAME = "flowgraph_graph"
 export const GRAPH_RESOURCE_URI = "ui://flowgraph/graph.html"
-export const GRAPH_RESOURCE_MIME = "text/html;profile=mcp-app"
+export const GRAPH_RESOURCE_MIME = RESOURCE_MIME_TYPE
 
 type Message = Record<string, any>
 
@@ -64,7 +65,7 @@ function hasExtension(capabilities: unknown, name: string): boolean {
 
 export function hostSurfaces(capabilities: unknown): HostSurfaces {
   return {
-    inline: hasExtension(capabilities, "io.modelcontextprotocol/ui"),
+    inline: hasExtension(capabilities, EXTENSION_ID),
     thread: hasExtension(capabilities, "openai/ui"),
   }
 }
@@ -128,6 +129,9 @@ export async function latestRunID(api: { listRuns(): Promise<RunSummary[]> }): P
   return [...pool].sort((a, b) => b.updatedAt - a.updatedAt)[0]?.runID
 }
 
+// shortcut: the view keeps the small standard-protocol bridge instead of inlining
+// ext-apps' ~337 KB ESM App bundle, which would bloat the self-contained packaged
+// HTML and codex-mcp bundle and need its exports rewritten for a classic script.
 const GRAPH_VIEW_TEMPLATE = String.raw`<!doctype html>
 <html lang="en">
 <head>

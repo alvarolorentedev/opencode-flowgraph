@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto"
 import { promises as fs, readFileSync } from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import { main, parseArgs } from "../../src/cli.js"
+import { main, parseArgs, UsageError } from "../../src/cli.js"
 import { HARD_LIMITS } from "../../src/workflow/schema.js"
 
 const packageVersion = (JSON.parse(readFileSync("package.json", "utf8")) as { version: string }).version
@@ -152,6 +152,52 @@ describe("flowgraph CLI", () => {
     expect((await run(["nope"], cwd)).code).toBe(2)
     expect((await run(["--nope"], cwd)).code).toBe(2)
     expect(() => parseArgs(["--json=yes"])).toThrow(/does not take a value/)
+  })
+
+  it("parses commands, positionals, aliases, and flag forms", () => {
+    const defaults = { json: false, confirmRetry: false, help: false, version: false }
+    expect(parseArgs([
+      "--project=proj",
+      "--feedback",
+      "ok",
+      "-h",
+      "-v",
+      "run",
+      "sample",
+      "do it",
+      "--json",
+      "--confirm-retry",
+    ])).toEqual({
+      command: "run",
+      positionals: ["sample", "do it"],
+      flags: { ...defaults, project: "proj", feedback: "ok", json: true, confirmRetry: true, help: true, version: true },
+    })
+    expect(parseArgs(["run", "--", "--json", "-h", "extra"])).toEqual({
+      command: "run",
+      positionals: ["--json", "-h", "extra"],
+      flags: defaults,
+    })
+    expect(parseArgs(["-"])).toEqual({ command: "-", positionals: [], flags: defaults })
+    expect(parseArgs(["--feedback=", "respond", "r1"]).flags.feedback).toBe("")
+    expect(parseArgs(["run", "sample", "do", "it"]).positionals).toEqual(["sample", "do", "it"])
+  })
+
+  it("maps parser failures to existing usage errors", () => {
+    const message = (argv: string[]): string => {
+      try {
+        parseArgs(argv)
+      } catch (error) {
+        expect(error).toBeInstanceOf(UsageError)
+        return (error as Error).message
+      }
+      throw new Error("expected UsageError")
+    }
+    expect(message(["--nope"])).toBe("unknown option --nope")
+    expect(message(["--nope=value"])).toBe("unknown option --nope")
+    expect(message(["-x"])).toBe("unknown option -x")
+    expect(message(["--json=yes"])).toBe("--json does not take a value")
+    expect(message(["--project"])).toBe("--project needs a value")
+    expect(message(["--project", "--json"])).toBe("--project needs a value")
   })
 
   it("lists workflows with structural validation only", async () => {
