@@ -408,3 +408,15 @@ On Node 25.4.0 and Bun 1.4.5 (the repository still targets Node 22):
 - The report-scoped lookup is additive: existing `listRuns`/`getRun` clients are
   unchanged. `findRun` returns `not_found` only after a complete readable
   project inventory; storage failures remain RPC errors.
+
+After Flowgraph #12 merged (`d0c3c10`), `origin/main` was merged into this branch
+and the gates were rerun on the merged tree:
+
+- `bun run check`: 417 passed, 11 skipped, 0 failed.
+- `bun run test:integration:pinned` on OpenCode 2.3.2: ten tests passed, none
+  skipped.
+- `findRun` now applies the same `project.id`/`project.canonical` scope check as
+  `getRun` and `listRuns` on both its idempotency-index and fallback-inventory
+  paths. An out-of-scope record raises `invalid_state`, so it is never returned
+  as an in-scope run and never counted as evidence that no run was admitted.
+
