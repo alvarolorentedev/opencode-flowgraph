@@ -13,7 +13,7 @@ import { WorkflowStore, RevisionConflictError, StateCorruptionError } from "./st
 import { StorageKeys } from "./state/keys.js"
 import { RunOwnershipError } from "./state/concurrency.js"
 import { KeyedMutex } from "./util/mutex.js"
-import { activeSteps, blockersOf, definitionOf, executionBudget, executionElapsed, reviewGateID } from "./execution/checkpoint.js"
+import { activeSteps, blockersOf, definitionOf, executionBudget, executionElapsed, initialize, projectCheckpoint, reviewGateID } from "./execution/checkpoint.js"
 import { recoveryCheckpointRequiresConfirmation, runControls } from "./execution/lifecycle.js"
 import { newRunID } from "./util/ids.js"
 import { sha256 } from "./util/hash.js"
@@ -309,6 +309,8 @@ export class WorkflowService {
         recovery: { attempts: 0 },
         recentControlRequests: {},
       }
+      initialize(run)
+      projectCheckpoint(run, now)
 
       const harness = {
         id: this.harness.capabilities.id,
@@ -443,7 +445,7 @@ export class WorkflowService {
     const currentSteps = (await Promise.all(steps.map((step) => this.store.getStep(this.project.id, run.runID, step.stepID))))
       .filter((step): step is StepRecord => step !== undefined)
     const blockers = await Promise.all(blockersOf(run).map(async (blocker) => {
-      const branch = run.execution?.branches.find((item) => item.blocker === blocker)
+      const branch = run.execution!.branches.find((item) => item.blocker === blocker)
       if (!branch) return blocker
       const node = definitionOf(run, branch.workflowID).nodes[branch.nodeID]
       if (!node || !("human" in node) || !node.review) return blocker

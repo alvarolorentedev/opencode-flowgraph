@@ -60,6 +60,23 @@ nodes:
     expect(result.errors.some((error) => error.code === "call_route_fail_required")).toBe(true)
   })
 
+  it("rejects legacy pause route targets on call nodes", () => {
+    for (const routes of ["complete: pause, fail: complete", "complete: complete, fail: pause"]) {
+      const source = `version: 1
+name: composition
+entry: call
+limits: { max_steps: 2 }
+nodes:
+  call:
+    workflow: child
+    routes: { ${routes} }
+`
+      const result = parseWorkflowSource(source, { workflowID: "composition" })
+      expect(result.workflow).toBeUndefined()
+      expect(result.errors.some((error) => error.code === "legacy_terminal_pause")).toBe(true)
+    }
+  })
+
   it("reserves fail as a node identifier", () => {
     const source = valid.replace("  developer:\n    agent: developer", "  fail:\n    agent: developer")
     const parsed = parseWorkflowSource(source, { workflowID: "development" }).workflow!

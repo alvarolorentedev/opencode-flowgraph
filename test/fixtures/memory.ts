@@ -1,6 +1,7 @@
 import { parseWorkflowSource } from "../../src/workflow/loader.js"
 import { RunRecordSchema, type RunRecord } from "../../src/state/types.js"
 import { zeroUsage } from "../../src/execution/results.js"
+import { initialize } from "../../src/execution/checkpoint.js"
 import type { JsonValue, StoragePort, WorkflowStore } from "../../src/state/store.js"
 
 export class MemoryStorage implements StoragePort {
@@ -48,7 +49,7 @@ nodes:
 export function makeRunRecord(overrides: Partial<RunRecord> = {}): RunRecord {
   const workflow = parseWorkflowSource(source, { workflowID: "sample" }).workflow!
   const now = 1_000
-  return RunRecordSchema.parse({
+  const run = RunRecordSchema.parse({
     schemaVersion: 1,
     runID: "run_0000000001_abcdef",
     workflowID: "sample",
@@ -85,6 +86,8 @@ export function makeRunRecord(overrides: Partial<RunRecord> = {}): RunRecord {
     recentControlRequests: {},
     ...overrides,
   })
+  if (run.execution === undefined) initialize(run)
+  return run
 }
 
 export async function waitForRun(

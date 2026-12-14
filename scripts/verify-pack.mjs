@@ -161,7 +161,7 @@ try {
   assert.equal(mcpManifest.mcpServers.flowgraph.cwd, "${PLUGIN_ROOT}")
   assert.doesNotMatch(JSON.stringify(mcpManifest), /(?:\/Users\/|\/Volumes\/|[A-Z]:\\\\)/u, "MCP config must not contain a development-machine path")
   const codexBundle = readFileSync(path.join(installedDir, "dist/codex-mcp.js"), "utf8")
-  assert.doesNotMatch(codexBundle, /(?:from\s*["']|import\s*\()["'](?:proper-lockfile|smol-toml|yaml|zod)(?:\/|["'])/u, "Codex runtime dependencies must be bundled")
+  assert.doesNotMatch(codexBundle, /(?:from\s*["']|import\s*\()["'](?:proper-lockfile|smol-toml|yaml|zod|string-width|@modelcontextprotocol\/)(?:\/|["'])/u, "Codex runtime dependencies must be bundled")
   assert.equal(existsSync(path.join(installedDir, "node_modules")), false, "the plugin bundle must not rely on an installed node_modules tree")
   for (const entry of [".", "./rpc", "./contract", "./workflow", "./server", "./tui", "./gui-experimental", "./core", "./runtime", "./storage", "./codex"]) {
     assert.ok(entry in installedPackage.exports, `installed package lost export ${entry}`)

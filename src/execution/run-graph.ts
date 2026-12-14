@@ -26,9 +26,8 @@ export function buildRunGraph(
       ? run.currentNode
       : null
   if (active.length === 0 && activeNode) activity.add(activeNode)
-  const paused = new Set(run.status !== "paused" ? [] : run.execution
-    ? run.execution.branches.map((branch) => branch.calls[0]?.nodeID ?? branch.nodeID)
-    : [run.nextNode ?? run.currentNode])
+  const paused = new Set(run.status !== "paused" ? [] : run.execution!.branches
+    .map((branch) => branch.calls[0]?.nodeID ?? branch.nodeID))
 
   const steps = new Map<string, StepSummary>()
   for (const step of run.steps) steps.set(step.stepID, step)
@@ -69,7 +68,7 @@ export function buildRunGraph(
     if (activity.has(node.id)) state = "active"
     else if (node.id === failedNode || ambiguous.has(node.id) || latest?.status === "failed" || latest?.status === "interrupted" || latest?.status === "ambiguous") state = "failed"
     else if (paused.has(node.id)) state = "paused"
-    else if (latest?.status === "completed" || run.execution?.enteredForks.includes(node.id)) state = "completed"
+    else if (latest?.status === "completed" || run.execution!.enteredForks.includes(node.id)) state = "completed"
     return {
       nodeID: node.id,
       label: node.label,

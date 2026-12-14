@@ -151,6 +151,7 @@ Mermaid, and validation helpers.
 | [Adapters](adapters.md) | Implementing a harness adapter, result transports, compatibility notes |
 | [Roadmap](roadmap.md) | Harness parity status, contract, capabilities, and second-harness gates |
 | [Development](development.md) | Module map, local development, migration, releasing |
+| [Simplification](simplification.md) | Execution/state consolidation and dependency decisions |
 | [Release notes](releases/v1.0.2.md) | Portable runtime, CLI, compatibility, and 1.0.2 limitations |
 
 ## License

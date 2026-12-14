@@ -4,6 +4,7 @@ import { promises as fs, realpathSync } from "node:fs"
 import path from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { setTimeout as sleep } from "node:timers/promises"
+import { parseArgs as nodeParseArgs, type ParseArgsOptionsConfig } from "node:util"
 import { buildRunGraph } from "./execution/run-graph.js"
 import { activeSteps, blockersOf } from "./execution/checkpoint.js"
 import { isTerminalStatus } from "./execution/lifecycle.js"
@@ -147,63 +148,55 @@ type Interrupts = {
   dispose: () => void
 }
 
-const VALUE_FLAGS = new Set(["project", "workflow-dir", "state-dir", "adapter-module", "outcome", "node", "feedback"])
-const BOOLEAN_FLAGS = new Set(["json", "confirm-retry", "help", "version"])
+const CLI_OPTIONS = {
+  project: { type: "string" },
+  "workflow-dir": { type: "string" },
+  "state-dir": { type: "string" },
+  "adapter-module": { type: "string" },
+  outcome: { type: "string" },
+  node: { type: "string" },
+  feedback: { type: "string" },
+  json: { type: "boolean" },
+  "confirm-retry": { type: "boolean" },
+  help: { type: "boolean", short: "h" },
+  version: { type: "boolean", short: "v" },
+} satisfies ParseArgsOptionsConfig
 
-function flagName(raw: string): string {
-  return raw.replace(/^--/u, "")
+function parseUsageError(error: unknown): UsageError | undefined {
+  if (!(error instanceof Error) || (error as NodeJS.ErrnoException).code?.startsWith("ERR_PARSE_ARGS_") !== true) {
+    return undefined
+  }
+  const option = /Option '([^']+)'/u.exec(error.message)?.[1]?.split(/[ =]/u)[0]
+  if (option !== undefined) {
+    const suffix = error.message.includes("does not take an argument") ? "does not take a value" : "needs a value"
+    return new UsageError(`${option} ${suffix}`)
+  }
+  const token = /Unknown option '([^']+)'/u.exec(error.message)?.[1] ?? ""
+  return new UsageError(`unknown option ${token.startsWith("--") ? token.split("=")[0] : token}`)
 }
 
 export function parseArgs(argv: string[]): Parsed {
-  const flags: Flags = { json: false, confirmRetry: false, help: false, version: false }
-  const positionals: string[] = []
-  for (let index = 0; index < argv.length; index += 1) {
-    const argument = argv[index]!
-    if (argument === "--") {
-      positionals.push(...argv.slice(index + 1))
-      break
-    }
-    if (argument === "-h") {
-      flags.help = true
-      continue
-    }
-    if (argument === "-v") {
-      flags.version = true
-      continue
-    }
-    if (!argument.startsWith("--")) {
-      if (argument.startsWith("-") && argument.length > 1) {
-        throw new UsageError(`unknown option ${argument}`)
-      }
-      positionals.push(argument)
-      continue
-    }
-
-    const [head, inline] = argument.split(/=(.*)/su, 2)
-    const name = flagName(head!)
-    if (BOOLEAN_FLAGS.has(name)) {
-      if (inline !== undefined) throw new UsageError(`--${name} does not take a value`)
-      if (name === "json") flags.json = true
-      else if (name === "confirm-retry") flags.confirmRetry = true
-      else if (name === "help") flags.help = true
-      else flags.version = true
-      continue
-    }
-    if (!VALUE_FLAGS.has(name)) throw new UsageError(`unknown option --${name}`)
-    const value = inline ?? argv[index + 1]
-    if (value === undefined || (inline === undefined && value.startsWith("--"))) {
-      throw new UsageError(`--${name} needs a value`)
-    }
-    if (inline === undefined) index += 1
-    if (name === "project") flags.project = value
-    else if (name === "workflow-dir") flags.workflowDir = value
-    else if (name === "state-dir") flags.stateDir = value
-    else if (name === "adapter-module") flags.adapterModule = value
-    else if (name === "outcome") flags.outcome = value
-    else if (name === "node") flags.node = value
-    else if (name === "feedback") flags.feedback = value
+  let parsed
+  try {
+    parsed = nodeParseArgs({ args: argv, options: CLI_OPTIONS, allowPositionals: true })
+  } catch (error) {
+    throw parseUsageError(error) ?? error
   }
-  const [command, ...rest] = positionals
+  const values = parsed.values
+  const flags: Flags = {
+    json: values.json === true,
+    confirmRetry: values["confirm-retry"] === true,
+    help: values.help === true,
+    version: values.version === true,
+    ...(values.project === undefined ? {} : { project: values.project }),
+    ...(values["workflow-dir"] === undefined ? {} : { workflowDir: values["workflow-dir"] }),
+    ...(values["state-dir"] === undefined ? {} : { stateDir: values["state-dir"] }),
+    ...(values["adapter-module"] === undefined ? {} : { adapterModule: values["adapter-module"] }),
+    ...(values.outcome === undefined ? {} : { outcome: values.outcome }),
+    ...(values.node === undefined ? {} : { node: values.node }),
+    ...(values.feedback === undefined ? {} : { feedback: values.feedback }),
+  }
+  const [command, ...rest] = parsed.positionals
   return {
     ...(command === undefined ? {} : { command }),
     positionals: rest,
@@ -911,14 +904,14 @@ async function foreground(context: Context, runtime: FlowgraphRuntime, initial: 
     }
     // The pause drain is done when every branch is inactive; a "pausing" run
     // with no active step is not waiting for anything else to finish.
-    const drained = run.status === "pausing" && !run.execution?.branches.some((branch) => branch.active)
+    const drained = run.status === "pausing" && !run.execution!.branches.some((branch) => branch.active)
     if (run.status === "pausing" && !drained && blockerGuidance(run).permission) {
       return pauseDrainStopped(context, run)
     }
     const active = activeSteps(run)
     const settling = active.some((step) => step.stopRequestedAt !== undefined &&
       Date.now() - step.stopRequestedAt < STOP_RECONCILIATION_MS)
-    const reconciling = run.status === "blocked" && run.execution?.branches.some((branch) => branch.retryAt !== undefined)
+    const reconciling = run.status === "blocked" && run.execution!.branches.some((branch) => branch.retryAt !== undefined)
     const settled = isTerminalStatus(run.status) || run.status === "blocked" || run.status === "paused"
     if ((!settling && !reconciling && settled) || drained) return finishRun(context, run)
     await sleep(POLL_MS)

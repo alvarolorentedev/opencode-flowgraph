@@ -30,7 +30,7 @@ export function retryRequiresConfirmation(run: RunRecord): boolean {
 
 export function recoveryCheckpointRequiresConfirmation(run: RunRecord): boolean {
   if (activeSteps(run).length > 0) return false
-  const branches = run.execution?.branches ?? []
+  const branches = run.execution!.branches
   if (branches.some((branch) => branch.retryAt !== undefined)) return false
   if (!branches.some((branch) => branch.blocker?.type === "recovery" && branch.retryAt === undefined)) return false
   if (run.status === "blocked" && !branches.every((branch) => branch.blocker?.type === "recovery")) return false
@@ -46,9 +46,8 @@ export function runIsResumable(
   if (isUserPaused(run)) return true
   if (pendingHumanBlockers(run).length > 0) return false
   if (run.status === "blocked") {
-    return blockersOf(run).some((blocker) => blocker.type === "recovery") ||
-      activeSteps(run).length > 0 ||
-      run.blocker?.type === "permission"
+    return blockersOf(run).some((blocker) => blocker.type === "recovery" || blocker.type === "permission") ||
+      activeSteps(run).length > 0
   }
   if (run.status === "running") {
     return blockersOf(run).some((blocker) => blocker.type !== "permission")
