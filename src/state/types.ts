@@ -256,7 +256,7 @@ export const RunRecordSchema = z
     execution: ExecutionSchema.optional(),
     sourceYamlKey: z.string().min(1).max(512),
 
-    objective: z.string().min(1).max(16 * 1024),
+    objective: z.string().min(1),
     status: RunStatusSchema,
     revision: z.number().int().nonnegative(),
 
@@ -370,7 +370,7 @@ export const RunSummarySchema = z
     /** The client idempotency identity, stable across restarts and process crashes. */
     requestID: z.string().min(1).max(128),
     project: ProjectIdentitySchema,
-    objective: z.string().min(1).max(16 * 1024),
+    objective: z.string().min(1),
     status: RunStatusSchema,
     revision: z.number().int().nonnegative(),
     currentNode: z.string().max(64).nullable(),

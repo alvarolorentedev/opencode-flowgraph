@@ -230,9 +230,6 @@ export class WorkflowService {
   }
 
   async startRun(workflowID: string, objective: string, requestID: string): Promise<RunSummary> {
-    if (Buffer.byteLength(objective, "utf8") > HARD_LIMITS.maxObjectiveBytes) {
-      throw new InvalidStateError(`objective exceeds ${HARD_LIMITS.maxObjectiveBytes} bytes`)
-    }
     if (requestID.length === 0 || requestID.length > 128) {
       throw new InvalidStateError("requestID must be between 1 and 128 characters")
     }
@@ -313,19 +310,27 @@ export class WorkflowService {
         recentControlRequests: {},
       }
 
-      await this.store.putSource(projectID, runID, workflow.source)
       const harness = {
         id: this.harness.capabilities.id,
         ...(this.harness.capabilities.version === undefined ? {} : { version: this.harness.capabilities.version }),
       }
-      await this.store.putRunHarness(projectID, runID, harness)
-      // Once the run record is durable it is the admitted identity. Only a
-      // failed run write removes the sidecar; a failed idempotency write must
-      // leave the run and its harness identity discoverable by request lookup.
-      const created = await this.store.createRun(RunRecordSchema.parse(run)).catch(async (error: unknown) => {
-        await this.store.removeRunHarness(projectID, runID).catch(() => undefined)
+      let created: RunRecord
+      try {
+        await this.store.putSource(projectID, runID, workflow.source)
+        await this.store.putRunHarness(projectID, runID, harness)
+        created = await this.store.createRun(RunRecordSchema.parse(run))
+      } catch (error) {
+        // Nothing was admitted before the run record is durable; remove any
+        // pre-admission artifacts so the request can be retried cleanly.
+        await Promise.allSettled([
+          this.store.removeRunHarness(projectID, runID),
+          this.store.removeSource(projectID, runID),
+        ])
         throw error
-      })
+      }
+      // Once the run record is durable it is the admitted identity. A failed
+      // idempotency write must leave the run and its harness identity
+      // discoverable by request lookup.
       await this.store.setIdempotency(projectID, idemHash, runID)
       return { run: created, existing: false }
     })

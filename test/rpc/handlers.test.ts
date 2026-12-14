@@ -40,6 +40,23 @@ function handlers(findRun: (requestID: string) => Promise<RunSummary | undefined
   return createRpcHandlers({ findRun } as unknown as WorkflowService, {} as CapabilitiesOutput)
 }
 
+describe("startRun RPC handler", () => {
+  it("forwards a long Unicode objective verbatim", async () => {
+    const objective = `${"任务🙂é".repeat(11_000)}tail`
+    let received: { workflowID: string; objective: string; requestID: string } | undefined
+    const rpc = createRpcHandlers({
+      startRun: async (workflowID: string, value: string, requestID: string) => {
+        received = { workflowID, objective: value, requestID }
+        return run
+      },
+    } as unknown as WorkflowService, {} as CapabilitiesOutput)
+    await expect(rpc.startRun({ workflowID: "sample", objective, requestID: "request-1" }, context()))
+      .resolves.toEqual({ runID: run.runID, status: run.status, revision: run.revision })
+    expect(received).toEqual({ workflowID: "sample", objective, requestID: "request-1" })
+    expect(Buffer.byteLength(received!.objective, "utf8")).toBeGreaterThan(128 * 1024)
+  })
+})
+
 describe("findRun RPC handler", () => {
   it("returns a found run and a positive not_found result", async () => {
     const rpc = handlers(async (requestID) => requestID === "request-1" ? run : undefined)

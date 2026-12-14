@@ -413,6 +413,97 @@ describe("flowgraph CLI", () => {
     expect(json.out).not.toContain("promptMessageID")
   })
 
+  it("forwards and persists a complete large Unicode objective across fresh invocations", async () => {
+    const project = await tempProject()
+    await writeWorkflow(project, ".flowgraph", "sample")
+    const callsPath = path.join(project, "submitted-prompts.jsonl")
+    const module = path.join(project, "capture-adapter.mjs")
+    await fs.writeFile(module, `import { appendFileSync } from "node:fs"
+export async function createHarnessAdapter(context) {
+  const agents = [{ id: "developer", name: "Developer", selectable: true, mode: "primary", hidden: false }]
+  const sessions = new Map()
+  let counter = 0
+  return {
+    capabilities: ${ADAPTER_CAPABILITIES},
+    async listAgents() { return agents },
+    async resolveAgent(id) { return agents.find((agent) => agent.id === id) },
+    async createSession() {
+      const ref = "sess_" + (++counter)
+      sessions.set(ref, { reported: false })
+      return { ref }
+    },
+    async submit({ session, text }) {
+      appendFileSync(${JSON.stringify(callsPath)}, JSON.stringify({ text }) + "\\n")
+      setTimeout(async () => {
+        await context.intake.submit({
+          session,
+          messageRef: "msg_" + session,
+          toolCallRef: "call_" + session,
+          result: { outcome: "done", summary: "ok", feedback: "", evidence: [] },
+        })
+        sessions.get(session).reported = true
+      }, 5)
+    },
+    async inspect(session) {
+      const state = sessions.get(session)
+      return { sessionRef: session, state: state?.reported ? "succeeded" : "running" }
+    },
+    async pendingPermissions() { return { state: "none" } },
+    async cancel() { return true }
+  }
+}
+`)
+    const objective = `任务🙂é ${"x".repeat(128 * 1024)}`
+    const result = await run(["--json", "--adapter-module", module, "run", "sample", objective], project)
+    expect(result.code).toBe(0)
+    const events = result.out.trim().split("\n").map((line) => JSON.parse(line))
+    expect(events.at(-1)).toMatchObject({ type: "result", run: { status: "completed" }, exitCode: 0 })
+    const submitted = JSON.parse((await fs.readFile(callsPath, "utf8")).trim()) as { text: string }
+    expect(submitted.text).toContain(objective)
+    expect(submitted.text).toContain("</objective>")
+    expect(submitted.text).not.toContain("[truncated]")
+
+    const persisted = await run(["runs", "--json"], project)
+    expect(persisted.code).toBe(0)
+    const runs = JSON.parse(persisted.out.trim()) as { runs: Array<{ objective: string; status: string }> }
+    expect(runs.runs).toHaveLength(1)
+    expect(runs.runs[0]).toMatchObject({ objective, status: "completed" })
+  }, 15_000)
+
+  it("rejects a value over the storage limit before admission and shows no false run", async () => {
+    const project = await tempProject()
+    await writeWorkflow(project, ".flowgraph", "sample")
+    const callsPath = path.join(project, "should-not-exist")
+    const module = path.join(project, "capture-adapter.mjs")
+    await fs.writeFile(module, `import { writeFileSync } from "node:fs"
+export async function createHarnessAdapter() {
+  const agents = [{ id: "developer", name: "Developer", selectable: true, mode: "primary", hidden: false }]
+  let counter = 0
+  return {
+    capabilities: ${ADAPTER_CAPABILITIES},
+    async listAgents() { return agents },
+    async resolveAgent(id) { return agents.find((agent) => agent.id === id) },
+    async createSession() { return { ref: "sess_" + (++counter) } },
+    async submit({ text }) { writeFileSync(${JSON.stringify(callsPath)}, text) },
+    async inspect(session) { return { sessionRef: session, state: "running" } },
+    async pendingPermissions() { return { state: "none" } },
+    async cancel() { return true }
+  }
+}
+`)
+    const result = await run(
+      ["--json", "--adapter-module", module, "run", "sample", "x".repeat(16 * 1024 * 1024 + 1_024)],
+      project,
+    )
+    expect(result.code).toBe(1)
+    expect(JSON.parse(result.out.trim())).toMatchObject({
+      error: { code: "storage_limit", message: expect.stringContaining("storage limit") },
+    })
+    expect(await fs.readFile(callsPath, "utf8").catch(() => undefined)).toBeUndefined()
+    const runs = await run(["--json", "runs"], project)
+    expect(JSON.parse(runs.out.trim())).toEqual({ runs: [] })
+  }, 15_000)
+
   it("reports a failed run with a nonzero exit", async () => {
     const project = await tempProject()
     const routed = [

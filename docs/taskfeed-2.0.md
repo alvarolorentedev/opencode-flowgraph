@@ -77,6 +77,31 @@ storage with no in-flight admission; otherwise it is unknown. Do not use the
 length of a `listRuns` page as proof of absence: it is capped at 200, while
 Flowgraph's project run cap is 500.
 
+## Uncapped objective compatibility
+
+FlowGraph no longer imposes an application-level objective or prompt byte cap.
+The companion Taskfeed change must:
+
+1. Remove any client-side objective cap (including 16 KiB / 24 KiB checks) and
+   remove `objective.max(...)` bounds from Taskfeed's FlowGraph run summary/detail
+   schemas so large objectives round-trip unchanged.
+2. Update the strict capabilities schema to accept
+   `limits.maxObjectiveBytes: number | null` (legacy servers send a positive
+   number; new servers send `null` for unbounded). Treat `null` or an absent
+   field as no application limit, not as a finite fallback.
+3. Forward the complete objective to `startRun`; do not truncate or rewrite
+   Unicode or multibyte content.
+4. Distinguish a definitive pre-admission rejection from uncertain admission.
+   A filesystem storage size rejection from `startRun` is `invalid_input` and
+   creates no run, source, harness sidecar, or idempotency reservation, so the
+   request can be retired/retried. Existing uncertain errors
+   (`unavailable`, `invalid_state`, transport timeouts) still require keeping the
+   execution reservation and re-observing.
+5. Upgrade FlowGraph and Taskfeed together: older strict Taskfeed schemas cannot
+   parse `limits.maxObjectiveBytes: null` or run records with objectives above
+   16 KiB. Older strict FlowGraph schemas likewise cannot read those stored runs
+   or the new capability value.
+
 ## Taskfeed workflow configuration
 
 Update the maintained `.flowgraph/development.yaml` in Taskfeed:

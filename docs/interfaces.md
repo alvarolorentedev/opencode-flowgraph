@@ -84,7 +84,7 @@ Omit `nodeID` when exactly one human step is waiting. A decision is stored as a 
 
 | Method | Purpose |
 |---|---|
-| `capabilities` | Plugin, RPC, schema, feature, and limit versions |
+| `capabilities` | Plugin, RPC, schema, feature, and limit versions (`limits.maxObjectiveBytes` is `null` when no application objective cap is imposed) |
 | `harnessCapabilities` | Active adapter's validated harness capabilities (identity, agents, sessions, results, permissions, security, usage, audit) |
 | `listWorkflows` | Discover project workflows and validation state |
 | `getWorkflow` | Raw YAML, validated graph, agents, Mermaid |
@@ -105,6 +105,32 @@ Omit `nodeID` when exactly one human step is waiting. A decision is stored as a 
 Every `RunSummary` includes the client `requestID`, so `listRuns` and control responses can be correlated without a second read.
 
 Event: `runUpdated` with project, run, workflow, status, current node, revision, timestamp, and blocker. Events are live-only notifications; reconnecting clients must call `getRun` or `listRuns`.
+
+### Objective and prompt size
+
+FlowGraph imposes no application-level objective or node prompt byte limit and
+never truncates objectives, handoffs, or the final prompt. The complete
+objective and assembled prompt are persisted and forwarded unchanged (apart
+from delimiter escaping) to the active harness. Harness/model context-window
+management and compaction remain the harness's responsibility. Structured
+results, evidence, workflow files, and other unrelated safeguards keep their
+existing bounds.
+
+`capabilities().limits.maxObjectiveBytes` is `null` to report the absence of an
+application limit. New clients should accept `number | null` so they still read
+an older server that advertised a finite value. Older strict client schemas
+that require a positive integer cannot parse `null`; upgrade FlowGraph and
+Taskfeed together and relax the field before pointing an older client at a new
+server. The same strict-schema limitation applies to stored runs whose objective
+exceeds 16 KiB: an older FlowGraph cannot read those records.
+
+A real transport or storage safeguard is not removed or hidden by truncation.
+The filesystem state backend still rejects one stored value over 16 MiB with an
+explicit size-limit error. A run rejected before durable admission leaves no
+run, source, harness sidecar, or idempotency entry; a filesystem storage-size
+rejection is reported as `invalid_input` rather than admitting an ambiguous
+run. Generic storage/transport failures remain `unavailable` for conservative
+client reconciliation.
 
 ### Request-scoped admission lookup
 
@@ -196,6 +222,10 @@ Error data contains IDs, validation diagnostics, the current revision, or redact
 - A `failed` run carries `failure.stepID` when an agent or human step caused the termination. An explicit `fail` terminal uses `failure.code: "workflow_failed"`. The terminating step remains a completed step record, available through `getRunStep`; do not assume the last recorded step caused the failure.
 - An idempotent retry with the same `requestID` returns the current run.
 - `startRun` uses `requestID` plus the workflow/objective hash to detect conflicting retries.
+- A definitive pre-admission `startRun` rejection such as a filesystem storage
+  size limit returns `invalid_input` and leaves no admitted run or admission
+  reservation. Do not treat uncertain/transport `unavailable` errors as proven
+  non-admission.
 - A foreign-harness run is read-only: control methods return `not_resumable` even if a client ignores the false graph controls.
 
 ## Server /flowgraph command

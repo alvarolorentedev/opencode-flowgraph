@@ -23,7 +23,7 @@ import {
 } from "./execution/runner.js"
 import { createFlowgraphRuntime, type FlowgraphRuntime, type HarnessAdapterContext } from "./runtime/create.js"
 import { InvalidWorkflowError, WorkflowNotFoundError } from "./service.js"
-import { FileSystemStoragePort, StorageKeyError } from "./storage/index.js"
+import { FileSystemStoragePort, StorageKeyError, StorageValueTooLargeError } from "./storage/index.js"
 import {
   RevisionConflictError,
   StateCorruptionError,
@@ -427,6 +427,7 @@ function classify(error: unknown): { exitCode: number; code: string; message: st
   const name = error instanceof Error ? error.name : ""
   if (error instanceof UsageError) return { exitCode: 2, code: "usage", message }
   if (error instanceof AdapterError) return { exitCode: 3, code: "adapter", message }
+  if (error instanceof StorageValueTooLargeError) return { exitCode: 1, code: "storage_limit", message }
   if (error instanceof StorageKeyError) return { exitCode: 2, code: "invalid_key", message }
   if (error instanceof WorkflowFileError) {
     return error.code === "unsafe_path"

@@ -19,7 +19,7 @@ Flowgraph settles the grouping session when every remaining branch is waiting fo
 - A waiting human step checkpoints as a branch blocker. It never prompts, never times out as a node, and survives restart until `respondRun` records the decision.
 - Cost and token usage are provider-reported estimates. `usage.complete: false` means the numeric usage is only a partial observation; a missing `complete` field on a legacy record is also treated as unknown, never as confirmed zero. A running session is a partial observation. Terminal accounting is complete only when final provider totals were actually retrieved; failed retrieval or missing totals is not confirmed zero. Observed usage and tool audit are retained for successful, failed, interrupted, cancelled, and ambiguous steps. Repeated cumulative observations for one persisted step replace rather than sum; a later unavailable observation preserves prior usage and audit. Multi-turn steps aggregate usage from all distinct persisted native turns. Audit entries carry `nativeID` and are scoped by step/turn for idempotent deduplication. The aggregate mutation count is independent of the 200 retained entries; replay older than the retained window is ignored by timestamp, with a documented limitation for same-timestamp/out-of-order replay.
 - Cancellation separates request, acceptance, and confirmed termination. `cancel.interruptAccepted` is not proof that native work stopped. If re-inspection cannot confirm termination, the run is still cancelled but the active step remains visible as `ambiguous` with `native_cleanup_unconfirmed`, `cancel.nativeStopConfirmed` is false, and no graph advance or resume occurs. Native turn termination also does not imply background-work termination; detected background work with unconfirmed cleanup preserves the blocker and execution evidence and blocks advancement/retry until resolved. A valid report that races cancellation is recorded as completed work without advancing.
-- New optional state fields are read by newer builds; old records without them remain valid and report unknown completeness. Older strict schemas may reject newer records, so downgrading a store is not supported.
+- New optional state fields are read by newer builds; old records without them remain valid and report unknown completeness. Older strict schemas may reject newer records, so downgrading a store is not supported. FlowGraph does not cap or truncate objectives or prompts; an older strict FlowGraph version cannot read a stored run whose objective exceeds its former 16 KiB limit, and older strict capabilities readers cannot parse `maxObjectiveBytes: null`.
 - Restart reconciliation protects workflow state, while external tool effects can still repeat after a confirmed retry.
 
 ## Execution model
@@ -61,6 +61,14 @@ v1/idem/<projectID>/<sha256(requestID)>
 Workflow definitions are harness-independent YAML files directly in `.flowgraph/`. The resolver falls back to an existing `.flowgraph/workflows/` directory, then an existing `.opencode/workflows/` directory; the existence of `.flowgraph/` alone never shadows them. OpenCode runtime checkpoints stay in OpenCode plugin storage and are never written into the repository. The standalone CLI keeps its state in `.flowgraph/state`, which lives inside the checkout and can contain objectives and native session references; add it to `.gitignore`, and do not commit or share it. State files and nested directories are not workflow definitions. OpenCode keeps its plugin storage as before.
 
 The `run-harness` sidecar records which adapter created a run. `RunRecord` is unchanged, so existing runs and older binaries remain compatible; older binaries simply ignore the sidecar. No migration is required. A run without a sidecar is a legacy run: OpenCode adopts it; a different adapter refuses to resume it. This prevents one harness from controlling another harness's native sessions. Foreign run views use the stored sidecar and permissions only; they never query the other harness's live session.
+
+`FileSystemStoragePort` keeps a 16 MiB per-value size safeguard. An oversized
+write is rejected explicitly with a storage-limit error and never truncated;
+when this happens during `startRun` before the run record becomes durable, the
+source and harness sidecar are cleaned up and no idempotency entry, admitted
+run, or runner start is created. The CLI reports this as exit `1` with error
+code `storage_limit`; RPC reports `invalid_input`. The objective itself has no
+FlowGraph application cap.
 
 Storage has no transactions or compare-and-swap. A host-local file lock protects ownership of each run. After an unclean shutdown such as `kill -9`, a run's ownership lock stays claimed until its stale window expires (about 120 s by default); until then, `pause`/`resume`/`cancel` on that run exit 1 with `another instance owns this workflow run`, and the lock is never silently stolen by another controller. In-process serialization protects run transitions, idempotent start admission, and the stored-run cap. Control RPCs require the current revision. Use one OpenCode server per project database. The standalone CLI shares the same host-local run lock but uses `.flowgraph/state`; do not run two CLI controllers for one run. Its filesystem storage writes whole values atomically and resolves same-key concurrent writes last-write-wins; it does not claim distributed compare-and-swap.
 
@@ -111,6 +119,26 @@ not understand that name.
 
 Add `.flowgraph/state/` to `.gitignore` before starting a CLI run. It holds run
 records, objectives, and native session references and must not be committed.
+
+### Upgrading for uncapped objectives
+
+FlowGraph no longer imposes an objective or prompt byte cap or truncates
+assembled prompts. Public contract changes:
+
+- `capabilities.limits.maxObjectiveBytes` is now `null` (no application cap)
+  instead of `16384`. New clients should accept `number | null` so they can still
+  read older servers that report a finite value.
+- Older strict client schemas that require a positive integer cannot read
+  `null`; upgrade FlowGraph and Taskfeed together and relax that schema before
+  connecting an older client to a new server.
+- Older strict FlowGraph versions cannot read stored runs with objectives over
+  16 KiB and cannot parse the new capability value. Do not downgrade while such
+  runs exist; keep a state backup if rollback to an older strict reader is
+  required.
+- Objective content is preserved in full through admission, persistence,
+  restart recovery, nested workflow calls, and harness dispatch. Transports,
+  harnesses, and storage backends may still have real infrastructure limits;
+  those are reported explicitly without silent truncation or false admission.
 
 ## Restart and recovery
 

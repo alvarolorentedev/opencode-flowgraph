@@ -132,6 +132,7 @@ Mermaid, and validation helpers.
 - Runs written by another harness are visible and read-only.
 - No hosted workflow execution, visual editor, or browser UI.
 - Exactly-once external side effects are not promised. Cost is reported, not capped.
+- FlowGraph imposes no application-level objective or prompt byte cap and never truncates task context. The filesystem state backend still rejects a single stored value over 16 MiB before admission with an explicit storage-limit error.
 - The Desktop GUI is experimental; the TUI and RPC are the stable surfaces.
 
 ## Ready-made examples

@@ -88,7 +88,7 @@ export default Plugin.define({
         maxWorkflowBytes: HARD_LIMITS.maxWorkflowBytes,
         maxNodes: HARD_LIMITS.maxNodes,
         maxSteps: HARD_LIMITS.maxSteps,
-        maxObjectiveBytes: HARD_LIMITS.maxObjectiveBytes,
+        maxObjectiveBytes: null,
         maxRuns: HARD_LIMITS.maxRuns,
       },
       storage: {

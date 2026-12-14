@@ -60,6 +60,21 @@ describe("flowgraph RPC contract", () => {
     expect(StartRunInputSchema.safeParse({ workflowID: "sample", objective: "x", requestID: "r1" }).success).toBe(true)
   })
 
+  it("accepts large and multibyte objectives without an application cap", () => {
+    for (const objective of [
+      "x".repeat(18_937),
+      "x".repeat(17_735),
+      "x".repeat(24 * 1024 + 1),
+      "x".repeat(128 * 1024 + 1),
+      "任务🙂é".repeat(10_000),
+    ]) {
+      const parsed = StartRunInputSchema.safeParse({ workflowID: "sample", objective, requestID: "r1" })
+      expect(parsed.success).toBe(true)
+      if (parsed.success) expect(parsed.data.objective).toBe(objective)
+    }
+    expect(StartRunInputSchema.safeParse({ workflowID: "sample", objective: "", requestID: "r1" }).success).toBe(false)
+  })
+
   it("validates the request-scoped findRun lookup", () => {
     const input = FlowgraphRpc.methods.findRun.input as unknown as z.ZodTypeAny
     const output = FlowgraphRpc.methods.findRun.output as unknown as z.ZodTypeAny
@@ -137,6 +152,27 @@ describe("flowgraph RPC contract", () => {
         storage: { durable: true, transactional: false, compareAndSwap: false, projectScopedKeys: true },
       }).success,
     ).toBe(true)
+
+    const unbounded = CapabilitiesOutputSchema.safeParse({
+      plugin: { name: "@alvarolorentedev/opencode-flowgraph", version: "0.7.0" },
+      rpc: { id: "flowgraph", version: 1 },
+      workflowSchemaVersion: 1,
+      openCodeVersion: "2.0.32",
+      features: {
+        conditionalRoutes: true,
+        cycles: true,
+        pause: true,
+        structuredResults: "tool",
+        conservativeRecovery: true,
+        runGraph: true,
+        parallelBranches: false,
+        nestedWorkflows: false,
+        backgroundNativeWork: false,
+      },
+      limits: { maxWorkflowBytes: 1, maxNodes: 1, maxSteps: 1, maxObjectiveBytes: null, maxRuns: 1 },
+      storage: { durable: true, transactional: false, compareAndSwap: false, projectScopedKeys: true },
+    })
+    expect(unbounded.success).toBe(true)
 
     expect(
       RunUpdatedEventSchema.safeParse({
