@@ -194,13 +194,13 @@ export class OpenCodeAdapter implements HarnessAdapter {
 
   async createRunScope(input: {
     ref?: SessionRef
-    title: string
+    title?: string
     metadata: Record<string, string>
   }): Promise<{ ref: SessionRef }> {
     const model = await this.coordinatorModel()
     const session = await this.ctx.session.create({
       ...(input.ref === undefined ? {} : { id: input.ref as never }),
-      title: input.title,
+      ...(input.title === undefined ? {} : { title: input.title }),
       metadata: input.metadata,
       ...(model === undefined ? {} : { model }),
     })
@@ -211,7 +211,7 @@ export class OpenCodeAdapter implements HarnessAdapter {
   async createSession(input: {
     ref?: SessionRef
     agentRef: string
-    title: string
+    title?: string
     metadata: Record<string, string>
     parent?: SessionRef
   }): Promise<{ ref: SessionRef }> {
@@ -230,7 +230,7 @@ export class OpenCodeAdapter implements HarnessAdapter {
       ...(input.ref === undefined ? {} : { id: input.ref as never }),
       ...(input.parent === undefined ? {} : { parentID: input.parent as never }),
       agent: Agent.ID.make(input.agentRef),
-      title: input.title,
+      ...(input.title === undefined ? {} : { title: input.title }),
       // Keep native parent/child grouping for navigation and conservative restart
       // recovery. OpenCode has no supported way to stop a child completion from
       // waking its parent, so the run scope's optional coordinatorModel controls

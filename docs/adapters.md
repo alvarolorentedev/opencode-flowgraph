@@ -16,13 +16,13 @@ export interface HarnessAdapter {
   resolveAgent(agentRef: string): Promise<AgentDescriptor | undefined>
 
   createRunScope?(input: {
-    title: string
+    title?: string
     metadata: Record<string, string>
   }): Promise<{ ref: SessionRef }>
 
   createSession(input: {
     agentRef: string
-    title: string
+    title?: string
     metadata: Record<string, string>
     parent?: SessionRef
   }): Promise<{ ref: SessionRef }>
@@ -59,7 +59,7 @@ export interface HarnessAdapter {
 - `listAgents` returns descriptors. Set `selectable: false` and a `reason` for agents the workflow must not use. If the harness has no native agent catalog, map configured profiles and report `agents.discovery: "configured"`.
 - `resolveAgent` re-checks at admission time. Agent configuration may change after validation.
 - `createRunScope` is optional. Use it only if the harness has a real grouping session. Otherwise leave `runSessionID` null; the engine supports that.
-- `createSession` must not prompt. Parent is optional and may be ignored.
+- `createSession` must not prompt. Parent is optional and may be ignored. `title` is an optional readable fallback: adapters with native session naming may ignore it (the Codex adapter keeps native thread naming), while harnesses without supported native naming use it. The engine never puts internal run or step IDs in visible titles. Naming is presentation-only and must not block, fail, or retry execution.
 - `submit` resolves after admission proof, not completion. If the harness cannot prove admission after a crash, return `unknown` from `submissionState`.
 - `inspect` must be cheap. Fetch messages/audit only when the native work is terminal. Use `finishedAt` when the harness exposes an idle/completion timestamp. It may lazily reattach/read a native session after a restart, but must never submit work. It may return per-turn `turnAccounting`, cumulative `usage`/`audit`, and a `backgroundWork` observation.
 - `pendingPermissions` must return `unknown` if absence cannot be proven. Never return `none` by default after a restart.
@@ -263,7 +263,7 @@ Do not introduce a universal agent definition. Flowgraph resolves the YAML `agen
 
 ## Session and recovery differences
 
-- **OpenCode:** native session IDs, parent/child sessions, queryable permissions, context-based admission proof. OpenCode wakes the run-scope parent after every child completion, and no supported API disables that while keeping the native link for grouping and restart recovery. The optional `coordinatorModel` plugin option selects the run-scope model; the run scope adds no permission rules, so each node session keeps its agent's native permissions. Run-scope errors never advance or block the workflow.
+- **OpenCode:** native session IDs, parent/child sessions, queryable permissions, context-based admission proof. OpenCode wakes the run-scope parent after every child completion, and no supported API disables that while keeping the native link for grouping and restart recovery. The optional `coordinatorModel` plugin option selects the run-scope model; the run scope adds no permission rules, so each node session keeps its agent's native permissions. Run-scope errors never advance or block the workflow. Session titles are presentation-only: the grouping session uses a readable title derived from the workflow name and objective, and child sessions use a short deterministic `<Node> · Step <n>` fallback because supported OpenCode releases (verified on 2.3.2 and 2.5.1) do not automatically title API-created sessions without a title. Existing sessions and user-renamed titles are never updated.
 - **Codex app-server:** `thread/start` returns a thread ID immediately; `thread/resume` resumes; approvals arrive as server requests; `turn/interrupt` cancels. Pending approvals are not queryable after restart.
 - **Claude Agent SDK:** sessions persist to disk and can be resumed; `canUseTool` is a host callback; `interrupt()`/`AbortController` cancels. The SDK does not expose a session ID before the first query message, so the adapter may need a durable local-ref → native-session mapping. If the mapping is missing after a crash, return `unknown`.
 - **ACP:** `session/new` returns an ID immediately; `session/load`/`session/resume` are optional capabilities; `session/cancel` cancels. Pending permission requests are connection-bound; after a restart they are unknown.

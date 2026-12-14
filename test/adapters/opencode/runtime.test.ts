@@ -198,6 +198,45 @@ describe("OpenCodeAdapter", () => {
     expect(calls.interrupt).toMatchObject({ sessionID: "sess_node_2", resume: false })
   })
 
+  it("omits title when unspecified so OpenCode can name sessions natively", async () => {
+    const calls: Calls = {}
+    const adapter = new OpenCodeAdapter(context({
+      defaultModel: { providerID: "test", id: "model" },
+      calls,
+    }))
+
+    const scope = await adapter.createRunScope!({ metadata: { runID: "run_1" } })
+    expect(calls.create).not.toHaveProperty("title")
+    await adapter.createSession({
+      parent: scope.ref,
+      agentRef: "primary",
+      metadata: { runID: "run_1" },
+    })
+    expect(calls.create).not.toHaveProperty("title")
+    expect(calls.create).toMatchObject({ parentID: scope.ref, metadata: { runSessionID: scope.ref } })
+
+    await adapter.createRunScope!({ title: "Development · Implement dark mode", metadata: {} })
+    expect(calls.create).toHaveProperty("title", "Development · Implement dark mode")
+  })
+
+  it("does not reject a recovered session whose title was changed by the user", async () => {
+    const adapter = new OpenCodeAdapter(context({
+      defaultModel: { providerID: "test", id: "model" },
+      session: {
+        id: "ses_custom",
+        title: "Renamed by user",
+        location: { directory: "/project" },
+        parentID: "ses_parent",
+        metadata: { runID: "run_1" },
+      },
+    }))
+    await expect(adapter.recoverSession({
+      ref: "ses_custom",
+      parent: "ses_parent",
+      metadata: { runID: "run_1" },
+    })).resolves.toBe("created")
+  })
+
   it("uses the optional coordinator model for the run scope only", async () => {
     const calls: Calls = {}
     const adapter = new OpenCodeAdapter(context({

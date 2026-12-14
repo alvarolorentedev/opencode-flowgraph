@@ -207,6 +207,8 @@ Upgrade Flowgraph and Taskfeed together before enabling these routes in a Taskfe
 
 Node sessions are child sessions of the workflow-run session, preserving native grouping, child navigation, and OpenCode's restart ownership rules. OpenCode admits a `<subagent>` notice and wakes the parent whenever a child finishes; there is no supported opt-out that keeps the native link. The run-scope session adds no permission rules of its own, so each node session keeps the selected agent's configured native permissions and the host's policy. Its model errors never fail or advance the workflow. Set the optional `coordinatorModel` to choose the model for these run-scope turns. OpenCode's native restart sweep resumes top-level orphaned claims and releases orphaned child claims, so the OpenCode adapter owns node-session reconciliation.
 
+Session titles are presentation-only. The grouping session uses a readable title from the workflow name and objective, and child sessions use a concise deterministic `<Node> · Step <n>` fallback because supported OpenCode releases do not automatically title API-created sessions without a title. Titles never affect run/session identity, metadata, navigation, graph association, or recovery, and existing or manually renamed sessions are never modified.
+
 ## Failure boundaries
 
 - Missing/invalid report after bounded corrections: node/run fails.
