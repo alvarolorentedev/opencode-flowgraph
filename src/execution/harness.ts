@@ -169,4 +169,11 @@ export interface HarnessAdapter {
 
   /** Optional; reports admission for the exact submission. Absence of proof is unknown. */
   submissionState?(session: SessionRef, submission: SubmissionRef): Promise<SubmissionState>
+
+  /**
+   * Optional native change hint. The listener only wakes the engine to inspect
+   * again; it is never proof of completion or terminal state. Returns an
+   * unsubscribe function that stops the underlying subscription.
+   */
+  observeSessionChanges?(listener: (session: SessionRef) => void): () => void
 }

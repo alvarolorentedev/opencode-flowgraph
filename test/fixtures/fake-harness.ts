@@ -57,6 +57,8 @@ export type FakeHarnessOptions = {
   cancelAcceptedWithoutStopping?: boolean
   inspectFails?: boolean
   inspectFailsAfterCancel?: boolean
+  /** Opt in to native session-change hints; off by default to exercise polling fallback. */
+  notifications?: boolean
 }
 
 type SessionState = {
@@ -95,6 +97,7 @@ export class FakeHarness implements HarnessAdapter {
   readonly prompts: PromptLog[] = []
   readonly sessions = new Map<string, SessionState>()
   private readonly permissions = new Map<string, PermissionSummary[]>()
+  private readonly changeListeners = new Set<(session: SessionRef) => void>()
   private counter = 0
   private now = 10_000
 
@@ -134,6 +137,17 @@ export class FakeHarness implements HarnessAdapter {
   private tick() {
     this.now += 1
     return this.now
+  }
+
+  observeSessionChanges(listener: (session: SessionRef) => void): () => void {
+    if (this.options.notifications !== true) return () => undefined
+    this.changeListeners.add(listener)
+    return () => { this.changeListeners.delete(listener) }
+  }
+
+  emitSessionChange(sessionID: SessionRef): void {
+    if (this.options.notifications !== true) return
+    for (const listener of this.changeListeners) listener(sessionID)
   }
 
   async listAgents() {
@@ -237,6 +251,7 @@ export class FakeHarness implements HarnessAdapter {
       time: { created: session.idle },
       outcome,
     })
+    this.emitSessionChange(sessionID)
   }
 
   release(sessionID: string) {
@@ -313,6 +328,7 @@ export class FakeHarness implements HarnessAdapter {
       time: { created: session.idle },
       outcome: session.outcome,
     })
+    this.emitSessionChange(sessionID)
     return true
   }
 

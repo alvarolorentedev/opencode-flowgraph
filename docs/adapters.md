@@ -47,6 +47,10 @@ export interface HarnessAdapter {
     session: SessionRef,
     submission: SubmissionRef,
   ): Promise<SubmissionState>
+
+  observeSessionChanges?(
+    listener: (session: SessionRef) => void,
+  ): () => void
 }
 ```
 
@@ -61,6 +65,7 @@ export interface HarnessAdapter {
 - `pendingPermissions` must return `unknown` if absence cannot be proven. Never return `none` by default after a restart.
 - `cancel` returns `true` only when the harness confirmed the stop.
 - `completionInstruction` must tell the agent exactly how to return the structured result. It is static adapter text, never derived from agent output.
+- `observeSessionChanges` is an optional wake hint for native session state or terminal changes. Call `listener(session)` for relevant sessions in the active location and return an unsubscribe function that aborts the subscription. The engine only uses the hint to re-inspect through the normal observation and durability path; it never treats a hint as completion proof, and subscribes only once per runner. Subscription failures must fall back to bounded polling.
 
 Adapters must be safe for concurrent calls on different sessions. The engine observes parallel branches concurrently.
 

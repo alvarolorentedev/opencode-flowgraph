@@ -108,12 +108,57 @@ export class PermissionPendingError extends Error {
   }
 }
 
+class RunWake {
+  private signaled = false
+  private resolve?: () => void
+
+  signal(): void {
+    this.signaled = true
+    const resolve = this.resolve
+    this.resolve = undefined
+    resolve?.()
+  }
+
+  async wait(ms: number, signals: AbortSignal[]): Promise<void> {
+    if (this.signaled) {
+      this.signaled = false
+      return
+    }
+    if (signals.some((signal) => signal.aborted)) return
+    await new Promise<void>((resolve) => {
+      let done = false
+      const finish = () => {
+        if (done) return
+        done = true
+        clearTimeout(timer)
+        for (const signal of signals) signal.removeEventListener("abort", onAbort)
+        if (this.resolve === wake) this.resolve = undefined
+        resolve()
+      }
+      const onAbort = () => finish()
+      const wake = () => {
+        this.signaled = false
+        finish()
+      }
+      for (const signal of signals) signal.addEventListener("abort", onAbort, { once: true })
+      const timer = setTimeout(() => {
+        this.signaled = false
+        finish()
+      }, ms)
+      timer.unref?.()
+      this.resolve = wake
+      if (signals.some((signal) => signal.aborted)) finish()
+    })
+  }
+}
+
 type OwnedRun = {
   projectID: string
   runID: string
   runner: WorkflowRunner
   lock: RunLock
   controller: AbortController
+  wake: RunWake
   promise?: Promise<void>
 }
 
@@ -236,6 +281,8 @@ export class WorkflowRunner {
   private readonly deferredRecovery = new Set<string>()
   private readonly pauseDeadlines = new Map<string, ReturnType<typeof setTimeout>>()
   private readonly nativeRequests = new Map<string, Promise<unknown>>()
+  private changeSubscriptionAttempted = false
+  private unsubscribeChanges?: () => void
 
   constructor(private readonly deps: RunnerDeps) {
     this.store = deps.store
@@ -256,6 +303,23 @@ export class WorkflowRunner {
       this.nativeRequests.set(key, request)
     }
     return withTimeout(request, mutation ? NATIVE_REQUEST_MS : OBSERVATION_MS, `native ${operation} timed out`)
+  }
+
+  private subscribeChanges(): void {
+    if (this.changeSubscriptionAttempted) return
+    this.changeSubscriptionAttempted = true
+    const observe = this.harness.observeSessionChanges
+    if (typeof observe !== "function") return
+    try {
+      const unsubscribe = observe.call(this.harness, () => {
+        for (const owner of owners.values()) {
+          if (owner.runner === this) owner.wake.signal()
+        }
+      })
+      if (typeof unsubscribe === "function") this.unsubscribeChanges = unsubscribe
+    } catch {
+      // Adapter subscriptions are hints only; polling remains the fallback.
+    }
   }
 
   private async inspect(active: ActiveStep): Promise<ExecutionSnapshot | undefined> {
@@ -337,7 +401,7 @@ export class WorkflowRunner {
       await lock.release()
       throw new Error("workflow runner is shutting down")
     }
-    const owner = { runner: this, projectID: run.project.id, runID: run.runID, lock, controller: new AbortController() }
+    const owner = { runner: this, projectID: run.project.id, runID: run.runID, lock, controller: new AbortController(), wake: new RunWake() }
     owners.set(key, owner)
     return owner
   }
@@ -425,6 +489,7 @@ export class WorkflowRunner {
     const { signal } = owner.controller
     const recoveredAt = Date.now()
     const recovering = new Set(recovery ? activeSteps(initial).map((step) => step.stepID) : [])
+    this.subscribeChanges()
 
     await gate.run(key, async () => {
       if (signal.aborted) return
@@ -521,7 +586,7 @@ export class WorkflowRunner {
       if (isTerminalStatus(run.status)) {
         if (activeSteps(run).every((step) => step.stopRequestedAt !== undefined &&
             this.now() - step.stopRequestedAt >= STOP_RECONCILIATION_MS)) return
-        await sleep(this.options.pollIntervalMs, undefined, { signal, ref: false }).catch(() => undefined)
+        await owner.wake.wait(this.options.pollIntervalMs, [signal, this.shutdownSignal.signal])
         continue
       }
       if (run.status === "running" && canAdmitStep(run) && (!this.harness.createRunScope || run.runSessionID) &&
@@ -540,6 +605,7 @@ export class WorkflowRunner {
         if (!observation || signal.aborted) return
         observations.push({ branchID: branch.id, active, observation })
       }))
+      let confirmedCompletion = false
       if (observations.length > 0) {
         // Observations are gathered in parallel but applied in one serialized
         // checkpoint pass, so one branch cannot overwrite a sibling's update.
@@ -552,10 +618,12 @@ export class WorkflowRunner {
             if (latest?.active?.stepID !== item.active.stepID ||
                 latest.active.promptMessageID !== item.active.promptMessageID) continue
             await this.applyObservation(current, latest, item.active, item.observation)
+            if (item.observation.type === "completed") confirmedCompletion = true
           }
         })
       }
-      await sleep(this.options.pollIntervalMs, undefined, { signal, ref: false }).catch(() => undefined)
+      if (confirmedCompletion) continue
+      await owner.wake.wait(this.options.pollIntervalMs, [signal, this.shutdownSignal.signal])
     }
   }
 
@@ -1460,7 +1528,9 @@ export class WorkflowRunner {
       if (current.revision !== expectedRevision) throw new RevisionConflictError(current.revision)
       const owner = owners.get(key) ?? await this.claim(key, current)
       try {
-        return await fn(owner.runner, current, key, owner)
+        const result = await fn(owner.runner, current, key, owner)
+        owner.wake.signal()
+        return result
       } finally {
         if (!owner.promise) await owner.runner.release(key, owner)
       }
@@ -1839,6 +1909,8 @@ export class WorkflowRunner {
 
   async shutdown(): Promise<void> {
     this.shutdownSignal.abort()
+    this.unsubscribeChanges?.()
+    this.unsubscribeChanges = undefined
     for (const timer of this.pauseDeadlines.values()) clearTimeout(timer)
     this.pauseDeadlines.clear()
     const entries = Array.from(owners).filter(([, owner]) => owner.runner === this)
