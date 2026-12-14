@@ -5,7 +5,7 @@ import path from "node:path"
 import { WorkflowService, IdempotencyConflictError, InvalidWorkflowError } from "../../src/service.js"
 import { WorkflowRunner } from "../../src/execution/runner.js"
 import { RunLockManager } from "../../src/state/concurrency.js"
-import { WorkflowStore } from "../../src/state/store.js"
+import { WorkflowStore, type JsonValue } from "../../src/state/store.js"
 import { createInvocationRegistry, ReportIntake } from "../../src/execution/report-intake.js"
 import { FakeHarness, type Behavior, type PromptLog } from "../fixtures/fake-harness.js"
 import { MemoryStorage, makeRunRecord, source, waitForRun } from "../fixtures/memory.js"
@@ -26,10 +26,19 @@ afterEach(async () => {
   await Promise.all(dirs.splice(0).map((dir) => fs.rm(dir, { recursive: true, force: true })))
 })
 
-async function setup(scenario?: (input: PromptLog, count: number) => Behavior) {
+class FailingIdemStorage extends MemoryStorage {
+  override async set(key: string, value: JsonValue) {
+    if (key.startsWith("v1/idem/")) throw new Error("idempotency write failed")
+    return super.set(key, value)
+  }
+}
+
+async function setup(
+  scenario?: (input: PromptLog, count: number) => Behavior,
+  storage: MemoryStorage = new MemoryStorage(),
+) {
   const directory = await tempProject()
   const project = { id: "prj_1", canonical: directory, directory }
-  const storage = new MemoryStorage()
   const store = new WorkflowStore(storage)
   const invocations = createInvocationRegistry()
   const intake = new ReportIntake(store, invocations)
@@ -384,6 +393,16 @@ nodes:
     const { service, storage, project } = await setup()
     storage.data.set(`v1/idem/${project.id}/${sha256("dangling-request")}`, "run_missing")
     await expect(service.findRun("dangling-request")).rejects.toMatchObject({ name: "StateCorruptionError" })
+  })
+
+  it("keeps the durable run and harness identity when the idempotency write fails", async () => {
+    const { service, store, project } = await setup(undefined, new FailingIdemStorage())
+    await service.saveWorkflow("sample", source, null)
+    await expect(service.startRun("sample", "idem failure", "idem-failure")).rejects.toThrow("idempotency write failed")
+    const run = (await store.listRuns(project.id)).find((item) => item.requestID === "idem-failure")
+    expect(run).toBeDefined()
+    expect(await store.getRunHarness(project.id, run!.runID)).toEqual({ id: "fake" })
+    expect((await service.findRun("idem-failure"))?.runID).toBe(run!.runID)
   })
 
   it("exposes foreign ownership and keeps foreign runs read-only", async () => {

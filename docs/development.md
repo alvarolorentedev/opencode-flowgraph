@@ -385,12 +385,12 @@ separate compatibility finding; 2.3.2 is the pinned integration version.
 
 On Node 25.4.0 and Bun 1.4.5 (the repository still targets Node 22):
 
-- `bun run check` typechecked and ran 426 tests: 413 passed, 11 skipped, and 2
+- `bun run check` typechecked and ran 428 tests: 415 passed, 11 skipped, and 2
   failed in `test/workflow/agent-workflows.test.ts`. Both failures are the
   pre-existing `commit` agent/route mismatch in the tracked
   `.flowgraph/development.yaml`; the same two failures reproduce at HEAD
   `103956d` in the main worktree. They are unrelated to this change. Excluding
-  that file, the suite passed 411 tests with 10 skipped.
+  that file, the suite passed 413 tests with 10 skipped.
 - The new forced-termination suite `test/execution/restart-kill.test.ts` passed
   both cases. It SIGKILLs a child runtime over `FileSystemStoragePort`, then
   reopens the same state with a fresh runtime: a checkpoint written before

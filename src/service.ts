@@ -319,14 +319,15 @@ export class WorkflowService {
         ...(this.harness.capabilities.version === undefined ? {} : { version: this.harness.capabilities.version }),
       }
       await this.store.putRunHarness(projectID, runID, harness)
-      try {
-        const created = await this.store.createRun(RunRecordSchema.parse(run))
-        await this.store.setIdempotency(projectID, idemHash, runID)
-        return { run: created, existing: false }
-      } catch (error) {
+      // Once the run record is durable it is the admitted identity. Only a
+      // failed run write removes the sidecar; a failed idempotency write must
+      // leave the run and its harness identity discoverable by request lookup.
+      const created = await this.store.createRun(RunRecordSchema.parse(run)).catch(async (error: unknown) => {
         await this.store.removeRunHarness(projectID, runID).catch(() => undefined)
         throw error
-      }
+      })
+      await this.store.setIdempotency(projectID, idemHash, runID)
+      return { run: created, existing: false }
     })
 
     if (existing) await this.startExisting(created)

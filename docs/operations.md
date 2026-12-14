@@ -167,10 +167,11 @@ the native turn active, `kill -9` the process, then open the same state with a
 new runtime. `findRun(requestID)` returns the same run, the checkpoint and any
 completed step are intact, and a second `startRun` with the same `requestID`
 returns the same run without submitting the prompt again. The suite covers a
-checkpoint written before acknowledgement, a checkpoint written after
-acknowledgement, a terminal run, and an unreadable inventory. The restart suite
-uses a real child process and `FileSystemStoragePort`; the service suite covers
-the unreadable-inventory and dangling-index cases.
+crash before any run write, a checkpoint written before acknowledgement, a
+checkpoint written after acknowledgement, a terminal run, and an unreadable
+inventory. The restart suite uses a real child process and
+`FileSystemStoragePort`; the service suite covers the unreadable-inventory,
+dangling-index, and failed-idempotency-write cases.
 
 For Taskfeed: persist the request identity before calling `startRun`. After a
 restart, call `findRun` with that identity. `found` means adopt the run and keep

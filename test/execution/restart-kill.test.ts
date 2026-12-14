@@ -119,7 +119,9 @@ const waitFor = async (predicate) => {
 }
 
 const runs = []
-if (mode === "mixed") {
+if (mode === "none") {
+  // No admission: the process is killed before startRun.
+} else if (mode === "mixed") {
   const done = await runtime.service.startRun("done", "finish before the kill", "req-done")
   const prompted = await runtime.service.startRun("sample", "stay admitted", "req-prompted")
   runs.push({ runID: done.runID, requestID: "req-done", kind: "done" })
@@ -205,6 +207,15 @@ async function restart(directory: string): Promise<{ runtime: FlowgraphRuntime; 
 }
 
 describe.skipIf(!existsSync(runtimeBundle) || !existsSync(storageBundle))("durable admission across SIGKILL", () => {
+  it("reports not_found when the process died before durable admission", async () => {
+    const directory = await project()
+    const { runs } = await startChild(directory, "none", 60_000)
+    expect(runs).toEqual([])
+
+    const { runtime } = await restart(directory)
+    expect(await runtime.service.findRun("req-never-admitted")).toBeUndefined()
+  }, 60_000)
+
   it("finds a checkpoint written before acknowledgement and never re-prompts it", async () => {
     const directory = await project()
     const { runs } = await startChild(directory, "prompting", 60_000)
