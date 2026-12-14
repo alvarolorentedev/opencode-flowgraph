@@ -176,7 +176,7 @@ export class CodexHarness implements HarnessAdapter {
     return found[0]
   }
 
-  async createSession(input: { agentRef: string; title: string; metadata: Record<string, string> }): Promise<{ ref: string }> {
+  async createSession(input: { agentRef: string; title?: string; metadata: Record<string, string> }): Promise<{ ref: string }> {
     if (!this.app) throw new Error("Codex App Server is not initialized")
     const profile = await this.readProfile(path.join(this.input.agentDirectory, `${input.agentRef}.toml`))
     const [projectRoot, protectedRoot] = await Promise.all([

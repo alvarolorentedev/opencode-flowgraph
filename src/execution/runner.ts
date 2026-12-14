@@ -4,7 +4,7 @@ import { KeyedMutex } from "../util/mutex.js"
 import { errorMessage, errorType } from "../util/redact.js"
 import { TimeoutError, withTimeout } from "../util/timeout.js"
 import { newMessageID, newStepID } from "../util/ids.js"
-import { buildGraph, resolveTransition, validOutcomes } from "../workflow/graph.js"
+import { buildGraph, humanizeNodeId, resolveTransition, validOutcomes } from "../workflow/graph.js"
 import { buildNodePrompt, buildReportCorrectionPrompt } from "./prompts.js"
 import {
   incompleteUsage,
@@ -28,6 +28,33 @@ const OBSERVATION_MS = 5_000
 const NATIVE_REQUEST_MS = 20_000
 export const STOP_RECONCILIATION_MS = 30_000
 const RETRY_DELAY_MS = 5_000
+const RUN_SCOPE_TITLE_MAX = 100
+
+/** Presentation-only grouping title; never exposes internal run or step IDs. */
+export function runScopeTitle(workflowName: string, objective: string): string {
+  try {
+    const name = humanizeNodeId(String(workflowName ?? ""))
+    const line = String(objective ?? "").replace(/\s+/gu, " ").trim()
+    if (!name) return line ? clipTitle(line, RUN_SCOPE_TITLE_MAX) : "Workflow"
+    if (!line) return clipTitle(name, RUN_SCOPE_TITLE_MAX)
+    const separator = " · "
+    const budget = Math.max(0, RUN_SCOPE_TITLE_MAX - name.length - separator.length)
+    if (budget === 0) return clipTitle(name, RUN_SCOPE_TITLE_MAX)
+    return `${name}${separator}${line.length > budget ? `${line.slice(0, Math.max(0, budget - 1))}…` : line}`
+  } catch {
+    return String(workflowName || "Workflow")
+  }
+}
+
+function clipTitle(value: string, max: number): string {
+  return value.length > max ? `${value.slice(0, max - 1)}…` : value
+}
+
+/** Deterministic child-session fallback when the harness has no native title generation. */
+export function nodeSessionTitle(label: string, stepIndex: number): string {
+  const name = String(label ?? "").replace(/\s+/gu, " ").trim() || "Node"
+  return clipTitle(`${name} · Step ${stepIndex}`, RUN_SCOPE_TITLE_MAX)
+}
 
 function checkRunDeadline(run: RunRecord, now: number): { code: "run_timeout"; message: string } | undefined {
   if (now >= run.startedAt + MAX_WALL_TIME_MS || executionElapsed(run, now) >= executionBudget(run)) {
@@ -653,7 +680,8 @@ export class WorkflowRunner {
     }
     try {
       const session = await this.native("create scope", run.runID, () => create.call(this.harness, {
-        title: `Workflow ${run.workflowID} ${run.runID}`, metadata, ...(ref === undefined ? {} : { ref }),
+        title: runScopeTitle(run.workflowSnapshot.name || run.workflowID, run.objective),
+        metadata, ...(ref === undefined ? {} : { ref }),
       }), true)
       if (ref !== undefined && session.ref !== ref) throw new Error("harness changed the reserved grouping session identity")
       return this.update(run, (draft) => { draft.runSessionID = session.ref; delete draft.pendingRunSessionID })
@@ -718,6 +746,8 @@ export class WorkflowRunner {
     const metadata = { runID: run.runID, workflowID: branch.workflowID, nodeID: active.nodeID,
       stepID: active.stepID, plugin: "flowgraph", kind: "workflow-node" }
     const identity = { metadata, ...(run.runSessionID === null ? {} : { parent: run.runSessionID }) }
+    const node = definitionOf(run, branch.workflowID).nodes[active.nodeID]
+    const title = nodeSessionTitle(node && "label" in node && node.label ? node.label : humanizeNodeId(active.nodeID), active.stepIndex)
     let sessionID = reserved
     try {
       const state = reconcile && reserved ? await this.native("recover session", reserved, () =>
@@ -725,8 +755,7 @@ export class WorkflowRunner {
       if (state === "unknown") return run
       if (state === "missing") {
         const session = await this.native("create session", `${run.runID}/${active.stepID}`, () => this.harness.createSession({
-          ...identity, agentRef: active.agentID,
-          title: `Workflow ${branch.workflowID} / ${active.nodeID} / step ${active.stepIndex}`,
+          ...identity, agentRef: active.agentID, title,
           ...(reserved === undefined ? {} : { ref: reserved }),
         }), true)
         if (reserved !== undefined && session.ref !== reserved) throw new Error("harness changed the reserved session identity")

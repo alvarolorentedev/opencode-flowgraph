@@ -128,14 +128,16 @@ export interface HarnessAdapter {
   /** Optional grouping session; no node work. */
   createRunScope?(input: {
     ref?: SessionRef
-    title: string
+    /** Optional readable fallback; adapters with native naming may ignore it. */
+    title?: string
     metadata: Record<string, string>
   }): Promise<{ ref: SessionRef }>
 
   createSession(input: {
     ref?: SessionRef
     agentRef: string
-    title: string
+    /** Optional readable fallback; adapters with native naming may ignore it. */
+    title?: string
     metadata: Record<string, string>
     parent?: SessionRef
   }): Promise<{ ref: SessionRef }>
