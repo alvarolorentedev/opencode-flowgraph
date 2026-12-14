@@ -343,9 +343,12 @@ export class WorkflowService {
     }
   }
 
+  private inProject(run: RunRecord): boolean {
+    return run.project.id === this.project.id && run.project.canonical === this.project.canonical
+  }
+
   private ensureProject(run: RunRecord): void {
-    if (run.project.id !== this.project.id) throw new RunNotFoundError(run.runID)
-    if (run.project.canonical !== this.project.canonical) throw new RunNotFoundError(run.runID)
+    if (!this.inProject(run)) throw new RunNotFoundError(run.runID)
   }
 
   private async ownership(run: RunRecord): Promise<{ owned: boolean; harness?: RunHarness; readOnly?: true }> {
@@ -391,16 +394,31 @@ export class WorkflowService {
     const indexedID = await this.store.getIdempotency(projectID, idemHash)
     if (indexedID !== undefined) {
       const indexed = await this.store.getRun(projectID, indexedID)
-      if (indexed?.requestID === requestID) return this.summaryView(indexed)
-      // The index proves an admission, so a missing or mismatched record is
-      // unreadable evidence, not a positive non-admission result.
-      throw new StateCorruptionError(
-        StorageKeys.idem(projectID, idemHash),
-        `idempotency index for request ${requestID} does not resolve to its run`,
-      )
+      if (indexed?.requestID !== requestID) {
+        // The index proves an admission, so a missing or mismatched record is
+        // unreadable evidence, not a positive non-admission result.
+        throw new StateCorruptionError(
+          StorageKeys.idem(projectID, idemHash),
+          `idempotency index for request ${requestID} does not resolve to its run`,
+        )
+      }
+      if (!this.inProject(indexed)) {
+        throw new StateCorruptionError(
+          StorageKeys.run(projectID, indexed.runID),
+          `run ${indexed.runID} for request ${requestID} belongs to another canonical project`,
+        )
+      }
+      return this.summaryView(indexed)
     }
     const run = (await this.store.listAllRuns(projectID)).find((item) => item.requestID === requestID)
-    return run === undefined ? undefined : this.summaryView(run)
+    if (run === undefined) return undefined
+    if (!this.inProject(run)) {
+      throw new StateCorruptionError(
+        StorageKeys.run(projectID, run.runID),
+        `run ${run.runID} for request ${requestID} belongs to another canonical project`,
+      )
+    }
+    return this.summaryView(run)
   }
 
   private async summaryView(run: RunRecord): Promise<RunSummary> {

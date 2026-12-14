@@ -122,10 +122,11 @@ restart without treating a capped inventory page as proof.
   OpenCode plugin and the standalone CLI do not share state, and a different
   server/project database is a different scope. It does not prove anything about
   another scope.
-- A run in a sibling worktree that shares this project key is returned as
-  `found` with its own `project` identity. The caller must compare
-  `project.directory` and `project.canonical` before adopting it; Flowgraph does
-  not hide the match and does not claim the assigned worktree is idle.
+- A record whose canonical project differs from the active project (for example
+  a stale record from a sibling worktree that shares this project key) is
+  inconsistent evidence: `findRun` raises `invalid_state`, never `found` and
+  never `not_found`. It is not proof of absence, so the caller must keep its
+  execution reservation and re-observe.
 - An unreadable or corrupt inventory is an RPC error (`unavailable` or
   `invalid_state`), never `not_found`. Clients must keep an execution
   reservation on that error and re-observe.

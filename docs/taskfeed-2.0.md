@@ -48,8 +48,9 @@ process must reconcile that request instead of guessing:
 
 1. Call `findRun({ requestID })`.
 2. `{ state: "found", run }`: adopt `run.runID` and keep observing. Verify
-   `run.project.directory`/`canonical` matches the assigned worktree first; a
-   match in a sibling worktree is ambiguous, not adoptable.
+   `run.project.directory`/`canonical` matches the assigned worktree first.
+   A record whose canonical project differs from the active project raises
+   `invalid_state` rather than `found`; that is an unknown, not an absence.
 3. `{ state: "not_found" }`: no run for that request exists in this project
    storage. Preserve the worktree, branch, commits, candidate, and PR, and retire
    only the stale request/handle before retrying.

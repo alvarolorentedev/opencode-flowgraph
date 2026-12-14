@@ -148,10 +148,11 @@ never received in the `startRun` response.
   `findRun` returns `not_found`.
 - `not_found` is positive evidence only for that project storage. The OpenCode
   plugin and the standalone CLI use different backends; a different server or
-  project database is a different scope. A matching run in a sibling worktree
-  that shares this project key is returned as `found` with its `project`, so the
-  caller can detect the mismatch instead of assuming the assigned worktree is
-  idle.
+  project database is a different scope. A record whose canonical project
+  differs from the active project (for example a stale sibling-worktree record)
+  is inconsistent evidence: `findRun` raises `invalid_state` instead of
+  returning `found` or `not_found`, so the caller cannot mistake it for an idle
+  worktree.
 - An unreadable or corrupt inventory is an RPC error (`unavailable` or
   `invalid_state`), never `not_found`. Keep the execution reservation and
   re-observe.
@@ -178,8 +179,8 @@ For Taskfeed: persist the request identity before calling `startRun`. After a
 restart, call `findRun` with that identity. `found` means adopt the run and keep
 observing. `not_found` means the attempt can be retired in that scope while
 preserving the worktree, commits, candidate, and PR. Any RPC error, a full
-`listRuns` page, a duplicate match, or a match in another worktree stays
-ambiguous: keep the reservation and re-observe. Do not infer non-admission from
+`listRuns` page, or an out-of-scope record (`invalid_state`) stays ambiguous:
+keep the reservation and re-observe. Do not infer non-admission from
 `listRuns`, which is capped at 200 while the project cap is 500.
 
 Recovery preserves completed steps and join arrivals. A step that finished before the last checkpoint is reconciled from its saved result or native session and report. Existing sequential records are read in place and resume with one branch. A user `pause` drain is not restart reconciliation and does not consume `max_recovery_attempts`; an interrupted or retried pause stays `pausing` and remains resumable. If a native permission appears while the drain waits, the CLI stops with exit `1`, leaves the run `pausing`, and prints the resume command; resolve the permission before resuming.

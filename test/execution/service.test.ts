@@ -364,7 +364,7 @@ nodes:
     expect((await store.listRuns(project.id)).filter((run) => run.requestID === "lost-index-request")).toHaveLength(1)
   })
 
-  it("finds an old request beyond the newest page and reports sibling worktrees as found", async () => {
+  it("finds an old request beyond the newest page and rejects out-of-scope records", async () => {
     const { service, store, project } = await setup()
     const target = makeRunRecord({ project, runID: "run_0000000000_target", requestID: "old-request", createdAt: 1 })
     await store.createRun(target)
@@ -378,9 +378,14 @@ nodes:
     }
     expect((await service.findRun("old-request"))?.runID).toBe(target.runID)
 
+    // A sibling worktree sharing this project key is inconsistent evidence for
+    // this canonical project: never found and never a positive non-admission.
     const sibling = { ...project, canonical: "/tmp/sibling", directory: "/tmp/sibling" }
     await store.createRun(makeRunRecord({ project: sibling, runID: "run_0000000300_sibling", requestID: "sibling-request" }))
-    expect(await service.findRun("sibling-request")).toMatchObject({ requestID: "sibling-request", project: sibling })
+    await expect(service.findRun("sibling-request")).rejects.toMatchObject({ name: "StateCorruptionError" })
+    const indexed = await store.createRun(makeRunRecord({ project: sibling, runID: "run_0000000301_sibling", requestID: "sibling-indexed" }))
+    await store.setIdempotency(project.id, sha256("sibling-indexed"), indexed.runID)
+    await expect(service.findRun("sibling-indexed")).rejects.toMatchObject({ name: "StateCorruptionError" })
   })
 
   it("fails closed instead of proving non-admission when the inventory is unreadable", async () => {

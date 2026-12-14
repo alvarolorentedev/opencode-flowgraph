@@ -264,9 +264,10 @@ request-scoped `findRun` lookup uses that index and falls back to a paginated
 scan of the project inventory, so a crash between the two writes is still
 discoverable. It reports `not_found` only after the complete inventory for that
 project storage is readable and contains no match; storage failures propagate as
-RPC errors. A match in a sibling worktree is returned with its `project`
-identity so the caller can decide, rather than being hidden or treated as
-non-admission.
+RPC errors. A record in the same project storage whose canonical project differs
+from the active one is inconsistent evidence: it raises `invalid_state` (never
+`found` and never `not_found`), matching the canonical-project check used by
+`getRun` and `listRuns`.
 
 Portable recovery remains conservative:
 - A succeeded node without a report can use the remaining corrections when the harness supports them.
