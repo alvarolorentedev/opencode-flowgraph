@@ -222,151 +222,212 @@ Update the plugin entry in `opencode.json(c)` and any agent prompts that call th
 
 ## Releasing
 
-Releases are published to the public npm registry from GitHub Actions using npm Trusted Publishing (OIDC). There is no long-lived npm token in the repository.
+FlowGraph uses [semantic-release](https://semantic-release.gitbook.io/) as the
+release engine. `.releaserc.json` defines the policy; `scripts/release.ts` is
+the small project glue for version-file sync, exact-tarball publication and
+explicit promotion.
 
-Every release is published under npm's `latest` dist-tag; the `alpha`, `beta`, and `next` tags are no longer used. Do not move or republish an existing tag: bump, commit, tag `v<version>`, and let the release workflow publish exactly that tagged commit. Code may be committed and reviewed before the tag; tagging and publishing remain separate gates. Release notes live in `docs/releases/<tag>.md`, and the workflow falls back to generated notes when that file is absent.
+### Release implementation scope
 
-### Prerequisites
+semantic-release plugins own version allocation, Conventional Commit
+classification, release notes, the immutable tag and the GitHub release. The
+remaining handwritten release implementation is deliberately limited to the
+guarantees those plugins do not provide. At the semantic-release adoption:
 
-- Public GitHub repository
-- npm CLI **11.5.1+**
-- Node **22.14+**
-- npm account with 2FA enabled
+| Component | Lines | Responsibility |
+| --- | ---: | --- |
+| `scripts/release.ts` | 392 | Sync the four Flowgraph version files, verify and publish the exact packed tarball, bounded npm visibility reads, recovery and promotion identity checks. |
+| `scripts/release.mjs` | 8 | Entry point for the protected workflows; delegates to `release.ts`. |
+| `.releaserc.json` | 26 | Declarative semantic-release plugin configuration and `main` -> `next`. |
+| `.github/workflows/release.yml` | 86 | Gates, npm CLI check, candidate publication and exact-version recovery. |
+| `.github/workflows/promote.yml` | 123 | Exact-version promotion, registry verification and release metadata. |
 
-The release workflow installs the latest npm before publishing.
+This replaces the superseded custom engine (982 lines:
+`scripts/release-decision.ts` 552, `release.yml` 290, `promote.yml` 140), a
+347-line (35.3%) net reduction with no lost release guarantee. Do not add a
+second version allocator, commit classifier, release-note generator or release
+script. Prefer a maintained semantic-release plugin, and keep custom code to
+exact-artifact identity, bounded registry visibility and explicit promotion.
 
-### First publish (one-time bootstrap)
+### Version policy
 
-Trusted publishing can only be configured after the package exists on npm. Bootstrap the first version once:
+Releases follow [SemVer 2.0.0](https://semver.org/) and
+[Conventional Commits](https://www.conventionalcommits.org/) on the commits
+semantic-release analyzes, not only on pull-request titles:
 
-```sh
-# From the repository root
-npm login
-npm publish --access public
+- `fix:` and `perf:` publish a patch.
+- `feat:` publishes a minor.
+- `!` or a `BREAKING CHANGE:` footer publishes a major.
+- `docs:`, `test:`, `ci:`, `build:`, `chore:`, `refactor:` and merge commits do
+  not publish by themselves.
+
+Do not bump `package.json`, `plugin.json`,
+`.agents/plugins/marketplace.json` or `src/version.ts` by hand. `bun run
+lint:commits` and CI's commitlint step reject an invalid commit even when the
+pull-request title is valid. Public behavior changes must update the matching
+documentation in the same pull request; breaking changes need migration notes.
+The legacy OpenCode `/release` command in `opencode.jsonc` predates candidate
+releases, and that file is protected from agent edits. Do not use it. A
+maintainer should replace its template with the flow described below:
+
+```text
+Use Conventional Commits; package-affecting merges to main publish to npm @next
+through .github/workflows/release.yml. Do not bump version files, push a tag or
+publish locally. Recover a failed candidate by dispatching release.yml with the
+exact version. Promote @latest only by dispatching promote.yml with that verified
+version; never move latest, tags or versions by hand.
 ```
 
-`npm publish` runs `prepublishOnly`, which typechecks and tests the package.
+### Candidate release (`@next`)
 
-Then configure the trusted publisher:
+A push to `main` runs `.github/workflows/release.yml`. It publishes only when
+the analyzed commits include a release-bearing change, so docs-only and
+bookkeeping merges run the gates and then stop without a version or tag:
 
-1. Open `https://www.npmjs.com/package/@alvarolorentedev/opencode-flowgraph`
-2. Open **Settings** and find **Trusted Publisher**
-3. Choose **GitHub Actions**
-4. Enter:
-   - **Organization or user:** `alvarolorentedev`
-   - **Repository:** `opencode-flowgraph`
-   - **Workflow filename:** `release.yml`
-   - **Environment name:** leave blank
-   - **Allowed actions:** enable **Allow npm publish**
-5. Save.
+1. `bun install --frozen-lockfile`.
+2. `bun run typecheck` and `bun run test`, so a failed check never reaches
+   publication.
+3. the pinned OpenCode 2.3.2 integration suite, before the npm CLI upgrade.
+4. the newest npm CLI, accepted only inside the trusted-publishing range
+   (11.21+ on 11.x or 12.2+ on 12.x).
+5. `semantic-release` with a normal release branch
+   (`{ "name": "main", "channel": "next" }`). It re-lints the commit range it
+   analyzes, selects the version, generates notes and the tag; the exec prepare
+   hook syncs the four version files and builds, and `@semantic-release/npm`
+   packs once into `.release/`.
+6. the exec publish hook verifies that exact tarball with
+   `verify:pack --tarball`, publishes it with
+   `npm publish <tarball> --tag next --provenance --access public`, and waits for
+   bounded fresh registry reads after npm accepts the write.
+7. the GitHub release is a prerelease with the tarball and `SHA512SUMS`; `latest`
+   is never moved.
 
-After the configuration is saved, it must complete its first successful publish within 2 days. If it expires, delete it, recreate it, and publish again.
+`concurrency: npm-publication` serializes candidate publication and promotion.
+The workflow checks out `main` after acquiring the lock, so accumulated merges
+release from the newest commit instead of a stale queued one. npm records the
+source SHA as `gitHead` in the tarball; the immutable `v<version>` tag, the
+GitHub release asset and the registry integrity anchor the candidate.
 
-You can also configure it with npm CLI 11.15+:
+An npm version can be accepted before its metadata is visible. The publish glue
+polls the registry for a bounded time and treats acceptance separately from
+visibility: it never republishes an accepted version and fails closed on
+registry errors. A failed publish leaves the tag and draft release; recovery
+does not rebuild.
+
+### Recovering a failed candidate
+
+Dispatch the release workflow with the exact version whose publication failed:
+
+```sh
+gh workflow run release.yml --ref main -f version=2.1.0
+```
+
+Recovery checks the tag is on `main`, downloads the tested tarball from the
+GitHub release, verifies its recorded source and version, and publishes that
+exact asset if npm still does not have it. If the version is already published
+with the same integrity it is left alone. The tag is never moved and the
+tarball is never rebuilt or repacked. Do not create a new tag by hand.
+
+### Explicit stable promotion (`@latest`)
+
+Promotion is a separate maintainer action. A normal release never moves
+`latest`.
+
+```sh
+gh workflow run promote.yml --ref main -f version=2.1.0
+```
+
+The workflow must run from `main`, requires an exact published version, and
+refuses a version that is unknown, unverified, older than `next`, or lower than
+the current `latest`. It verifies that `v<version>` is on `main`, that the npm
+`gitHead` matches the tag, that the release tarball integrity matches the
+registry, and that the GitHub release exists. It then moves only `latest` with
+`npm dist-tag add @alvarolorentedev/opencode-flowgraph@<version> latest`, verifies
+that `next` is unchanged, and marks the matching GitHub release stable. It does
+not rebuild, republish or bump the version.
+
+Rerunning promotion after a partial failure is idempotent: an already-moved
+`latest` is accepted as `current`, then the remaining metadata step runs. There
+is no implicit rollback. To recover from a bad stable release, publish and
+promote a new higher version and deprecate the bad one:
+
+```sh
+npm deprecate @alvarolorentedev/opencode-flowgraph@2.1.0 "Broken release; use 2.1.1"
+```
+
+### Install channels
+
+- `@next` for dogfooding: `npm install @alvarolorentedev/opencode-flowgraph@next`.
+- `latest` for stable users; candidates never move it.
+- An exact version (`@alvarolorentedev/opencode-flowgraph@2.1.0`) for
+  reproducible installs.
+- Dist-tags are pointers. A normal SemVer range can resolve a published `@next`
+  candidate while `latest` is unchanged. Pin exactly if that matters.
+
+Published versions and tags are never removed, moved or republished.
+
+### Prerequisites and trusted publishing
+
+- Public GitHub repository and a cloud-hosted Ubuntu runner.
+- Node 22.14+ (semantic-release 25 supports Node 22.14+ and 24.10+).
+- npm 11.21+ on 11.x or 12.2+ on 12.x for OIDC dist-tag operations. Both
+  workflows install the newest npm CLI and fail closed outside that range.
+- npm account with 2FA enabled.
+
+Both workflows use npm Trusted Publishing (OIDC); the repository has no
+long-lived npm token. Configure one trusted-publisher entry per workflow file at
+`https://www.npmjs.com/package/@alvarolorentedev/opencode-flowgraph` ->
+**Settings** -> **Trusted Publisher** -> GitHub Actions:
+
+- `.github/workflows/release.yml` with **Allow npm publish**
+- `.github/workflows/promote.yml` with **Allow npm dist-tag**
+
+or with npm CLI 11.15+:
 
 ```sh
 npm trust github @alvarolorentedev/opencode-flowgraph \
   --repo alvarolorentedev/opencode-flowgraph \
   --file release.yml \
   --allow-publish
+npm trust github @alvarolorentedev/opencode-flowgraph \
+  --repo alvarolorentedev/opencode-flowgraph \
+  --file promote.yml \
+  --allow-dist-tag
 ```
 
-Verify:
+Verify with `npm trust list @alvarolorentedev/opencode-flowgraph`. A new
+trusted-publisher configuration must complete its first successful OIDC action
+within **2 days**; recreate it if it expires. Leave **Environment name** blank
+unless you add the same environment and its approval rules to both workflow
+jobs; a mismatch makes the OIDC exchange fail with `ENEEDAUTH`. If you want a
+manual approval gate for promotion, create an `npm` environment with required
+reviewers and add `environment: npm` to the `promote` job; document that change
+with the trusted publisher.
 
-```sh
-npm trust list @alvarolorentedev/opencode-flowgraph
-```
+### Branch protection
 
-After the trusted publisher works, optionally restrict token publishing:
-
-- Package Settings → Publishing access
-- Select **Require two-factor authentication and disallow tokens**
-
-Do not add an `NPM_TOKEN` secret. The release workflow intentionally has no token fallback.
-
-If you cannot publish locally, use a one-time granular token in a temporary workflow for the bootstrap publish only, then revoke it, remove the secret, and configure trusted publishing.
-
-#### Validate trusted publishing with the next version
-
-A new trusted-publisher configuration must complete a successful OIDC publish within **2 days**. The manual bootstrap version does not validate it.
-
-After configuring the trusted publisher, publish the next patch through GitHub Actions:
-
-```sh
-npm version patch --no-git-tag-version
-git add package.json bun.lock
-git commit -m "release: v0.2.2"
-git push
-
-git tag v0.2.2
-git push origin v0.2.2
-```
-
-The workflow publishes `0.2.2` through OIDC and completes the trusted-publisher validation. The bootstrap `0.2.1` has no OIDC provenance; that is expected.
-
-The workflow's version-exists check is only for idempotent reruns. It does not validate a new trusted publisher.
-
-### Release process
-
-```sh
-# 1. Bump the version (choose patch/minor/major) and set the same value in
-# src/version.ts, plugin.json, and .agents/plugins/marketplace.json.
-npm version patch --no-git-tag-version
-
-# 2. Commit the version bump and release notes
-git add package.json plugin.json .agents/plugins/marketplace.json src/version.ts \
-  README.md docs/development.md docs/releases/v2.0.1.md
-git commit -m "release: v2.0.1"
-git push
-
-# 3. Tag and push the tag
-git tag v2.0.1
-git push origin v2.0.1
-```
-
-The tag must match `package.json`:
-
-- tag `v2.0.1` → version `2.0.1`
-
-The workflow runs typecheck and tests, builds and verifies the packed package,
-publishes with OIDC and automatic provenance, and creates a GitHub release. It
-uses `docs/releases/<tag>.md` when present and falls back to generated notes.
-
-You can also create the tag through the GitHub Releases UI. Make sure the tag starts with `v` and matches the package version.
+semantic-release creates and pushes the immutable `v<version>` tag; it does not
+push a release commit, so main does not need a bypass for bookkeeping commits.
+Tags must be allowed to be created by the Actions app, and the workflow needs
+`contents: write` and `id-token: write`. It never force-pushes, moves a tag or
+writes a branch.
 
 ### Verify
 
 ```sh
-npm view @alvarolorentedev/opencode-flowgraph version
 npm view @alvarolorentedev/opencode-flowgraph dist-tags
 npm audit signatures
 ```
 
-### Versioning and compatibility
-
-- Use semver.
-- Keep the plugin ID `flowgraph` stable; changing it changes the plugin storage namespace.
-- Keep the RPC ID `flowgraph` stable.
-- The current peer range is `@opencode/plugin >=2.0.32 <3`.
-- A breaking RPC or workflow-schema change should be a major version.
-- Prefer `npm deprecate` over unpublishing.
-
-### Rollback
-
-Publish a fixed patch version and deprecate the broken one:
-
-```sh
-npm deprecate @alvarolorentedev/opencode-flowgraph@0.4.0 "Broken release; use 0.4.1"
-```
-
-Do not rewrite tags. The workflow publishes exactly the tagged commit.
-
 ### Troubleshooting
 
-- **`ENEEDAUTH`**: the trusted publisher fields do not match the workflow exactly. Check repository, workflow filename, and `id-token: write`.
-- **Provenance missing**: the repository must be public and the publish must use OIDC.
-- **Configuration expired**: recreate the trusted publisher and publish within 2 days.
-- **Wrong package version**: the tag and `package.json` version must match exactly.
+- **`ENEEDAUTH`**: the trusted-publisher fields do not match the workflow exactly. Check repository, workflow filename, and `id-token: write`.
+- **Provenance missing**: the repository must be public and the action must use OIDC.
+- **Configuration expired**: recreate the trusted publisher and act within 2 days.
+- **`latest moved` / `next ahead`**: the candidate step refuses to continue. Inspect `npm view ... dist-tags`; do not move a tag by hand.
+- **Integrity mismatch**: never republish the version. Investigate, then release a new version.
+- **Accepted but not visible**: the candidate is pending at npm. Do not rerun a publish; promotion will fail until the version is visible.
+- **Failed publish with an existing tag**: dispatch `release.yml` with the exact version; recovery publishes the recorded tarball without rebuilding.
 
 ## Agent-first readiness verification (2026-12-01)
 

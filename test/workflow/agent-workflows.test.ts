@@ -142,12 +142,12 @@ function loadWorkflows(): Map<string, WorkflowDefinition> {
 }
 
 describe("native agent workflow consistency", () => {
-  it("keeps release version references aligned", () => {
-    const version = readPackage().version
-    expect(PLUGIN_VERSION).toBe(version)
-    expect(readFileSync(path.join(ROOT, "README.md"), "utf8")).toContain(
-      `@alvarolorentedev/opencode-flowgraph@${version}`,
-    )
+  it("keeps runtime versions aligned and documents the release channels", () => {
+    expect(PLUGIN_VERSION).toBe(readPackage().version)
+    const readme = readFileSync(path.join(ROOT, "README.md"), "utf8")
+    expect(readme).toContain("@alvarolorentedev/opencode-flowgraph@next")
+    expect(readme).toContain("@alvarolorentedev/opencode-flowgraph@latest")
+    expect(readme).toMatch(/@alvarolorentedev\/opencode-flowgraph@\d+\.\d+\.\d+/u)
   })
 
   it("references only existing repository paths and defined package scripts", () => {
