@@ -408,10 +408,10 @@ standard plugins do not provide:
 | `.github/workflows/promote.yml` | 89 | Exact-version promotion, tag verification and release stabilization. |
 | `.releaserc.json` | 25 | Declarative semantic-release policy and `main` -> `next`. |
 | `commitlint.config.js` | 6 | Conventional Commit enforcement policy. |
-| `scripts/verify-pack.mjs` (release delta) | 22 | `--tarball` verification without rebuilding. |
-| **Total** | **630** | |
+| `scripts/verify-pack.mjs` (release delta) | 26 | `--tarball` verification without rebuilding. |
+| **Total** | **634** | |
 
-This replaces a 982-line bespoke release engine, a 352-line (36%) reduction.
+This replaces a 982-line bespoke release engine, a 348-line (35%) reduction.
 The remaining glue exists because standard semantic-release plugins do not
 sync Flowgraph's extra version files, verify and publish an already-packed
 tarball, record registry visibility, or validate an exact promotion. Tests
