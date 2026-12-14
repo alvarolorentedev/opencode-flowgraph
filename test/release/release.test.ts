@@ -184,7 +184,7 @@ describe("registry decisions", () => {
 
   it("publishes only a missing version and never republishes an accepted one", () => {
     const base = { source: "abc", gitHead: "abc", integrity: "sha512-one", publishedIntegrity: "sha512-one" }
-    expect(publishOutcome({ ...base, lookup: "missing", accepted: false })).toBe("publish")
+    expect(publishOutcome({ ...base, lookup: "missing", accepted: false })).toBe("unresolved")
     expect(publishOutcome({ ...base, lookup: "missing", accepted: true })).toBe("pending")
     expect(publishOutcome({ ...base, lookup: "found", accepted: false })).toBe("existing")
     expect(publishOutcome({ ...base, lookup: "found", accepted: true, gitHead: "other" })).toBe("error")
@@ -192,10 +192,15 @@ describe("registry decisions", () => {
     expect(publishOutcome({ ...base, lookup: "error", accepted: true })).toBe("error")
   })
 
+  it("fails closed when a failed publish is not visible in the registry", () => {
+    const base = { source: "abc", integrity: "sha512-one" }
+    expect(publishOutcome({ ...base, lookup: "missing", accepted: false })).toBe("unresolved")
+    expect(recoveryDecision({ state: "missing", status: "attempting" })).toBe("blocked")
+  })
+
   it("repairs an existing release but never retries an ambiguous attempt", () => {
     expect(recoveryDecision({ state: "found", status: "published" })).toBe("existing")
     expect(recoveryDecision({ state: "missing", status: undefined })).toBe("publish")
-    expect(recoveryDecision({ state: "missing", status: "failed" })).toBe("publish")
     expect(recoveryDecision({ state: "missing", status: "attempting" })).toBe("blocked")
     expect(recoveryDecision({ state: "missing", status: "accepted" })).toBe("blocked")
     expect(recoveryDecision({ state: "missing", status: "published" })).toBe("blocked")

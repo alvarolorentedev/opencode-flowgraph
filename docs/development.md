@@ -284,8 +284,9 @@ merge is not silently lost. The workflow has no tag trigger and writes no
 branch; semantic-release only creates and pushes the immutable version tag.
 
 An npm version can be accepted before its metadata is visible. The release body
-records `attempting`, `accepted`, `published` or `failed`; an accepted or
-interrupted attempt is never republished from a later registry miss.
+records `attempting`, `accepted` or `published`; any recorded attempt, including
+a nonzero or interrupted publish, is never republished from a later registry
+miss and stays blocked until the registry confirms the published identity.
 
 ### Recovering a failed candidate
 
@@ -298,9 +299,9 @@ gh workflow run release.yml --ref main -f version=2.1.0
 Recovery requires the `v<version>` tag on `main`, downloads the recorded tarball
 and verifies its version, source and `verify:pack` result. An already-published
 identical version only repairs the release metadata. A recorded attempt that is
-still invisible is reported and never republished. Only a definite failure with
-no accepted attempt republishes exactly those bytes. Recovery never rebuilds,
-repacks or moves the tag.
+still invisible is reported and never republished. Only a version with no
+recorded publication attempt is published. Recovery never rebuilds, repacks or
+moves the tag.
 
 ### Explicit stable promotion (`@latest`)
 
@@ -403,21 +404,21 @@ standard plugins do not provide:
 
 | Component | Lines | Responsibility |
 | --- | ---: | --- |
-| `scripts/release.ts` | 381 | Sync four version files, prove and publish the exact tarball, bounded visibility reads, attempt marker, recovery and promotion identity checks. |
+| `scripts/release.ts` | 378 | Sync four version files, prove and publish the exact tarball, bounded visibility reads, attempt marker, recovery and promotion identity checks. |
 | `.github/workflows/release.yml` | 110 | Candidate gates, semantic-release run and exact-version recovery. |
 | `.github/workflows/promote.yml` | 89 | Exact-version promotion, tag verification and release stabilization. |
 | `.releaserc.json` | 25 | Declarative semantic-release policy and `main` -> `next`. |
 | `commitlint.config.js` | 6 | Conventional Commit enforcement policy. |
 | `scripts/verify-pack.mjs` (release delta) | 26 | `--tarball` verification without rebuilding. |
-| **Total** | **637** | |
+| **Total** | **634** | |
 
-This replaces a 982-line bespoke release engine, a 345-line (35%) reduction,
+This replaces a 982-line bespoke release engine, a 348-line (35%) reduction,
 and the superseded 800-line semantic-release attempt (533-line script and
-promotion workflow), a 163-line (21%) reduction. Against that attempt's pushed
-659-line predecessor, the combined scope is 22 lines smaller. The remaining
+promotion workflow), a 166-line (21%) reduction. Against that attempt's pushed
+659-line predecessor, the combined scope is 25 lines smaller. The remaining
 glue exists because standard semantic-release plugins do not sync Flowgraph's
 extra version files, verify and publish an already-packed tarball, record
-registry visibility, or validate an exact promotion. Tests (269 lines),
+registry visibility, or validate an exact promotion. Tests (274 lines),
 documentation and generated lockfiles are excluded from this count and
 reported separately. The tracked `main` baseline was only a
 128-line latest-only workflow with no promotion or exact-artifact guarantees;

@@ -23,8 +23,8 @@ const MARKER = /<!-- release-attempt: ([a-z]+) -->/u
 
 type CommandResult = { code: number; stdout: string; stderr: string }
 export type RegistryState = "found" | "missing" | "error"
-export type PublishDecision = "publish" | "existing" | "pending" | "error"
-export type AttemptStatus = "attempting" | "accepted" | "published" | "failed"
+export type PublishDecision = "unresolved" | "existing" | "pending" | "error"
+export type AttemptStatus = "attempting" | "accepted" | "published"
 type PromotionDecision = "promote" | "current" | "downgrade" | "stale" | "invalid"
 
 function run(command: string, args: string[]): CommandResult {
@@ -61,7 +61,7 @@ export function publishOutcome(input: {
   publishedIntegrity?: string
 }): PublishDecision {
   if (input.lookup === "error") return "error"
-  if (input.lookup === "missing") return input.accepted ? "pending" : "publish"
+  if (input.lookup === "missing") return input.accepted ? "pending" : "unresolved"
   if (input.gitHead !== input.source || input.publishedIntegrity !== input.integrity) return "error"
   return "existing"
 }
@@ -70,7 +70,7 @@ export function publishOutcome(input: {
 export function recoveryDecision(input: { state: RegistryState; status?: AttemptStatus }): "existing" | "publish" | "blocked" | "error" {
   if (input.state === "error") return "error"
   if (input.state === "found") return "existing"
-  return input.status && input.status !== "failed" ? "blocked" : "publish"
+  return input.status ? "blocked" : "publish"
 }
 
 export function versionProblem(input: { version: string; latest?: string; next?: string }): string | undefined {
@@ -233,10 +233,7 @@ async function publishExact(version: string, source: string, tarball: string): P
     process.stderr.write(`npm publish exited ${result.code}; checking whether npm accepted it\n`)
   }
   const outcome = await waitForIdentity(version, source, integrity, result.code === 0)
-  if (outcome === "error") {
-    if (result.code !== 0 && published(version).state === "missing") recordAttempt(version, "failed")
-    fail(`npm did not confirm ${PACKAGE}@${version} from ${source}; publication is unresolved`)
-  }
+  if (outcome === "error") fail(`npm did not confirm ${PACKAGE}@${version} from ${source}; publication is unresolved`)
   recordAttempt(version, outcome === "pending" ? "accepted" : "published")
   const after = distTags()
   if (after.latest !== tags.latest) fail("latest moved during candidate publication")
