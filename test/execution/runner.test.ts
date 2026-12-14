@@ -10,6 +10,8 @@ import {
   NotResumableError,
   PermissionPendingError,
   WorkflowRunner,
+  nodeSessionTitle,
+  runScopeTitle,
   type RunUpdatedPayload,
 } from "../../src/execution/runner.js"
 import { FakeHarness, type Behavior, type FakeHarnessOptions } from "../fixtures/fake-harness.js"
@@ -85,7 +87,88 @@ async function createRun(
   return store.createRun(base)
 }
 
+describe("runScopeTitle", () => {
+  it("derives a bounded readable title from the workflow objective without run IDs", () => {
+    expect(runScopeTitle("development", "Implement\n  dark mode")).toBe("Development · Implement dark mode")
+    expect(runScopeTitle("sample", "   ")).toBe("Sample")
+    expect(runScopeTitle("sample", "")).toBe("Sample")
+    expect(runScopeTitle("", "Fix login")).toBe("Fix login")
+    const long = runScopeTitle("sample", "x".repeat(500))
+    expect(long.startsWith("Sample · x")).toBe(true)
+    expect(long.length).toBeLessThanOrEqual(100)
+  })
+
+  it("builds concise deterministic child titles", () => {
+    expect(nodeSessionTitle("Analyst", 1)).toBe("Analyst · Step 1")
+    expect(nodeSessionTitle("  Opus   Reviewer ", 12)).toBe("Opus Reviewer · Step 12")
+    expect(nodeSessionTitle("", 2)).toBe("Node · Step 2")
+  })
+})
+
 describe("WorkflowRunner", () => {
+  it("names new scopes from the objective, uses readable child titles, and keeps run associations", async () => {
+    const { store, native, runner } = setup((input, callIndex) => ({
+      report: input.agent === "developer"
+        ? { outcome: "done", summary: "implemented", feedback: "", evidence: [] }
+        : {
+            outcome: callIndex % 2 === 1 ? "changes_requested" : "approved",
+            summary: "reviewed", feedback: "", evidence: [],
+          },
+    }))
+    const createScope = vi.spyOn(native, "createRunScope")
+    const createSession = vi.spyOn(native, "createSession")
+    const first = await createRun(store, {
+      runID: "run_0000000001_alpha",
+      objective: "Implement\n  dark mode",
+      runSessionID: null,
+    })
+    const second = await createRun(store, {
+      runID: "run_0000000002_beta",
+      objective: "Fix the login bug",
+      runSessionID: null,
+    })
+
+    await runner.start("prj_1", first.runID)
+    const firstFinal = await waitForRun(store, "prj_1", first.runID, (item) => item.status === "completed")
+    await runner.start("prj_1", second.runID)
+    const secondFinal = await waitForRun(store, "prj_1", second.runID, (item) => item.status === "completed")
+
+    expect(createScope).toHaveBeenCalledTimes(2)
+    expect(createScope.mock.calls.map(([input]) => input.title)).toEqual([
+      "Sample · Implement dark mode",
+      "Sample · Fix the login bug",
+    ])
+    for (const [input] of createScope.mock.calls) {
+      expect(input.title).not.toMatch(/run_/u)
+      expect(input.metadata).toMatchObject({ plugin: "flowgraph", kind: "workflow-run", workflowID: "sample" })
+    }
+    expect(native.sessions.get(firstFinal.runSessionID!)?.title).toBe("Sample · Implement dark mode")
+    expect(native.sessions.get(secondFinal.runSessionID!)?.title).toBe("Sample · Fix the login bug")
+
+    expect(createSession).toHaveBeenCalledTimes(8)
+    const expectedTitles = ["Developer · Step 1", "Reviewer · Step 2", "Developer · Step 3", "Reviewer · Step 4"]
+    const inputs = createSession.mock.calls.map(([input]) => input)
+    expect(inputs.map((input) => input.title)).toEqual([...expectedTitles, ...expectedTitles])
+    for (const input of inputs) {
+      expect(input.title).not.toContain(first.runID)
+      expect(input.title).not.toContain(second.runID)
+      expect(input.title).not.toContain(input.metadata.stepID)
+      const expectedParent = input.metadata.runID === first.runID ? firstFinal.runSessionID : secondFinal.runSessionID
+      expect(input.parent).toBe(expectedParent)
+      expect(input.metadata).toMatchObject({
+        plugin: "flowgraph", kind: "workflow-node", workflowID: "sample", nodeID: expect.any(String), stepID: expect.any(String),
+      })
+      expect([first.runID, second.runID]).toContain(input.metadata.runID)
+    }
+    for (const final of [firstFinal, secondFinal]) {
+      const children = [...native.sessions.values()].filter((session) => session.parentID === final.runSessionID)
+      expect(children).toHaveLength(4)
+      expect(children.every((child) => typeof child.title === "string" && child.title.length > 0)).toBe(true)
+      expect(final.steps).toHaveLength(4)
+      expect(final.steps.every((step) => children.some((child) => child.id === step.sessionID))).toBe(true)
+    }
+  })
+
   it("runs the development loop and completes after an approval", async () => {
     const { store, native, runner } = setup((input, callIndex) => {
       if (input.agent === "developer") {

@@ -161,12 +161,11 @@ export function describeHarnessContract(name: string, factory: ContractFactory):
       expect(await harness.resolveAgent("missing-agent-does-not-exist")).toBeUndefined()
       if (harness.capabilities.sessions.runScope) {
         expect(harness.createRunScope).toBeDefined()
-        const scope = await harness.createRunScope!({ title: "scope", metadata: {} })
+        const scope = await harness.createRunScope!({ metadata: {} })
         expect(scope.ref.length).toBeGreaterThan(0)
       }
       const session = await harness.createSession({
         agentRef: selectable[0]!.id,
-        title: "node",
         metadata: { nodeID: "probe" },
       })
       expect(session.ref.length).toBeGreaterThan(0)
