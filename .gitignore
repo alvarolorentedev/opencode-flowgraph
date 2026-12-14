@@ -1,6 +1,7 @@
 node_modules/
 dist/
 coverage/
+.release/
 .flowgraph/state/
 spikes/codex-m4/evidence/
 *.log

@@ -127,15 +127,30 @@ export class WorkflowStore {
     return parsed
   }
 
-  async listRuns(projectID: string, limit = 500): Promise<RunRecord[]> {
-    const entries = await this.storage.scan({ prefix: StorageKeys.runsPrefix(projectID), limit: Math.min(limit, 500) })
+  /**
+   * Reads every run under one project key. Pagination makes the inventory
+   * complete even when the storage backend pages below the run cap, which is
+   * what lets a request lookup prove absence instead of guessing.
+   */
+  async listAllRuns(projectID: string): Promise<RunRecord[]> {
+    const prefix = StorageKeys.runsPrefix(projectID)
     const runs: RunRecord[] = []
-    for (const entry of entries.entries) {
-      const parsed = RunRecordSchema.safeParse(entry.value)
-      if (!parsed.success) throw new StateCorruptionError(entry.key, `stored run at ${entry.key} is invalid`)
-      runs.push(normalizeLegacyRun(parsed.data))
+    let after: string | undefined
+    for (;;) {
+      const page = await this.storage.scan({ prefix, ...(after === undefined ? {} : { after }), limit: 500 })
+      for (const entry of page.entries) {
+        const parsed = RunRecordSchema.safeParse(entry.value)
+        if (!parsed.success) throw new StateCorruptionError(entry.key, `stored run at ${entry.key} is invalid`)
+        runs.push(normalizeLegacyRun(parsed.data))
+      }
+      if (page.next === undefined || page.entries.length === 0) break
+      after = page.next
     }
     return runs.sort((a, b) => b.createdAt - a.createdAt || b.runID.localeCompare(a.runID))
+  }
+
+  async listRuns(projectID: string, limit = 500): Promise<RunRecord[]> {
+    return (await this.listAllRuns(projectID)).slice(0, Math.max(1, Math.min(limit, 500)))
   }
 
   async getStep(projectID: string, runID: string, stepID: string): Promise<StepRecord | undefined> {

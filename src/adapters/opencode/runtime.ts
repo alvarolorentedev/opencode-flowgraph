@@ -42,6 +42,28 @@ function modelOption(value: unknown): ModelRef | undefined {
   }
 }
 
+const SESSION_CHANGE_EVENTS = [
+  "session.idle",
+  "session.status",
+  "session.execution.succeeded",
+  "session.execution.failed",
+  "session.execution.interrupted",
+] as const
+
+function sessionChangeID(event: unknown): SessionRef | undefined {
+  if (!event || typeof event !== "object") return undefined
+  const record = event as {
+    type?: unknown
+    location?: { directory?: unknown }
+    data?: { sessionID?: unknown; status?: { type?: unknown } }
+  }
+  if (typeof record.data?.sessionID !== "string") return undefined
+  if (record.type === "session.status" && record.data.status?.type !== "idle") return undefined
+  if (!(SESSION_CHANGE_EVENTS as readonly unknown[]).includes(record.type)) return undefined
+  if (record.location?.directory !== undefined && typeof record.location.directory !== "string") return undefined
+  return record.data.sessionID
+}
+
 function epoch(value: unknown): number {
   if (typeof value === "number") return value
   if (value && typeof value === "object" && "epochMilliseconds" in value) {
@@ -324,6 +346,34 @@ export class OpenCodeAdapter implements HarnessAdapter {
   async cancel(sessionID: SessionRef): Promise<boolean> {
     const result = await this.ctx.session.interrupt({ sessionID: sessionID as never, resume: false })
     return result.interrupted
+  }
+
+  observeSessionChanges(listener: (session: SessionRef) => void): () => void {
+    const subscribe = this.ctx.event?.subscribe
+    if (typeof subscribe !== "function") return () => undefined
+    const controller = new AbortController()
+    const directory = this.ctx.location?.directory
+    const run = async () => {
+      try {
+        const events = subscribe.call(this.ctx.event, {
+          types: [...SESSION_CHANGE_EVENTS],
+          signal: controller.signal,
+        })
+        for await (const event of events) {
+          if (controller.signal.aborted) break
+          const record = event as unknown as { location?: { directory?: unknown } }
+          if (directory !== undefined && record.location?.directory !== undefined && record.location.directory !== directory) continue
+          const session = sessionChangeID(event)
+          if (session !== undefined) {
+            try { listener(session) } catch { /* Hint listeners must not disrupt native handling. */ }
+          }
+        }
+      } catch {
+        // Subscription failures fall back to the engine's bounded polling.
+      }
+    }
+    void run()
+    return () => controller.abort()
   }
 
   async submissionState(sessionID: SessionRef, submission: string): Promise<SubmissionState> {

@@ -38,6 +38,23 @@ module ownership; `docs/adapters.md`, `docs/interfaces.md`, and
   and review; pushing, tagging, publishing, and releasing are separate actions.
   Do not ask for routine approval or claim an external action occurred.
 
+## Releases
+
+Releases run only through GitHub Actions and follow SemVer 2.0.0 with
+Conventional Commits on the commits in `main` history:
+
+- A package-affecting merge to `main` publishes an ordinary immutable SemVer
+  candidate to npm `@next` from `.github/workflows/release.yml`.
+- `@latest` moves only when a maintainer dispatches
+  `.github/workflows/promote.yml` from `main` with an exact verified version.
+- Agents never bump version files, push release tags, publish locally or move
+  npm dist-tags. Docs-only and bookkeeping commits do not publish.
+- Public behavior changes update their documentation in the same change;
+  breaking changes include migration notes.
+
+See `docs/development.md#releasing` for the version policy, recovery steps and
+the maintainer trusted-publisher setup.
+
 ## Useful commands
 
 ```sh

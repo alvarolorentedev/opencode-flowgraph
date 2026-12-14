@@ -10,15 +10,23 @@ const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
 describe.skipIf(!enabled)("OpenCode V2 plugin loading and RPC smoke test", () => {
   it("loads the plugin source configured by the project", async () => {
-    const home = await fs.mkdtemp(path.join(os.tmpdir(), "awf-opencode-project-config-"))
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "awf-opencode-project-config-"))
+    const project = path.join(dir, "project")
+    const home = path.join(dir, "home")
+    await fs.mkdir(project, { recursive: true })
+    await fs.mkdir(home, { recursive: true })
+    await fs.writeFile(
+      path.join(project, "opencode.jsonc"),
+      JSON.stringify({ $schema: "https://opencode.ai/config.json", plugins: [repo] }, null, 2),
+    )
     let server: Awaited<ReturnType<typeof serve>> | undefined
     try {
-      server = await serve(repo, home)
+      server = await serve(project, home)
       const capabilities = (await route(server, "capabilities", {})) as { rpc: { id: string } }
       expect(capabilities.rpc.id).toBe("flowgraph")
     } finally {
       if (server) await server.stop()
-      await fs.rm(home, { recursive: true, force: true })
+      await fs.rm(dir, { recursive: true, force: true })
     }
   })
 

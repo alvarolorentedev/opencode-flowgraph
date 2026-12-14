@@ -101,11 +101,13 @@ The OpenCode RPC entry (`src/rpc.ts`) is a re-export of the adapter’s RPC defi
 - `cancel`
 - `completionInstruction` (optional)
 - `submissionState` (optional)
+- `observeSessionChanges` (optional wake hint)
 
 Key rules:
 
 - `submit` resolves after admission, not after completion.
 - `inspect` is cheap and repeatable; it returns a terminal state only when the harness is finished.
+- `observeSessionChanges` only wakes the runner to re-observe with bounded polling as fallback; it never validates a result or advances a transition.
 - `pendingPermissions` returns `unknown` when the adapter cannot prove absence.
 - `cancel` returns `true` only when the stop is confirmed.
 - Adapters must be safe for concurrent calls on different sessions.
@@ -258,6 +260,17 @@ Harness identity remains outside `RunRecord`. Newer builds add only optional fie
 - OpenCode adopts it (`adoptLegacyRuns: true`).
 - Every other adapter refuses to resume it.
 
+Admission identity is durable before `startRun` returns: the run record and the
+`v1/idem/<projectID>/<sha256(requestID)>` index are written first. The
+request-scoped `findRun` lookup uses that index and falls back to a paginated
+scan of the project inventory, so a crash between the two writes is still
+discoverable. It reports `not_found` only after the complete inventory for that
+project storage is readable and contains no match; storage failures propagate as
+RPC errors. A record in the same project storage whose canonical project differs
+from the active one is inconsistent evidence: it raises `invalid_state` (never
+`found` and never `not_found`), matching the canonical-project check used by
+`getRun` and `listRuns`.
+
 Portable recovery remains conservative:
 - A succeeded node without a report can use the remaining corrections when the harness supports them.
 - Unknown admission, permission, and terminal state retain the same invocation for bounded observation.
@@ -267,8 +280,8 @@ Portable recovery remains conservative:
 - A user pause drains admitted steps without spending recovery attempts. Confirmed interrupted work retains a recovery checkpoint after the drain.
 - A legacy run with no harness sidecar is read-only unless the active adapter sets `sessions.adoptLegacyRuns`.
 
-A run owned by another harness is still visible through `listRuns`, `getRun`, and
-`getRunGraph`, but those views add `harness: { id, version? }` and
+A run owned by another harness is still visible through `listRuns`, `findRun`,
+`getRun`, and `getRunGraph`, but those views add `harness: { id, version? }` and
 `readOnly: true` only for a run the adapter does not own. Owned and adopted
 legacy runs keep their existing payloads. An unadopted legacy run adds
 `readOnly: true` without a harness identity. Foreign reads use the stored

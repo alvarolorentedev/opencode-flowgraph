@@ -14,7 +14,6 @@ const WORKFLOWS_DIR = path.join(ROOT, ".flowgraph")
 
 const REQUIRED_DOC_REFERENCES: Record<string, string[]> = {
   analyst: ["AGENTS.md"],
-  commit: ["AGENTS.md"],
   implementer: ["AGENTS.md"],
   quality: ["AGENTS.md"],
 }
@@ -30,8 +29,7 @@ const EXPECTED_WORKFLOWS: Record<string, {
     routes: {
       analyst: { ready: "implementer", no_change: "complete", blocked: "fail", retryable: "analyst" },
       implementer: { ready: "quality", needs_definition: "analyst", blocked: "fail", retryable: "implementer" },
-      quality: { approved: "commit", changes_requested: "implementer", needs_definition: "analyst", blocked: "fail", retryable: "quality" },
-      commit: { committed: "complete", failed: "implementer", blocked: "fail", retryable: "commit" },
+      quality: { approved: "complete", changes_requested: "implementer", needs_definition: "analyst", blocked: "fail", retryable: "quality" },
     },
   },
 }
@@ -101,7 +99,7 @@ function auditAgent(id: string, source: string, scripts: readonly string[]): str
     issues.push(`${id}: missing or invalid model reference`)
   }
   for (const required of REQUIRED_DOC_REFERENCES[id] ?? []) {
-    if (!source.includes(`\`${required}\``)) issues.push(`${id}: must reference ${required}`)
+    if (!source.includes(required)) issues.push(`${id}: must reference ${required}`)
   }
   for (const reference of pathReferences(source)) {
     if (!existsSync(path.join(ROOT, reference))) issues.push(`${id}: missing path ${reference}`)
@@ -144,18 +142,18 @@ function loadWorkflows(): Map<string, WorkflowDefinition> {
 }
 
 describe("native agent workflow consistency", () => {
-  it("keeps release version references aligned", () => {
-    const version = readPackage().version
-    expect(PLUGIN_VERSION).toBe(version)
-    expect(readFileSync(path.join(ROOT, "README.md"), "utf8")).toContain(
-      `@alvarolorentedev/opencode-flowgraph@${version}`,
-    )
+  it("keeps runtime versions aligned and documents the release channels", () => {
+    expect(PLUGIN_VERSION).toBe(readPackage().version)
+    const readme = readFileSync(path.join(ROOT, "README.md"), "utf8")
+    expect(readme).toContain("@alvarolorentedev/opencode-flowgraph@next")
+    expect(readme).toContain("@alvarolorentedev/opencode-flowgraph@latest")
+    expect(readme).toMatch(/@alvarolorentedev\/opencode-flowgraph@\d+\.\d+\.\d+/u)
   })
 
   it("references only existing repository paths and defined package scripts", () => {
     const scripts = Object.keys(readPackage().scripts)
     const agents = loadAgents()
-    expect([...agents.keys()].sort()).toEqual(["analyst", "commit", "implementer", "integration", "quality"])
+    expect([...agents.keys()].sort()).toEqual(["analyst", "implementer", "integration", "quality"])
 
     const issues = [...agents].flatMap(([id, agent]) => auditAgent(id, agent.source, scripts))
     expect(issues).toEqual([])

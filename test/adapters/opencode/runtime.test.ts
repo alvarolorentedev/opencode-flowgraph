@@ -16,12 +16,17 @@ function context(options: {
   permissions?: unknown[]
   calls?: Calls
   options?: Record<string, unknown>
+  locationDirectory?: string
+  subscribe?: (options?: { types?: readonly string[]; signal?: AbortSignal }) => AsyncIterable<unknown>
 } = {}): OpenCodePluginContext {
   const calls = options.calls ?? {}
   return {
     app: { version: "2.2.5" },
-    location: { directory: "/tmp/project" },
+    location: { directory: options.locationDirectory ?? "/project" },
     options: options.options ?? {},
+    event: {
+      subscribe: options.subscribe ?? (() => (async function* () {})()),
+    },
     agent: {
       list: async () => ({
         data: [
@@ -64,6 +69,42 @@ function context(options: {
       list: async () => options.permissions ?? [],
     },
   } as unknown as OpenCodePluginContext
+}
+
+function eventFeed() {
+  const queue: unknown[] = []
+  let wait: (() => void) | undefined
+  let closed = false
+  const wake = () => {
+    const resolve = wait
+    wait = undefined
+    resolve?.()
+  }
+  return {
+    push(event: unknown) {
+      queue.push(event)
+      wake()
+    },
+    close() {
+      closed = true
+      wake()
+    },
+    async *stream(signal?: AbortSignal): AsyncIterable<unknown> {
+      while (!closed && !signal?.aborted) {
+        if (queue.length === 0) {
+          await new Promise<void>((resolve) => {
+            wait = resolve
+            signal?.addEventListener("abort", () => {
+              if (wait === resolve) wait = undefined
+              resolve()
+            }, { once: true })
+          })
+          continue
+        }
+        yield queue.shift()
+      }
+    },
+  }
 }
 
 describe("OpenCodeAdapter", () => {
@@ -184,7 +225,7 @@ describe("OpenCodeAdapter", () => {
       session: {
         id: "ses_custom",
         title: "Renamed by user",
-        location: { directory: "/tmp/project" },
+        location: { directory: "/project" },
         parentID: "ses_parent",
         metadata: { runID: "run_1" },
       },
@@ -303,6 +344,55 @@ describe("OpenCodeAdapter", () => {
     const snapshot = await adapter.inspect("sess_node")
     expect(snapshot.state).toBe("running")
     expect(snapshot.finishedAt).toBeUndefined()
+  })
+
+  it("notifies session changes from terminal events in the active location and stops on unsubscribe", async () => {
+    const feed = eventFeed()
+    let subscribed: { types?: readonly string[]; signal?: AbortSignal } | undefined
+    const adapter = new OpenCodeAdapter(context({
+      subscribe: (options) => {
+        subscribed = options
+        return feed.stream(options?.signal)
+      },
+    }))
+    const seen: string[] = []
+    const unsubscribe = adapter.observeSessionChanges((session) => seen.push(session))
+    expect(subscribed?.types).toEqual([
+      "session.idle",
+      "session.status",
+      "session.execution.succeeded",
+      "session.execution.failed",
+      "session.execution.interrupted",
+    ])
+    feed.push({ type: "session.idle", location: { directory: "/project" }, data: { sessionID: "sess_idle" } })
+    feed.push({ type: "session.idle", location: { directory: "/other" }, data: { sessionID: "sess_other" } })
+    feed.push({ type: "session.execution.succeeded", location: { directory: "/project" }, data: { sessionID: "sess_ok" } })
+    feed.push({ type: "session.execution.failed", location: { directory: "/project" }, data: { sessionID: "sess_fail" } })
+    feed.push({ type: "session.execution.interrupted", location: { directory: "/project" }, data: { sessionID: "sess_stop" } })
+    feed.push({ type: "session.status", location: { directory: "/project" }, data: { sessionID: "sess_busy", status: { type: "busy" } } })
+    feed.push({ type: "session.status", location: { directory: "/project" }, data: { sessionID: "sess_ready", status: { type: "idle" } } })
+    feed.push({ type: "session.execution.started", location: { directory: "/project" }, data: { sessionID: "sess_started" } })
+    feed.push({ type: "session.text.delta", location: { directory: "/project" }, data: { sessionID: "sess_text" } })
+    await expect.poll(() => seen).toEqual(["sess_idle", "sess_ok", "sess_fail", "sess_stop", "sess_ready"])
+
+    unsubscribe()
+    expect(subscribed?.signal?.aborted).toBe(true)
+    feed.push({ type: "session.idle", location: { directory: "/project" }, data: { sessionID: "sess_late" } })
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(seen).toEqual(["sess_idle", "sess_ok", "sess_fail", "sess_stop", "sess_ready"])
+    feed.close()
+  })
+
+  it("falls back to polling when session change subscription is unavailable", async () => {
+    const adapter = new OpenCodeAdapter(context({
+      subscribe: () => { throw new Error("event stream unavailable") },
+    }))
+    const seen: string[] = []
+    const unsubscribe = adapter.observeSessionChanges((session) => seen.push(session))
+    expect(typeof unsubscribe).toBe("function")
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    unsubscribe()
+    expect(seen).toEqual([])
   })
 
   it("maps pending permissions and returns unknown when the permission query fails", async () => {

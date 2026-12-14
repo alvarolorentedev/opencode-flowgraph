@@ -40,6 +40,7 @@ export class CodexHarness implements HarnessAdapter {
   }
 
   private readonly sessions = new Map<string, Session>()
+  private readonly changeListeners = new Set<(session: string) => void>()
   private app?: ReturnType<typeof startAppServer>
 
   constructor(private readonly input: {
@@ -53,6 +54,17 @@ export class CodexHarness implements HarnessAdapter {
     intake: ReportIntake
     invocations: InvocationRegistry
   }) {}
+
+  observeSessionChanges(listener: (session: string) => void): () => void {
+    this.changeListeners.add(listener)
+    return () => { this.changeListeners.delete(listener) }
+  }
+
+  private notifySession(ref: string): void {
+    for (const listener of this.changeListeners) {
+      try { listener(ref) } catch { /* Hint listeners must not disrupt native handling. */ }
+    }
+  }
 
   private recordPath(ref: string): string {
     if (!/^[A-Za-z0-9_-]{1,128}$/u.test(ref)) throw new Error("Codex returned an invalid session reference")
@@ -293,11 +305,20 @@ export class CodexHarness implements HarnessAdapter {
     } catch (error) {
       session.state = "unknown"
       session.error = error instanceof Error ? error.message : String(error)
+      this.notifySession(session.ref)
     }
   }
 
   private async finish(session: Session, turn: any): Promise<void> {
     if (session.state !== "running") return
+    try {
+      await this.finishTurn(session, turn)
+    } finally {
+      this.notifySession(session.ref)
+    }
+  }
+
+  private async finishTurn(session: Session, turn: any): Promise<void> {
     session.finishedAt = nativeTime(turn.completedAt) ?? Date.now()
     if (turn.status !== "completed") {
       session.state = turn.status === "interrupted" ? "interrupted" : "failed"

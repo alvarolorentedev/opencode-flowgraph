@@ -18,8 +18,19 @@ import { fileURLToPath } from "node:url"
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 const sourcePackage = JSON.parse(readFileSync(path.join(root, "package.json"), "utf8"))
-const PACKAGE = sourcePackage.name
-const VERSION = sourcePackage.version
+let PACKAGE = sourcePackage.name
+let VERSION = sourcePackage.version
+
+let suppliedTarball
+const args = process.argv.slice(2)
+for (let index = 0; index < args.length; index += 1) {
+  if (args[index] === "--tarball") {
+    suppliedTarball = args[++index]
+    if (!suppliedTarball) throw new Error("--tarball requires a path")
+  } else {
+    throw new Error(`Unknown argument: ${args[index]}`)
+  }
+}
 
 function log(message) {
   console.log(`verify-pack: ${message}`)
@@ -74,20 +85,31 @@ try {
   const node = commandExists("node") ? "node" : undefined
   assert.ok(bun, "bun is required to build and pack the project")
   assert.ok(node, "node is required to run the installed package")
-  for (const artifact of ["dist/core.js", "dist/runtime.js", "dist/storage.js", "dist/cli.js", "dist/codex-mcp.js", "dist/gui-experimental.cjs"]) {
-    assert.ok(existsSync(path.join(root, artifact)), `${artifact} is missing; run bun run build first`)
-  }
 
-  if (npm) {
-    log("packing with npm")
-    run(npm, ["pack", "--pack-destination", packDir, "--ignore-scripts"], { cwd: root })
+  let tarball
+  if (suppliedTarball) {
+    tarball = path.resolve(suppliedTarball)
+    assert.ok(existsSync(tarball), `supplied tarball does not exist: ${tarball}`)
+    // Recheck only the bytes being published: a recovery checkout has no dist.
+    const packed = JSON.parse(run("tar", ["-xOf", tarball, "package/package.json"]))
+    PACKAGE = packed.name
+    VERSION = packed.version
+    log(`verifying supplied tarball ${tarball}`)
   } else {
-    log("packing with bun (npm unavailable)")
-    run(bun, ["pm", "pack", "--destination", packDir, "--ignore-scripts", "--quiet"], { cwd: root })
+    for (const artifact of ["dist/core.js", "dist/runtime.js", "dist/storage.js", "dist/cli.js", "dist/codex-mcp.js", "dist/gui-experimental.cjs"]) {
+      assert.ok(existsSync(path.join(root, artifact)), `${artifact} is missing; run bun run build first`)
+    }
+    if (npm) {
+      log("packing with npm")
+      run(npm, ["pack", "--pack-destination", packDir, "--ignore-scripts"], { cwd: root })
+    } else {
+      log("packing with bun (npm unavailable)")
+      run(bun, ["pm", "pack", "--destination", packDir, "--ignore-scripts", "--quiet"], { cwd: root })
+    }
+    const tarballs = readdirSync(packDir).filter((name) => name.endsWith(".tgz"))
+    assert.equal(tarballs.length, 1, `expected one tarball, found ${tarballs.join(", ") || "none"}`)
+    tarball = path.join(packDir, tarballs[0])
   }
-  const tarballs = readdirSync(packDir).filter((name) => name.endsWith(".tgz"))
-  assert.equal(tarballs.length, 1, `expected one tarball, found ${tarballs.join(", ") || "none"}`)
-  const tarball = path.join(packDir, tarballs[0])
 
   const project = path.join(staging, "consumer")
   mkdirSync(project, { recursive: true })
@@ -126,7 +148,12 @@ try {
   const marketplaceManifest = JSON.parse(readFileSync(path.join(root, ".agents", "plugins", "marketplace.json"), "utf8"))
   assert.equal(pluginManifest.name, "flowgraph")
   assert.equal(pluginManifest.version, VERSION)
-  assert.equal(marketplaceManifest.plugins.find((plugin) => plugin.name === "flowgraph")?.source.version, VERSION)
+  // The Git-backed Codex marketplace follows the npm `next` channel, so a tag
+  // copied from main never carries a stale exact version. Recovery checks a
+  // supplied tarball whose catalog may predate this selector.
+  if (!suppliedTarball) {
+    assert.equal(marketplaceManifest.plugins.find((plugin) => plugin.name === "flowgraph")?.source.version, "next")
+  }
   assert.equal(pluginManifest.extensions["com.openai"].interface.displayName, "FlowGraph")
   assert.equal(pluginManifest.extensions["com.openai"].interface.developerName, "Alvaro Lorente")
   assert.equal(mcpManifest.mcpServers.flowgraph.command, "node")
