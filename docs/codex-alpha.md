@@ -2,8 +2,9 @@
 
 FlowGraph Alpha runs locally in Codex Desktop and uses the same versioned
 workflow runtime as the OpenCode npm plugin. The Git-backed **FlowGraph Alpha**
-marketplace pins version `2.0.1`; matching version tags publish to npm's
-`latest` tag through the repository's release workflow.
+marketplace pins version `2.0.1`. Package-affecting merges publish validated
+candidates to npm's `next` tag; a stable version moves `latest` only through
+explicit maintainer promotion.
 
 ## Requirements
 
@@ -105,8 +106,9 @@ workspace. FlowGraph's mobile path has not yet been device-validated.
   choose **Remove**.
 
 Uninstalling removes the plugin from Codex. It leaves project workflows and
-agent profiles in place. Every FlowGraph release publishes to npm's `latest`
-tag; this marketplace installs the exact version recorded in its catalog.
+agent profiles in place. New candidates publish to npm's `next` tag, while
+`latest` changes only through explicit promotion; this marketplace installs the
+exact version recorded in its catalog.
 
 ## OpenCode alternative
 
