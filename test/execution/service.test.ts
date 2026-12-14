@@ -12,6 +12,7 @@ import { MemoryStorage, makeRunRecord, source, waitForRun } from "../fixtures/me
 import { WorkflowRepository } from "../../src/workflow/loader.js"
 import { NotResumableError } from "../../src/execution/runner.js"
 import { HARD_LIMITS } from "../../src/workflow/schema.js"
+import { sha256 } from "../../src/util/hash.js"
 
 const dirs: string[] = []
 const runners: WorkflowRunner[] = []
@@ -53,7 +54,7 @@ async function setup(scenario?: (input: PromptLog, count: number) => Behavior) {
     })
     return { runner, service }
   }
-  return { directory, project, store, native, newService, ...newService() }
+  return { directory, project, store, storage, native, newService, ...newService() }
 }
 
 describe("WorkflowService", () => {
@@ -313,6 +314,78 @@ nodes:
     expect(paused.pause?.reason).toBe("user")
   })
 
+  it("finds a durably admitted run by request id after a restart", async () => {
+    const { service, store, project, newService } = await setup(() => ({
+      delayMs: 60_000,
+      report: { outcome: "done", summary: "still running", feedback: "", evidence: [] },
+    }))
+    await service.saveWorkflow("sample", source, null)
+    const started = await service.startRun("sample", "durable admission", "restart-request")
+    const active = await waitForRun(store, project.id, started.runID, (run) => run.activeStep !== null)
+    expect(active.activeStep?.phase).toBe("prompted")
+
+    const { service: restarted } = newService()
+    expect(await restarted.findRun("restart-request")).toMatchObject({
+      runID: started.runID,
+      workflowID: "sample",
+      requestID: "restart-request",
+      status: active.status,
+      project,
+    })
+    expect(await restarted.findRun("never-admitted")).toBeUndefined()
+  })
+
+  it("finds a run whose idempotency index was lost and does not duplicate it", async () => {
+    const { service, store, storage, project, newService } = await setup(() => ({
+      delayMs: 60_000,
+      report: { outcome: "done", summary: "still running", feedback: "", evidence: [] },
+    }))
+    await service.saveWorkflow("sample", source, null)
+    const started = await service.startRun("sample", "lost index", "lost-index-request")
+    await waitForRun(store, project.id, started.runID, (run) => run.activeStep !== null)
+    // Simulate a crash between the durable run record and the idempotency write.
+    for (const key of [...storage.data.keys()]) {
+      if (key.startsWith(`v1/idem/${project.id}/`)) storage.data.delete(key)
+    }
+
+    const { service: restarted } = newService()
+    expect((await restarted.findRun("lost-index-request"))?.runID).toBe(started.runID)
+    const retried = await restarted.startRun("sample", "lost index", "lost-index-request")
+    expect(retried.runID).toBe(started.runID)
+    expect((await store.listRuns(project.id)).filter((run) => run.requestID === "lost-index-request")).toHaveLength(1)
+  })
+
+  it("finds an old request beyond the newest page and reports sibling worktrees as found", async () => {
+    const { service, store, project } = await setup()
+    const target = makeRunRecord({ project, runID: "run_0000000000_target", requestID: "old-request", createdAt: 1 })
+    await store.createRun(target)
+    for (let index = 0; index < 205; index += 1) {
+      await store.createRun(makeRunRecord({
+        project,
+        runID: `run_${String(index + 1).padStart(6, "0")}_abcdef`,
+        requestID: `new-request-${index}`,
+        createdAt: 10_000 + index,
+      }))
+    }
+    expect((await service.findRun("old-request"))?.runID).toBe(target.runID)
+
+    const sibling = { ...project, canonical: "/tmp/sibling", directory: "/tmp/sibling" }
+    await store.createRun(makeRunRecord({ project: sibling, runID: "run_0000000300_sibling", requestID: "sibling-request" }))
+    expect(await service.findRun("sibling-request")).toMatchObject({ requestID: "sibling-request", project: sibling })
+  })
+
+  it("fails closed instead of proving non-admission when the inventory is unreadable", async () => {
+    const { service, storage, project } = await setup()
+    storage.data.set(`v1/runs/${project.id}/corrupt`, { nope: true })
+    await expect(service.findRun("unreadable-request")).rejects.toMatchObject({ name: "StateCorruptionError" })
+  })
+
+  it("fails closed when the idempotency index points at a missing run", async () => {
+    const { service, storage, project } = await setup()
+    storage.data.set(`v1/idem/${project.id}/${sha256("dangling-request")}`, "run_missing")
+    await expect(service.findRun("dangling-request")).rejects.toMatchObject({ name: "StateCorruptionError" })
+  })
+
   it("exposes foreign ownership and keeps foreign runs read-only", async () => {
     const { service, store, project, native } = await setup()
     const owned = await store.createRun(makeRunRecord({ project, runID: "run_0000000009_ownedd" }))
@@ -320,6 +393,7 @@ nodes:
     const foreign = await store.createRun(makeRunRecord({
       project,
       runID: "run_0000000010_foreign",
+      requestID: "foreign-request",
       createdAt: 3_000,
       pendingPermissions: [permission],
     }))
@@ -334,6 +408,11 @@ nodes:
     expect(summaries.find((run) => run.runID === foreign.runID)?.readOnly).toBe(true)
     expect(summaries.find((run) => run.runID === owned.runID)?.harness).toBeUndefined()
     expect(summaries.find((run) => run.runID === owned.runID)?.readOnly).toBeUndefined()
+    expect(await service.findRun("foreign-request")).toMatchObject({
+      runID: foreign.runID,
+      harness: { id: "other-harness", version: "1.0.0" },
+      readOnly: true,
+    })
 
     const detail = await service.getRun(foreign.runID)
     expect(detail.harness).toEqual({ id: "other-harness", version: "1.0.0" })

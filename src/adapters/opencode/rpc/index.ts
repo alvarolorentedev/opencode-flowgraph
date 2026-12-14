@@ -6,6 +6,8 @@ import {
   DeclaredErrorSchema,
   DeleteWorkflowInputSchema,
   DeleteWorkflowOutputSchema,
+  FindRunInputSchema,
+  FindRunOutputSchema,
   GetRunGraphInputSchema,
   GetWorkflowInputSchema,
   ListRunsInputSchema,
@@ -90,6 +92,11 @@ export const FlowgraphRpc = Rpc.define({
     listRuns: {
       input: ListRunsInputSchema,
       output: ListRunsOutputSchema,
+      errors,
+    },
+    findRun: {
+      input: FindRunInputSchema,
+      output: FindRunOutputSchema,
       errors,
     },
     getRun: {

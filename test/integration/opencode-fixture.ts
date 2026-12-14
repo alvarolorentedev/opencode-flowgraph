@@ -11,6 +11,8 @@ export type OpenCodeServer = {
   authorization: string
   logs: () => string
   stop: () => Promise<void>
+  /** Abrupt termination with no graceful shutdown or checkpoint flush. */
+  crash: () => Promise<void>
 }
 
 export async function listenLoopback(server: HttpServer): Promise<number> {
@@ -58,11 +60,16 @@ export async function serve(directory: string, home: string): Promise<OpenCodeSe
     await Promise.race([once(child, "exit"), wait(3_000)])
     if (child.exitCode === null) child.kill("SIGKILL")
   }
+  const crash = async () => {
+    if (child.exitCode !== null) return
+    child.kill("SIGKILL")
+    await once(child, "exit")
+  }
   for (let attempt = 0; attempt < 120; attempt++) {
     if (child.exitCode !== null) throw new Error(`OpenCode exited before startup: ${logs}`)
     try {
       const response = await fetch(`${baseURL}/global/health`, { headers: { authorization } })
-      if (response.ok) return { baseURL, authorization, logs: () => logs, stop }
+      if (response.ok) return { baseURL, authorization, logs: () => logs, stop, crash }
     } catch {
       // The listener is not ready yet.
     }

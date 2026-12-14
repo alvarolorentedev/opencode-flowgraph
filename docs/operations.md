@@ -132,6 +132,54 @@ records, objectives, and native session references and must not be committed.
 | Automatic recovery attempts exhausted | Preserve the safe checkpoint and require explicit retry confirmation |
 | Run deadline expired | Fail with `run_timeout` |
 
+## Abrupt termination and admission lookup
+
+`startRun` writes the run record, workflow source, harness sidecar, and
+idempotency key before it returns the acknowledged run. An abrupt termination
+(for example `kill -9`) can therefore leave an admitted run that the client
+never received in the `startRun` response.
+
+- Reopen the same project storage and harness context. `getRun(runID)` works when
+  the client persisted the run ID; `findRun({ requestID })` works when it
+  persisted only the request identity.
+- `findRun` reads the idempotency index and falls back to the complete,
+  paginated project inventory. A crash between the run record and the index is
+  covered by the fallback. A crash before the run record leaves no admission and
+  `findRun` returns `not_found`.
+- `not_found` is positive evidence only for that project storage. The OpenCode
+  plugin and the standalone CLI use different backends; a different server or
+  project database is a different scope. A matching run in a sibling worktree is
+  returned as `found` with its `project`, so the caller can detect the mismatch
+  instead of assuming the assigned worktree is idle.
+- An unreadable or corrupt inventory is an RPC error (`unavailable` or
+  `invalid_state`), never `not_found`. Keep the execution reservation and
+  re-observe.
+- Recovery never re-prompts an admitted node. A checkpoint in `prompting` or
+  `ambiguous` whose native admission cannot be proven becomes an
+  `ambiguous_node` blocker and requires `resumeRun` with `confirmRetry: true`.
+  Confirmed retry verifies the previous execution stopped before it replaces it.
+- A killed process can leave its run ownership lock claimed until the stale
+  window expires (about 120 s). Recovery waits for that window and never steals
+  a live-looking lock.
+
+Reproduction used by the regression suite: start a run with a harness that keeps
+the native turn active, `kill -9` the process, then open the same state with a
+new runtime. `findRun(requestID)` returns the same run, the checkpoint and any
+completed step are intact, and a second `startRun` with the same `requestID`
+returns the same run without submitting the prompt again. The suite covers a
+checkpoint written before acknowledgement, a checkpoint written after
+acknowledgement, a terminal run, and an unreadable inventory. The restart suite
+uses a real child process and `FileSystemStoragePort`; the service suite covers
+the unreadable-inventory and dangling-index cases.
+
+For Taskfeed: persist the request identity before calling `startRun`. After a
+restart, call `findRun` with that identity. `found` means adopt the run and keep
+observing. `not_found` means the attempt can be retired in that scope while
+preserving the worktree, commits, candidate, and PR. Any RPC error, a full
+`listRuns` page, a duplicate match, or a match in another worktree stays
+ambiguous: keep the reservation and re-observe. Do not infer non-admission from
+`listRuns`, which is capped at 200 while the project cap is 500.
+
 Recovery preserves completed steps and join arrivals. A step that finished before the last checkpoint is reconciled from its saved result or native session and report. Existing sequential records are read in place and resume with one branch. A user `pause` drain is not restart reconciliation and does not consume `max_recovery_attempts`; an interrupted or retried pause stays `pausing` and remains resumable. If a native permission appears while the drain waits, the CLI stops with exit `1`, leaves the run `pausing`, and prints the resume command; resolve the permission before resuming.
 
 `resumeRun` with `confirmRetry: true` authorizes another attempt at the affected checkpoint. Flowgraph verifies prior execution and background cleanup before replacing a native execution and saves any valid completion that raced the interrupt. The retry preserves prior steps, usage, audit, the grouping session, and healthy sibling branches. Resolve any known pending native permissions before resuming. External tool effects may repeat on a confirmed retry.

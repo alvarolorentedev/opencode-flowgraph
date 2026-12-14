@@ -92,7 +92,8 @@ Omit `nodeID` when exactly one human step is waiting. A decision is stored as a 
 | `saveWorkflow` | Create/update with a hash precondition |
 | `deleteWorkflow` | Delete with a hash precondition |
 | `startRun` | Start a run with an objective and idempotency key |
-| `listRuns` | List project runs |
+| `listRuns` | List project runs (capped page; not proof of absence) |
+| `findRun` | Find the run admitted for one `requestID`, or prove none was admitted |
 | `getRun` | Current state, step summaries, Mermaid, live permissions |
 | `getRunGraph` | Structured graph, active steps, blockers, grouped child sessions, Mermaid mapping, controls |
 | `getRunStep` | Full persisted step result |
@@ -101,14 +102,43 @@ Omit `nodeID` when exactly one human step is waiting. A decision is stored as a 
 | `respondRun` | Answer a waiting human step with a declared outcome and feedback |
 | `cancelRun` | Cancel future execution and interrupt active work |
 
+Every `RunSummary` includes the client `requestID`, so `listRuns` and control responses can be correlated without a second read.
+
 Event: `runUpdated` with project, run, workflow, status, current node, revision, timestamp, and blocker. Events are live-only notifications; reconnecting clients must call `getRun` or `listRuns`.
+
+### Request-scoped admission lookup
+
+`findRun({ requestID })` returns `{ state: "found", run }` or
+`{ state: "not_found" }`. It exists so a client that persisted only the request
+identity before `startRun` can reconcile an admission after an abrupt process
+restart without treating a capped inventory page as proof.
+
+- The lookup checks the durable `v1/idem/<projectID>/<sha256(requestID)>` index
+  first, then falls back to a paginated scan of the project run inventory. The
+  fallback covers a crash between the durable run write and the idempotency
+  index write.
+- `not_found` means the complete inventory for this project storage contains no
+  run for that request. It is scoped to one project key and storage backend: the
+  OpenCode plugin and the standalone CLI do not share state, and a different
+  server/project database is a different scope. It does not prove anything about
+  another scope.
+- A run in a sibling worktree of the same project is returned as `found` with
+  its own `project` identity. The caller must compare `project.directory` and
+  `project.canonical` before adopting it; Flowgraph does not hide the match and
+  does not claim the assigned worktree is idle.
+- An unreadable or corrupt inventory is an RPC error (`unavailable` or
+  `invalid_state`), never `not_found`. Clients must keep an execution
+  reservation on that error and re-observe.
+- `findRun` is additive; clients that only call `listRuns`/`getRun` keep working.
+  Do not use the length of a `listRuns` page as proof of absence: that page is
+  capped at 200, while the project run cap is 500.
 
 Run details and graphs expose all active steps and blockers. The singular fields remain a primary view for existing callers. Step records from called workflows include `workflowID` and `callPath`.
 
 Usage is provider-reported. `usage.complete: false` means the values are partial; an absent `complete` on a legacy record is unknown and never becomes complete through a merge. Step records preserve observed usage and audit for every terminal state and may include `turnAccounting` for transports that use multiple native turns in one logical step; usage is aggregated from every distinct persisted turn. Audit entries may include `nativeID` for idempotent native-event deduplication; run aggregation scopes it by step and turn accounting scopes it by native turn. `mutatingToolCalls` is an aggregate count independent of the 200 retained entries; replay older than the retained window is ignored by timestamp, with a documented same-timestamp/out-of-order limitation. Legacy records without these new optional fields are accepted. An older FlowGraph version may reject a newer record because its schemas are strict; store downgrades are not supported.
 
-A run owned by another harness is visible through `listRuns`, `getRun`, and
-`getRunGraph`, with additive `harness: { id, version? }` and `readOnly: true`
+A run owned by another harness is visible through `listRuns`, `findRun`, `getRun`,
+and `getRunGraph`, with additive `harness: { id, version? }` and `readOnly: true`
 fields on that run only. OpenCode-owned and adopted legacy runs omit both, so
 their payloads are unchanged. A foreign run reports `resumable: false`, all five
 controls false, and the stored permissions; the plugin never queries the other

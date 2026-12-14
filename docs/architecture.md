@@ -258,6 +258,16 @@ Harness identity remains outside `RunRecord`. Newer builds add only optional fie
 - OpenCode adopts it (`adoptLegacyRuns: true`).
 - Every other adapter refuses to resume it.
 
+Admission identity is durable before `startRun` returns: the run record and the
+`v1/idem/<projectID>/<sha256(requestID)>` index are written first. The
+request-scoped `findRun` lookup uses that index and falls back to a paginated
+scan of the project inventory, so a crash between the two writes is still
+discoverable. It reports `not_found` only after the complete inventory for that
+project storage is readable and contains no match; storage failures propagate as
+RPC errors. A match in a sibling worktree is returned with its `project`
+identity so the caller can decide, rather than being hidden or treated as
+non-admission.
+
 Portable recovery remains conservative:
 - A succeeded node without a report can use the remaining corrections when the harness supports them.
 - Unknown admission, permission, and terminal state retain the same invocation for bounded observation.
@@ -267,8 +277,8 @@ Portable recovery remains conservative:
 - A user pause drains admitted steps without spending recovery attempts. Confirmed interrupted work retains a recovery checkpoint after the drain.
 - A legacy run with no harness sidecar is read-only unless the active adapter sets `sessions.adoptLegacyRuns`.
 
-A run owned by another harness is still visible through `listRuns`, `getRun`, and
-`getRunGraph`, but those views add `harness: { id, version? }` and
+A run owned by another harness is still visible through `listRuns`, `findRun`,
+`getRun`, and `getRunGraph`, but those views add `harness: { id, version? }` and
 `readOnly: true` only for a run the adapter does not own. Owned and adopted
 legacy runs keep their existing payloads. An unadopted legacy run adds
 `readOnly: true` without a harness identity. Foreign reads use the stored

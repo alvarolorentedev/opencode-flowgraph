@@ -16,12 +16,12 @@ class MemoryStorage implements StoragePort {
     this.data.delete(key)
   }
   async scan(options: { prefix: string; after?: string; limit?: number }) {
-    const entries = Array.from(this.data.entries())
+    const all = Array.from(this.data.entries())
       .filter(([key]) => key.startsWith(options.prefix) && (options.after === undefined || key > options.after))
       .sort(([a], [b]) => a.localeCompare(b))
-      .slice(0, options.limit ?? 100)
-      .map(([key, value]) => ({ key, value }))
-    return { entries }
+    const entries = all.slice(0, options.limit ?? 100).map(([key, value]) => ({ key, value }))
+    const last = entries.at(-1)
+    return { entries, ...(last !== undefined && all.length > entries.length ? { next: last.key } : {}) }
   }
 }
 

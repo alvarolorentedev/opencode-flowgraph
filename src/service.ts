@@ -9,7 +9,7 @@ export type { WorkflowSummary } from "./workflow/catalog.js"
 import { renderMermaid } from "./workflow/mermaid.js"
 import { buildRunGraph } from "./execution/run-graph.js"
 import { buildGraph, type Diagnostic, type WorkflowGraph } from "./workflow/graph.js"
-import { WorkflowStore, RevisionConflictError } from "./state/store.js"
+import { WorkflowStore, RevisionConflictError, StateCorruptionError } from "./state/store.js"
 import { StorageKeys } from "./state/keys.js"
 import { RunOwnershipError } from "./state/concurrency.js"
 import { KeyedMutex } from "./util/mutex.js"
@@ -370,15 +370,45 @@ export class WorkflowService {
       .filter((run) => run.project.id === this.project.id && run.project.canonical === this.project.canonical)
       .filter((run) => status === undefined || run.status === status)
       .slice(0, Math.max(1, Math.min(limit, 200)))
-    return Promise.all(visible.map(async (run) => {
-      const ownership = await this.ownership(run)
-      const summary = summaryOf(run)
-      return {
-        ...summary,
-        ...(ownership.harness === undefined ? {} : { harness: ownership.harness }),
-        ...(ownership.readOnly ? { readOnly: true as const } : {}),
-      }
-    }))
+    return Promise.all(visible.map((run) => this.summaryView(run)))
+  }
+
+  /**
+   * Finds the run admitted for one client request identity. The idempotency
+   * index is the fast path; the paginated project inventory covers the crash
+   * window between the durable run record and that index. `undefined` is a
+   * positive result: the complete project inventory has no such request.
+   * Storage failures throw instead, so an unreadable lookup is never reported
+   * as non-admission.
+   */
+  async findRun(requestID: string): Promise<RunSummary | undefined> {
+    if (requestID.length === 0 || requestID.length > 128) {
+      throw new InvalidStateError("requestID must be between 1 and 128 characters")
+    }
+    const projectID = this.project.id
+    const idemHash = sha256(requestID)
+    const indexedID = await this.store.getIdempotency(projectID, idemHash)
+    if (indexedID !== undefined) {
+      const indexed = await this.store.getRun(projectID, indexedID)
+      if (indexed?.requestID === requestID) return this.summaryView(indexed)
+      // The index proves an admission, so a missing or mismatched record is
+      // unreadable evidence, not a positive non-admission result.
+      throw new StateCorruptionError(
+        StorageKeys.idem(projectID, idemHash),
+        `idempotency index for request ${requestID} does not resolve to its run`,
+      )
+    }
+    const run = (await this.store.listAllRuns(projectID)).find((item) => item.requestID === requestID)
+    return run === undefined ? undefined : this.summaryView(run)
+  }
+
+  private async summaryView(run: RunRecord): Promise<RunSummary> {
+    const ownership = await this.ownership(run)
+    return {
+      ...summaryOf(run),
+      ...(ownership.harness === undefined ? {} : { harness: ownership.harness }),
+      ...(ownership.readOnly ? { readOnly: true as const } : {}),
+    }
   }
 
   async getRun(runID: string): Promise<RunDetail> {

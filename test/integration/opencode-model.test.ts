@@ -4,11 +4,22 @@ import os from "node:os"
 import path from "node:path"
 import { describe, expect, it } from "vitest"
 import { OpenCode } from "@opencode/client"
+import { sha256 } from "../../src/util/hash.js"
 import { listenLoopback, route, serve, waitForWorkflow } from "./opencode-fixture.js"
 
 const enabled = process.env.OPENCODE_MODEL_INTEGRATION === "1"
 const repo = process.cwd()
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+
+/**
+ * A SIGKILLed controller leaves a live-looking ownership lock until the 120 s
+ * stale window expires. Simulate that window elapsing so the restart test
+ * exercises recovery rather than the lock heartbeat.
+ */
+async function clearRunLock(project: { id: string; canonical: string }, runID: string): Promise<void> {
+  const key = sha256(`${project.id}\u0000${project.canonical}\u0000${runID}`).slice(0, 40)
+  await fs.rm(path.join(os.tmpdir(), "opencode-flowgraph", "locks", `${key}.lock`), { recursive: true, force: true })
+}
 
 type ModelRequest = {
   model?: string
@@ -451,6 +462,9 @@ nodes:
       }
       expect(before.currentStep).not.toBeNull()
 
+      // Graceful shutdown lets the adapter stop the native turn. The abrupt
+      // equivalent is covered by the core SIGKILL suite and the report-restart
+      // case below.
       await server.stop()
       await wait(500)
       server = await serve(project, home)
@@ -542,8 +556,11 @@ nodes:
 
       // The turn and its report are durable before the kill; only the routing is lost.
       await wait(2_000)
-      await server.stop()
-      await wait(500)
+      const beforeCrash = (await route(server, "getRun", { runID })) as {
+        run: { project: { id: string; canonical: string } }
+      }
+      await server.crash()
+      await clearRunLock(beforeCrash.run.project, runID)
       server = await serve(project, home)
 
       let run: Record<string, unknown> | undefined

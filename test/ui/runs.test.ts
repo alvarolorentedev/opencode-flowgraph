@@ -17,6 +17,7 @@ function summary(overrides: Partial<RunSummary> = {}): RunSummary {
   return RunSummarySchema.parse({
     runID: "run_1",
     workflowID: "sample",
+    requestID: "request-1",
     project: { id: "prj_1", canonical: "/root", directory: "/root" },
     objective: "do it",
     status: "completed",

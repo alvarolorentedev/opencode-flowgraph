@@ -40,6 +40,29 @@ Files: `src/executors/flowgraph/executor.ts`.
 5. Continue forwarding a human decision through `respondRun` with the gate ID,
    current revision, and a declared outcome.
 
+## Admission reconciliation after an abrupt restart
+
+Taskfeed persists the request identity before calling `startRun`. When the
+process that admitted a run is killed before the response is recorded, the next
+process must reconcile that request instead of guessing:
+
+1. Call `findRun({ requestID })`.
+2. `{ state: "found", run }`: adopt `run.runID` and keep observing. Verify
+   `run.project.directory`/`canonical` matches the assigned worktree first; a
+   match in a sibling worktree is ambiguous, not adoptable.
+3. `{ state: "not_found" }`: no run for that request exists in this project
+   storage. Preserve the worktree, branch, commits, candidate, and PR, and retire
+   only the stale request/handle before retrying.
+4. An RPC error (`unavailable`, `invalid_state`, ...), a duplicate match, or a
+   truncated `listRuns` page is unknown. Keep the execution reservation and
+   re-observe; Retry must explain the reason and refuse.
+
+`not_found` is scoped to one project storage and harness context. The OpenCode
+plugin and the standalone CLI do not share state, and a different server or
+project database is a different scope. Do not use the length of a `listRuns`
+page as proof of absence: it is capped at 200, while Flowgraph's project run cap
+is 500.
+
 ## Taskfeed workflow configuration
 
 Update the maintained `.flowgraph/development.yaml` in Taskfeed:
