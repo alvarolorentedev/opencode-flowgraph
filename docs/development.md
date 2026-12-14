@@ -236,7 +236,7 @@ guarantees those plugins do not provide. At the semantic-release adoption:
 
 | Component | Lines | Responsibility |
 | --- | ---: | --- |
-| `scripts/release.ts` | 380 | Sync the four Flowgraph version files, verify and publish the exact packed tarball, bounded npm visibility reads, recovery and promotion identity checks. |
+| `scripts/release.ts` | 392 | Sync the four Flowgraph version files, verify and publish the exact packed tarball, bounded npm visibility reads, recovery and promotion identity checks. |
 | `scripts/release.mjs` | 8 | Entry point for the protected workflows; delegates to `release.ts`. |
 | `.releaserc.json` | 26 | Declarative semantic-release plugin configuration and `main` -> `next`. |
 | `.github/workflows/release.yml` | 86 | Gates, npm CLI check, candidate publication and exact-version recovery. |
@@ -244,7 +244,7 @@ guarantees those plugins do not provide. At the semantic-release adoption:
 
 This replaces the superseded custom engine (982 lines:
 `scripts/release-decision.ts` 552, `release.yml` 290, `promote.yml` 140), a
-359-line (36.6%) net reduction with no lost release guarantee. Do not add a
+347-line (35.3%) net reduction with no lost release guarantee. Do not add a
 second version allocator, commit classifier, release-note generator or release
 script. Prefer a maintained semantic-release plugin, and keep custom code to
 exact-artifact identity, bounded registry visibility and explicit promotion.
@@ -280,7 +280,9 @@ version; never move latest, tags or versions by hand.
 
 ### Candidate release (`@next`)
 
-A package-affecting push to `main` runs `.github/workflows/release.yml`:
+A push to `main` runs `.github/workflows/release.yml`. It publishes only when
+the analyzed commits include a release-bearing change, so docs-only and
+bookkeeping merges run the gates and then stop without a version or tag:
 
 1. `bun install --frozen-lockfile`.
 2. `bun run typecheck` and `bun run test`, so a failed check never reaches
