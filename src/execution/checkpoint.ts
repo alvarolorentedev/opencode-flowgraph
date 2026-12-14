@@ -287,12 +287,19 @@ function normalizeLegacyDefinition(definition: WorkflowDefinition): WorkflowDefi
     if ("fork" in node) {
       nodes[id] = node
     } else if ("workflow" in node) {
-      if (node.routes.pause !== undefined && node.routes.fail === undefined) {
-        const { pause, ...routes } = node.routes
-        nodes[id] = { ...node, routes: { ...routes, fail: pause } }
-        changed = true
-      } else {
+      if (node.routes.pause !== undefined && node.routes.fail !== undefined) {
         nodes[id] = node
+      } else {
+        let nodeChanged = false
+        const routes: Record<string, string> = {}
+        for (const [outcome, target] of Object.entries(node.routes)) {
+          const mappedOutcome = outcome === "pause" && node.routes.fail === undefined ? "fail" : outcome
+          const mappedTarget = !reservedNode && target === "pause" ? "fail" : target
+          if (mappedOutcome !== outcome || mappedTarget !== target) nodeChanged = true
+          routes[mappedOutcome] = mappedTarget
+        }
+        nodes[id] = nodeChanged ? { ...node, routes: routes as typeof node.routes } : node
+        if (nodeChanged) changed = true
       }
     } else if ("next" in node && node.next !== undefined) {
       if (!reservedNode && node.next === "pause") {

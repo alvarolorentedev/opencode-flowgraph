@@ -412,8 +412,17 @@ export class WorkflowRunner {
       this.store.getStep(run.project.id, run.runID, stepID)))
     if (records.some((record) => record === undefined)) {
       // Legacy or partially persisted history cannot be rebuilt safely. Keep the
-      // observed aggregate, but never claim that it is complete.
-      return { usage: { ...run.usage, complete: false }, audit: run.audit }
+      // observed aggregate, merge only newly settled steps not yet recorded in
+      // run.steps to stay idempotent, and never claim the aggregate is complete.
+      const recorded = new Set(run.steps.map((step) => step.stepID))
+      let usage = run.usage
+      let audit = run.audit
+      for (const step of replacements.values()) {
+        if (recorded.has(step.stepID)) continue
+        usage = mergeUsage(usage, step.usage)
+        audit = mergeAudit(audit, scopeAudit(step.audit, step.stepID))
+      }
+      return { usage: { ...usage, complete: false }, audit }
     }
     return (records as StepRecord[]).reduce((current, step) => ({
       usage: mergeUsage(current.usage, step.usage),

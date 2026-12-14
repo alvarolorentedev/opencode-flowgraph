@@ -171,6 +171,37 @@ describe("WorkflowStore", () => {
     expect(reloaded?.currentNode).toBe("a")
   })
 
+  it("normalizes legacy pause targets on call nodes in snapshots and nested dependencies", async () => {
+    const storage = new MemoryStorage()
+    const store = new WorkflowStore(storage)
+    const workflowSnapshot = WorkflowSchema.parse({
+      version: 1,
+      name: "sample",
+      entry: "call",
+      limits: { max_steps: 3 },
+      nodes: {
+        call: { workflow: "child", routes: { complete: "pause", fail: "pause2" } },
+        pause2: { agent: "developer", next: "complete" },
+      },
+    })
+    const child = WorkflowSchema.parse({
+      version: 1,
+      name: "child",
+      entry: "nested",
+      limits: { max_steps: 2 },
+      nodes: {
+        nested: { workflow: "grandchild", routes: { complete: "pause", pause: "complete" } },
+      },
+    })
+    const run = await store.createRun(runRecord({
+      workflowSnapshot,
+      workflowDependencies: { child: { definition: child, hash: "d".repeat(64) } },
+    }))
+    expect(run.workflowSnapshot.nodes.call).toMatchObject({ routes: { complete: "fail", fail: "pause2" } })
+    expect(run.workflowDependencies?.child?.definition.nodes.nested)
+      .toMatchObject({ routes: { complete: "fail", fail: "complete" } })
+  })
+
   it("does not rewrite terminal pause targets when a historical node uses a reserved name", async () => {
     const storage = new MemoryStorage()
     const store = new WorkflowStore(storage)
@@ -183,9 +214,26 @@ describe("WorkflowStore", () => {
         fail: { agent: "developer", routes: { done: "pause" } },
       },
     })
+    const callSnapshot = WorkflowSchema.parse({
+      version: 1,
+      name: "sample",
+      entry: "call",
+      limits: { max_steps: 2 },
+      nodes: {
+        call: { workflow: "child", routes: { complete: "pause", fail: "complete" } },
+        pause: { agent: "developer", next: "complete" },
+      },
+    })
     const run = await store.createRun(runRecord({ workflowSnapshot }))
     expect(run.workflowSnapshot.nodes.fail).toMatchObject({ routes: { done: "pause" } })
     expect(reservedSnapshotNodeConflict(run)).toBe("sample:fail")
+    const callRun = await store.createRun(runRecord({
+      runID: "run_0000000002_abcdef",
+      project: { id: "prj_2", canonical: "/tmp/project2", directory: "/tmp/project2" },
+      workflowSnapshot: callSnapshot,
+    }))
+    expect(callRun.workflowSnapshot.nodes.call).toMatchObject({ routes: { complete: "pause", fail: "complete" } })
+    expect(reservedSnapshotNodeConflict(callRun)).toBe("sample:pause")
   })
 
   it("fails closed on corrupt records", async () => {
