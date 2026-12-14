@@ -2059,6 +2059,36 @@ describe("prompt advancement from confirmed completion", () => {
     expect(native.prompts).toHaveLength(2)
   })
 
+  it("dispatches the successor promptly when a timeout-reconciled completion is confirmed", async () => {
+    const workflow = `version: 1
+name: sample
+entry: developer
+limits: { max_steps: 4, timeout_seconds: 60, node_timeout_seconds: 1 }
+nodes:
+  developer: { agent: developer, next: reviewer }
+  reviewer: { agent: reviewer, next: complete }
+`
+    const { store, native, runner } = setup(
+      ({ agent }) => agent === "developer"
+        ? { delayMs: 60_000, completeOnCancel: report("done", "completed during timeout") }
+        : { report: report("done", "reviewed") },
+      { notifications: true },
+      slowPoll,
+    )
+    const run = await createRun(store, {}, workflow)
+    await runner.start("prj_1", run.runID)
+    const active = await waitForRun(store, "prj_1", run.runID, (item) => item.activeStep?.phase === "prompted")
+    const sessionID = active.activeStep!.sessionID
+    await store.mutateRun("prj_1", run.runID, active.revision, (draft) => {
+      draft.execution!.branches[0]!.active!.startedAt = 0
+    })
+    native.emitSessionChange(sessionID)
+    const final = await waitForRun(store, "prj_1", run.runID, (item) => item.status === "completed")
+    expect(final.steps.map((step) => step.nodeID)).toEqual(["developer", "reviewer"])
+    expect(native.prompts.map((prompt) => prompt.nodeID)).toEqual(["developer", "reviewer"])
+    expect(native.prompts).toHaveLength(2)
+  })
+
   it("does not dispatch another node after a terminal outcome", async () => {
     const workflow = `version: 1
 name: sample
