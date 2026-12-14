@@ -330,6 +330,7 @@ function stabilizeRelease(version: string): void {
   if (state.isDraft !== false || state.isPrerelease !== false) fail(`GitHub release v${version} is still draft/prerelease: ${JSON.stringify(state)}`)
 }
 function verifyPromotion(version: string, expectedNext: string): void {
+  requireTrustedRef()
   requireStable(version)
   const tags = distTags()
   if (tags.latest !== version) fail(`registry latest is ${tags.latest ?? "<unset>"}, not ${version}`)
