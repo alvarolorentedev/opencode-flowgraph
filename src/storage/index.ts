@@ -1,4 +1,4 @@
-export { FileSystemStoragePort, StorageKeyError } from "./filesystem.js"
+export { FileSystemStoragePort, StorageKeyError, StorageValueTooLargeError } from "./filesystem.js"
 export {
   RevisionConflictError,
   StateCorruptionError,

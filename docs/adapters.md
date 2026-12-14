@@ -60,7 +60,7 @@ export interface HarnessAdapter {
 - `resolveAgent` re-checks at admission time. Agent configuration may change after validation.
 - `createRunScope` is optional. Use it only if the harness has a real grouping session. Otherwise leave `runSessionID` null; the engine supports that.
 - `createSession` must not prompt. Parent is optional and may be ignored.
-- `submit` resolves after admission proof, not completion. If the harness cannot prove admission after a crash, return `unknown` from `submissionState`.
+- `submit` receives the complete assembled prompt verbatim; FlowGraph does not truncate objectives, handoffs, or prompts. Pass the text unchanged to the native harness and let the harness/model manage context windows and compaction. If a transport or harness limit rejects a submission, surface an accurate error rather than silently rewriting content. `submit` resolves after admission proof, not completion. If the harness cannot prove admission after a crash, return `unknown` from `submissionState`.
 - `inspect` must be cheap. Fetch messages/audit only when the native work is terminal. Use `finishedAt` when the harness exposes an idle/completion timestamp. It may lazily reattach/read a native session after a restart, but must never submit work. It may return per-turn `turnAccounting`, cumulative `usage`/`audit`, and a `backgroundWork` observation.
 - `pendingPermissions` must return `unknown` if absence cannot be proven. Never return `none` by default after a restart.
 - `cancel` returns `true` only when the harness confirmed the stop.

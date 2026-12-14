@@ -22,6 +22,13 @@ export class StorageKeyError extends Error {
   }
 }
 
+export class StorageValueTooLargeError extends Error {
+  constructor(readonly key: string, readonly limitBytes: number) {
+    super(`stored value at ${key} exceeds the ${limitBytes} byte storage limit`)
+    this.name = "StorageValueTooLargeError"
+  }
+}
+
 type Envelope = { version: 1; key: string; value: JsonValue }
 
 function assertKey(key: string): void {
@@ -142,7 +149,7 @@ export class FileSystemStoragePort implements StoragePort {
       throw new StorageKeyError(key)
     }
     if (Buffer.byteLength(payload, "utf8") > MAX_VALUE_BYTES) {
-      throw new StorageKeyError(key)
+      throw new StorageValueTooLargeError(key, MAX_VALUE_BYTES)
     }
 
     const temp = path.join(base, `${TEMP_PREFIX}${process.pid}-${randomUUID()}`)

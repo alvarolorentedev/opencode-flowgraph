@@ -198,6 +198,16 @@ describe("OpenCodeAdapter", () => {
     expect(calls.interrupt).toMatchObject({ sessionID: "sess_node_2", resume: false })
   })
 
+  it("forwards long multibyte prompt text unchanged to the native session", async () => {
+    const calls: Calls = {}
+    const adapter = new OpenCodeAdapter(context({ defaultModel: { providerID: "test", id: "model" }, calls }))
+    const text = `# Workflow node: developer\n<objective>\n${"任务🙂é".repeat(10_000)}${"x".repeat(128 * 1024)}\n</objective>\n`
+    await adapter.submit({ session: "sess_node", submission: "msg_long", text })
+    expect(calls.prompt).toMatchObject({ sessionID: "sess_node", id: "msg_long", text })
+    expect((calls.prompt?.text as string).length).toBe(text.length)
+    expect(calls.prompt?.text).not.toContain("[truncated]")
+  })
+
   it("uses the optional coordinator model for the run scope only", async () => {
     const calls: Calls = {}
     const adapter = new OpenCodeAdapter(context({

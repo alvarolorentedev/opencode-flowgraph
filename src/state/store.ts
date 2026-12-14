@@ -201,6 +201,10 @@ export class WorkflowStore {
     await this.storage.set(StorageKeys.source(projectID, runID), source)
   }
 
+  async removeSource(projectID: string, runID: string): Promise<void> {
+    await this.storage.remove(StorageKeys.source(projectID, runID))
+  }
+
   async getSource(projectID: string, runID: string): Promise<string | undefined> {
     const value = await this.storage.get(StorageKeys.source(projectID, runID))
     return typeof value === "string" ? value : undefined

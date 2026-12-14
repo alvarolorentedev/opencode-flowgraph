@@ -7,6 +7,9 @@ Flowgraph is a workflow engine with a harness adapter. OpenCode is the reference
 ### Core owns
 
 - YAML parsing, validation, graph construction, and Mermaid generation.
+- Complete objective persistence and prompt assembly without application-level
+  objective or prompt size caps or silent truncation; the harness/model owns
+  context-window management and compaction.
 - Node admission, conditional routing, cycles, parallel forks/joins, nested workflow calls, and limits.
 - Checkpoints, run/step/report records, revisions, idempotency, and run ownership.
 - Recovery and reconciliation policy.
@@ -59,7 +62,7 @@ src/
     runner.ts              Scheduler, controls, recovery
     checkpoint.ts          Portable branch/call/join state machine
     lifecycle.ts           Shared terminal, resumability, and control decisions
-    prompts.ts             Bounded prompts; completion instruction is adapter-supplied
+    prompts.ts             Complete, delimiter-escaped prompts; completion instruction is adapter-supplied
     results.ts             Portable usage merge and outcome assertion
     run-graph.ts           Structured observability and ownership-aware controls
   workflow/                YAML, graph, validation, Mermaid, root resolution
@@ -261,7 +264,13 @@ Harness identity remains outside `RunRecord`. Newer builds add only optional fie
 - Every other adapter refuses to resume it.
 
 Admission identity is durable before `startRun` returns: the run record and the
-`v1/idem/<projectID>/<sha256(requestID)>` index are written first. The
+`v1/idem/<projectID>/<sha256(requestID)>` index are written first. Before the run
+record is durable, `startRun` verifies the workflow and rejects on validation or
+infrastructure/storage errors; a failed pre-admission write removes any source
+and harness sidecar written for that attempt and does not start the runner or
+record an idempotency entry. Storage implementations keep their real size
+safeguards (for example, `FileSystemStoragePort` caps one value at 16 MiB) and
+report them explicitly rather than truncating content. The
 request-scoped `findRun` lookup uses that index and falls back to a paginated
 scan of the project inventory, so a crash between the two writes is still
 discoverable. It reports `not_found` only after the complete inventory for that
@@ -312,7 +321,7 @@ imports the OpenCode plugin or adapter.
 
 ## Security
 
-Portable guarantees stay in the core: graph-controlled routing, outcome validation, bounded inputs, workflow file integrity, untrusted-output delimiting, no auto-approval, run locking, and explicit cancellation.
+Portable guarantees stay in the core: graph-controlled routing, outcome validation, workflow and structured-result bounds, workflow file integrity, untrusted-output delimiting, no auto-approval, run locking, and explicit cancellation.
 
 Protected configuration paths and background-work blocking are adapter-enforced. The adapter must report the truth:
 
