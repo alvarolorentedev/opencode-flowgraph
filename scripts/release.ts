@@ -248,6 +248,7 @@ async function publishExact(version: string, source: string, tarball: string): P
 }
 
 async function publishCandidate(version: string): Promise<void> {
+  requireTrustedRef()
   requireStable(version)
   const source = sourceSha()
   const tarball = findTarball(version, source, false, true)
@@ -278,6 +279,7 @@ function releaseState(version: string): { isDraft?: boolean; isPrerelease?: bool
   return JSON.parse(view.stdout) as { isDraft?: boolean; isPrerelease?: boolean }
 }
 function finalize(version: string): void {
+  requireTrustedRef()
   requireStable(version)
   const problem = finalizeProblem(releaseState(version))
   if (problem) {
