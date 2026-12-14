@@ -18,8 +18,8 @@ import { fileURLToPath } from "node:url"
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 const sourcePackage = JSON.parse(readFileSync(path.join(root, "package.json"), "utf8"))
-const PACKAGE = sourcePackage.name
-const VERSION = sourcePackage.version
+let PACKAGE = sourcePackage.name
+let VERSION = sourcePackage.version
 
 let suppliedTarball
 const args = process.argv.slice(2)
@@ -85,16 +85,20 @@ try {
   const node = commandExists("node") ? "node" : undefined
   assert.ok(bun, "bun is required to build and pack the project")
   assert.ok(node, "node is required to run the installed package")
-  for (const artifact of ["dist/core.js", "dist/runtime.js", "dist/storage.js", "dist/cli.js", "dist/codex-mcp.js", "dist/gui-experimental.cjs"]) {
-    assert.ok(existsSync(path.join(root, artifact)), `${artifact} is missing; run bun run build first`)
-  }
 
   let tarball
   if (suppliedTarball) {
     tarball = path.resolve(suppliedTarball)
     assert.ok(existsSync(tarball), `supplied tarball does not exist: ${tarball}`)
+    // Recheck only the bytes being published: a recovery checkout has no dist.
+    const packed = JSON.parse(run("tar", ["-xOf", tarball, "package/package.json"]))
+    PACKAGE = packed.name
+    VERSION = packed.version
     log(`verifying supplied tarball ${tarball}`)
   } else {
+    for (const artifact of ["dist/core.js", "dist/runtime.js", "dist/storage.js", "dist/cli.js", "dist/codex-mcp.js", "dist/gui-experimental.cjs"]) {
+      assert.ok(existsSync(path.join(root, artifact)), `${artifact} is missing; run bun run build first`)
+    }
     if (npm) {
       log("packing with npm")
       run(npm, ["pack", "--pack-destination", packDir, "--ignore-scripts"], { cwd: root })

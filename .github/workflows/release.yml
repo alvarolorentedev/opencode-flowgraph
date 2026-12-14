@@ -2,16 +2,33 @@ name: Release candidate
 
 # Conventional commits merged to main become npm `next` candidates through
 # semantic-release. Stable users stay on `latest` until a maintainer dispatches
-# promote.yml. The release commit and tag are pushed by this workflow, so main
-# must allow the Actions app to bypass branch protection for pushes (see
-# docs/development.md).
+# promote.yml. semantic-release pushes the immutable release tag, never a
+# bookkeeping commit, so main needs no branch-protection bypass.
 on:
   push:
     branches: [main]
+    paths:
+      - "src/**"
+      - "index.ts"
+      - "rpc.ts"
+      - "package.json"
+      - "plugin.json"
+      - "mcp.json"
+      - "bun.lock"
+      - "tsconfig.json"
+      - "vite.gui.config.ts"
+      - "scripts/**"
+      - "skills/**"
+      - "assets/**"
+      - "examples/**"
+      - ".agents/plugins/marketplace.json"
+      - ".releaserc.json"
+      - ".github/workflows/release.yml"
+      - "!**/*.md"
   workflow_dispatch:
     inputs:
       version:
-        description: Exact published version to recover (for example 2.1.0)
+        description: Exact tagged version to recover (for example 2.1.0)
         required: true
         type: string
 
@@ -20,22 +37,26 @@ permissions:
   id-token: write
 
 # release.yml and promote.yml share this group so a promotion can never race a
-# candidate publication.
+# candidate publication. `queue: max` keeps every merge instead of dropping a
+# pending run, and each run checks out the newest main after acquiring the lock.
 concurrency:
   group: npm-publication
   cancel-in-progress: false
+  queue: max
 
 env:
   PACKAGE: "@alvarolorentedev/opencode-flowgraph"
 
 jobs:
   candidate:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 90
+    environment: npm
     steps:
       - uses: actions/checkout@v6
         with:
-          ref: ${{ github.event.inputs.version && format('v{0}', github.event.inputs.version) || 'main' }}
+          ref: main
           fetch-depth: 0
 
       - uses: oven-sh/setup-bun@v2
@@ -60,14 +81,17 @@ jobs:
       - name: Pinned OpenCode integration
         run: bun run test:integration:pinned
 
+      - name: Lint release commits
+        run: bun run lint:commits
+
       # Upgrade npm only after the pinned OpenCode test, which relies on the
       # npm 10 CLI supplied by setup-node to install its pinned App Server binary.
       - name: Ensure npm supports trusted publishing
         run: |
           set -euo pipefail
-          npm install -g npm@latest
+          npm install -g npm@11.21.3
           node --version
-          bun scripts/release.mjs check-npm --version "$(npm --version)"
+          bun scripts/release.ts check-npm --version "$(npm --version)"
 
       - name: Publish candidate with semantic-release
         if: github.event_name == 'push'
@@ -76,11 +100,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: bunx semantic-release
 
-      # Recovery reruns the gates on the released tag, then republishes the
-      # exact tarball if npm lost the publication, keeping the tag immutable.
+      # Recovery reruns the gates on main, then verifies the tag, the recorded
+      # tarball and the publish state without rebuilding or moving the tag.
       - name: Recover a candidate
         if: github.event_name == 'workflow_dispatch'
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ github.event.inputs.version }}
-        run: bun scripts/release.mjs recover --version "$VERSION" --tag "v$VERSION"
+        run: bun scripts/release.ts recover --version "$VERSION"

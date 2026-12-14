@@ -15,7 +15,6 @@
     [
       "@semantic-release/exec",
       {
-        "verifyConditionsCmd": "bun run lint:commits",
         "prepareCmd": "bun scripts/release.ts sync ${nextRelease.version} && bun run build",
         "publishCmd": "bun scripts/release.ts publish ${nextRelease.version}",
         "successCmd": "bun scripts/release.ts finalize ${nextRelease.version}"

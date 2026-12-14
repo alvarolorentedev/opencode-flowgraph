@@ -19,6 +19,7 @@ permissions:
 concurrency:
   group: npm-publication
   cancel-in-progress: false
+  queue: max
 
 env:
   PACKAGE: "@alvarolorentedev/opencode-flowgraph"
@@ -28,9 +29,11 @@ jobs:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    environment: npm
     steps:
       - uses: actions/checkout@v6
         with:
+          ref: main
           fetch-depth: 0
 
       - uses: oven-sh/setup-bun@v2
@@ -43,81 +46,44 @@ jobs:
           registry-url: https://registry.npmjs.org
           package-manager-cache: false
 
-      - name: Ensure npm supports trusted publishing
+      - name: Ensure npm supports OIDC dist-tag operations
         run: |
           set -euo pipefail
-          npm install -g npm@latest
+          npm install -g npm@11.21.3
           node --version
-          bun scripts/release.mjs check-npm --version "$(npm --version)"
+          bun scripts/release.ts check-npm --version "$(npm --version)"
 
+      - name: Install
+        run: bun install --frozen-lockfile
+
+      # One call verifies the tag is on main, the registry identity matches the
+      # tag and the recorded tarball, and the version is not a downgrade or a
+      # stale candidate. It never rebuilds or republishes.
       - name: Plan the promotion
         id: plan
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ github.event.inputs.version }}
-          REF: ${{ github.ref }}
         run: |
           set -euo pipefail
-          TAGS="$(bun scripts/release.mjs dist-tags)"
-          LATEST="$(node -p 'JSON.parse(process.argv[1]).latest ?? "none"' "$TAGS")"
-          NEXT="$(node -p 'JSON.parse(process.argv[1]).next ?? "none"' "$TAGS")"
-
-          REGISTRY="$(bun scripts/release.mjs registry-info --version "$VERSION")"
-          PUBLISHED="$(node -p 'JSON.parse(process.argv[1]).published' "$REGISTRY")"
-          GIT_HEAD="$(node -p 'JSON.parse(process.argv[1]).gitHead ?? "none"' "$REGISTRY")"
-          REGISTRY_INTEGRITY="$(node -p 'JSON.parse(process.argv[1]).integrity ?? "none"' "$REGISTRY")"
-
-          TAG_SHA="$(git rev-parse -q --verify "refs/tags/v$VERSION^{commit}" || echo none)"
-          SOURCE_ON_MAIN=false
-          if [ "$TAG_SHA" != "none" ] && git merge-base --is-ancestor "$TAG_SHA" origin/main; then
-            SOURCE_ON_MAIN=true
-          fi
-
-          RELEASE_EXISTS=false
-          if gh release view "v$VERSION" >/dev/null 2>&1; then
-            RELEASE_EXISTS=true
-          fi
-
-          ARTIFACT_INTEGRITY=none
-          if [ "$RELEASE_EXISTS" = "true" ]; then
-            mkdir -p .release
-            if gh release download "v$VERSION" --pattern '*.tgz' --dir .release --clobber; then
-              ARTIFACT_INTEGRITY="$(bun scripts/release.mjs tarball-integrity --tarball "$(ls .release/*.tgz)")"
-            fi
-          fi
-
-          PLAN="$(bun scripts/release.mjs plan-promotion \
-            --version "$VERSION" \
-            --ref "$REF" \
-            --latest "$LATEST" \
-            --next "$NEXT" \
-            --published "$PUBLISHED" \
-            --published-git-head "$GIT_HEAD" \
-            --tag-sha "$TAG_SHA" \
-            --source-on-main "$SOURCE_ON_MAIN" \
-            --release-exists "$RELEASE_EXISTS" \
-            --registry-integrity "$REGISTRY_INTEGRITY" \
-            --artifact-integrity "$ARTIFACT_INTEGRITY")"
+          PLAN="$(bun scripts/release.ts plan-promotion --version "$VERSION")"
           echo "$PLAN"
           echo "action=$(node -p 'JSON.parse(process.argv[1]).action' "$PLAN")" >> "$GITHUB_OUTPUT"
-          echo "next_before=$NEXT" >> "$GITHUB_OUTPUT"
+          echo "next=$(node -p 'JSON.parse(process.argv[1]).next ?? ""' "$PLAN")" >> "$GITHUB_OUTPUT"
 
       - name: Move the latest dist-tag
         if: steps.plan.outputs.action == 'promote'
-        env:
-          VERSION: ${{ github.event.inputs.version }}
         run: npm dist-tag add "$PACKAGE@$VERSION" latest
 
-      - name: Verify registry tags and mark the GitHub release stable
+      # Rerunning after a partial failure verifies the tags again, repairs the
+      # GitHub release metadata and fails closed if either step cannot finish.
+      - name: Verify registry tags and finish the release metadata
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ github.event.inputs.version }}
-          NEXT_BEFORE: ${{ steps.plan.outputs.next_before }}
+          NEXT_BEFORE: ${{ steps.plan.outputs.next }}
         run: |
           set -euo pipefail
-          bun scripts/release.mjs check-tags --latest "$VERSION" --next "$NEXT_BEFORE"
+          bun scripts/release.ts check-tags --version "$VERSION" --next "$NEXT_BEFORE"
           npm view "$PACKAGE" dist-tags
-          if gh release view "v$VERSION" --json isPrerelease -q '.isPrerelease' 2>/dev/null | grep -qx true; then
-            gh release edit "v$VERSION" --prerelease=false
-          fi
-          echo "Promoted $PACKAGE@$VERSION to latest; next stays at $NEXT_BEFORE."
+          echo "Promoted $PACKAGE@$VERSION to latest; next stays at ${NEXT_BEFORE:-<unset>}."
