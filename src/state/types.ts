@@ -367,6 +367,8 @@ export const RunSummarySchema = z
   .object({
     runID: z.string().min(1).max(64),
     workflowID: z.string().min(1).max(64),
+    /** The client idempotency identity, stable across restarts and process crashes. */
+    requestID: z.string().min(1).max(128),
     project: ProjectIdentitySchema,
     objective: z.string().min(1).max(16 * 1024),
     status: RunStatusSchema,
@@ -438,6 +440,7 @@ export function summaryOf(run: RunRecord): RunSummary {
   return {
     runID: run.runID,
     workflowID: run.workflowID,
+    requestID: run.requestID,
     project: run.project,
     objective: run.objective,
     status: run.status,

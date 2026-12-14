@@ -195,6 +195,11 @@ export const ListRunsInputSchema = z
   })
   .strict()
 export const ListRunsOutputSchema = z.object({ runs: z.array(RunSummarySchema) }).strict()
+export const FindRunInputSchema = z.object({ requestID: z.string().min(1).max(128) }).strict()
+export const FindRunOutputSchema = z.discriminatedUnion("state", [
+  z.object({ state: z.literal("found"), run: RunSummarySchema }).strict(),
+  z.object({ state: z.literal("not_found") }).strict(),
+])
 export const RunInputSchema = z.object({ runID: z.string().min(1).max(64) }).strict()
 export const GetRunGraphInputSchema = RunInputSchema
 export const RunStepInputSchema = z
@@ -299,6 +304,7 @@ export type WorkflowSummaryView = z.infer<typeof WorkflowSummarySchema>
 export type WorkflowView = z.infer<typeof WorkflowViewSchema>
 export type ValidationView = z.infer<typeof ValidationViewSchema>
 export type StartRunOutput = z.infer<typeof StartRunOutputSchema>
+export type FindRunOutput = z.infer<typeof FindRunOutputSchema>
 export type RunGraphOutput = z.infer<typeof RunGraphOutputSchema>
 export type RunGraphNode = z.infer<typeof RunGraphNodeSchema>
 export type RunGraphEdge = z.infer<typeof RunGraphEdgeSchema>

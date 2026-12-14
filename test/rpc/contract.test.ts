@@ -15,6 +15,7 @@ describe("flowgraph RPC contract", () => {
         "cancelRun",
         "capabilities",
         "deleteWorkflow",
+        "findRun",
         "getRun",
         "getRunGraph",
         "getRunStep",
@@ -57,6 +58,38 @@ describe("flowgraph RPC contract", () => {
   it("validates workflow input size and unknown fields", () => {
     expect(ValidateWorkflowInputSchema.safeParse({ yaml: "version: 1", extra: true }).success).toBe(false)
     expect(StartRunInputSchema.safeParse({ workflowID: "sample", objective: "x", requestID: "r1" }).success).toBe(true)
+  })
+
+  it("validates the request-scoped findRun lookup", () => {
+    const input = FlowgraphRpc.methods.findRun.input as unknown as z.ZodTypeAny
+    const output = FlowgraphRpc.methods.findRun.output as unknown as z.ZodTypeAny
+    expect(input.safeParse({ requestID: "r1" }).success).toBe(true)
+    expect(input.safeParse({ requestID: "" }).success).toBe(false)
+    expect(input.safeParse({ requestID: "r1", runID: "run_1" }).success).toBe(false)
+    expect(output.safeParse({ state: "not_found" }).success).toBe(true)
+    expect(output.safeParse({ state: "found", run: {
+      runID: "run_1",
+      workflowID: "sample",
+      requestID: "r1",
+      project: { id: "prj_1", canonical: "/root", directory: "/root" },
+      objective: "do it",
+      status: "running",
+      revision: 1,
+      currentNode: null,
+      nextNode: null,
+      stepCount: 0,
+      maxSteps: 3,
+      createdAt: 1,
+      updatedAt: 1,
+      runSessionID: null,
+      blocker: null,
+      failure: null,
+      usage: {
+        input: 0, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0,
+        costUSD: 0, estimated: true, enforced: false, source: "provider_reported",
+      },
+    } }).success).toBe(true)
+    expect(output.safeParse({ state: "found" }).success).toBe(false)
   })
 
   it("validates the harnessCapabilities payload", () => {

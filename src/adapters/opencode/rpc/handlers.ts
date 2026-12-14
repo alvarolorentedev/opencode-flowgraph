@@ -69,6 +69,15 @@ export function createRpcHandlers(service: WorkflowService, capabilities: Capabi
       }
     },
 
+    findRun: async (input: { requestID: string }, context: ErrorContext) => {
+      try {
+        const run = await service.findRun(input.requestID)
+        return run === undefined ? { state: "not_found" as const } : { state: "found" as const, run }
+      } catch (error) {
+        throw toRpcError(context, error)
+      }
+    },
+
     getRun: async (input: { runID: string }, context: ErrorContext) => {
       try {
         return await service.getRun(input.runID)

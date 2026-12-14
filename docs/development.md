@@ -380,3 +380,43 @@ is also in CI, release verification, and the agent validator instructions.
 Interactive TUI/Desktop and Codex Desktop/mobile M4 gates remain unverified in
 this environment. The known OpenCode 2.4.3 model-routing discrepancy remains a
 separate compatibility finding; 2.3.2 is the pinned integration version.
+
+## Durable admitted-run recovery verification (2026-12-14)
+
+On Node 25.4.0 and Bun 1.4.5 (the repository still targets Node 22):
+
+- `bun run check` typechecked and ran 428 tests: 415 passed, 11 skipped, and 2
+  failed in `test/workflow/agent-workflows.test.ts`. Both failures are the
+  pre-existing `commit` agent/route mismatch in the tracked
+  `.flowgraph/development.yaml`; the same two failures reproduce at HEAD
+  `103956d` in the main worktree. They are unrelated to this change. Excluding
+  that file, the suite passed 413 tests with 10 skipped.
+- The new forced-termination suite `test/execution/restart-kill.test.ts` passed
+  both cases. It SIGKILLs a child runtime over `FileSystemStoragePort`, then
+  reopens the same state with a fresh runtime: a checkpoint written before
+  acknowledgement, a checkpoint written after acknowledgement, a terminal run,
+  request-scoped lookup, duplicate prevention, and no re-prompt are all checked.
+- `bun run test:integration:pinned` on OpenCode 2.3.2 reported 9 passed and 1
+  failed. The failure is the pre-existing `loads the plugin source configured by
+  the project` smoke timeout; it reproduces identically at HEAD `103956d` in the
+  main worktree. The model restart cases pass, including the persisted-report
+  case that now uses a real SIGKILL, clears the simulated stale ownership lock
+  before restart, and verifies `findRun` through the restarted OpenCode RPC
+  (found for the admitted request, `not_found` for an unknown one).
+- `bun run build` and `bun run verify:pack` passed, including the real npm
+  pack/install check.
+- The report-scoped lookup is additive: existing `listRuns`/`getRun` clients are
+  unchanged. `findRun` returns `not_found` only after a complete readable
+  project inventory; storage failures remain RPC errors.
+
+After Flowgraph #12 merged (`d0c3c10`), `origin/main` was merged into this branch
+and the gates were rerun on the merged tree:
+
+- `bun run check`: 417 passed, 11 skipped, 0 failed.
+- `bun run test:integration:pinned` on OpenCode 2.3.2: ten tests passed, none
+  skipped.
+- `findRun` now applies the same `project.id`/`project.canonical` scope check as
+  `getRun` and `listRuns` on both its idempotency-index and fallback-inventory
+  paths. An out-of-scope record raises `invalid_state`, so it is never returned
+  as an in-scope run and never counted as evidence that no run was admitted.
+

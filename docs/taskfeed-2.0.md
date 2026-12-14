@@ -40,6 +40,43 @@ Files: `src/executors/flowgraph/executor.ts`.
 5. Continue forwarding a human decision through `respondRun` with the gate ID,
    current revision, and a declared outcome.
 
+## Admission reconciliation after an abrupt restart
+
+Taskfeed persists the request identity before calling `startRun`. When the
+process that admitted a run is killed before the response is recorded, the next
+process must reconcile that request instead of guessing:
+
+1. Call `findRun({ requestID })`.
+2. `{ state: "found", run }`: adopt `run.runID` and keep observing. Verify
+   `run.project.directory`/`canonical` matches the assigned worktree first.
+   A record whose canonical project differs from the active project raises
+   `invalid_state` rather than `found`; that is an unknown, not an absence.
+3. `{ state: "not_found" }`: no run for that request exists in this project
+   storage at query time. Never treat this as proof that a previously
+   acknowledged run stopped. Distinguish the two cases:
+   - Uncertain admission: the request identity is persisted but no run ID or
+     other admission receipt was ever observed, the same verified storage is
+     intact, and no admission is in flight. Preserve the worktree, branch,
+     commits, candidate, and PR, and retire only the stale request before
+     retrying.
+   - Prior handle or admission receipt: the caller already observed a run ID or
+     another receipt for this request, or admission may still be in flight. The
+     lookup is inconsistent/unknown, not non-admission. Keep the execution
+     reservation and do not retire or retry. Retry only after the provider or
+     harness affirmatively settles the original execution; a missing record
+     cannot prove that a known execution stopped.
+4. An RPC error (`unavailable`, `invalid_state`, ...), a duplicate match, or a
+   truncated `listRuns` page is unknown. Keep the execution reservation and
+   re-observe; Retry must explain the reason and refuse.
+
+`not_found` is scoped to one project storage and harness context. The OpenCode
+plugin and the standalone CLI do not share state, and a different server or
+project database is a different scope. `not_found` is affirmative
+non-admission only for an uncertain admission on the same verified intact
+storage with no in-flight admission; otherwise it is unknown. Do not use the
+length of a `listRuns` page as proof of absence: it is capped at 200, while
+Flowgraph's project run cap is 500.
+
 ## Taskfeed workflow configuration
 
 Update the maintained `.flowgraph/development.yaml` in Taskfeed:
