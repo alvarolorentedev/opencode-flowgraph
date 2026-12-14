@@ -570,6 +570,15 @@ describe("exact publication and recovery", () => {
     expect(recovered.state.publishEnv).toBe("abc123")
   })
 
+  it("refuses to publish when the draft release metadata is missing", () => {
+    const fixture = cliFixture({ manifest: null, release: null })
+    const result = runRelease(fixture, ["publish", "--version", "2.1.0"])
+    expect(result.result.status).not.toBe(0)
+    expect(result.result.stderr).toContain("no GitHub release")
+    expect(result.result.stderr).toContain("refusing to publish")
+    expect(result.state.calls.some(([name, ...args]) => name === "npm" && args[0] === "publish")).toBe(false)
+  })
+
   it("fails closed when npm accepted a version that is not visible yet", () => {
     const fixture = cliFixture({ manifest: null, publish: "accept-invisible" })
     const pending = runRelease(fixture, ["publish", "--version", "2.1.0"])

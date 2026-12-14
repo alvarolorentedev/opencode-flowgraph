@@ -435,13 +435,13 @@ standard plugins do not provide:
 
 | Component | Lines | Responsibility |
 | --- | ---: | --- |
-| `scripts/release.ts` | 350 | Sync the three packaged version files, prove and publish the exact tarball, attest the source SHA, bounded visibility reads, attempt marker, recovery and promotion identity checks. |
+| `scripts/release.ts` | 353 | Sync the three packaged version files, prove and publish the exact tarball, attest the source SHA, bounded visibility reads, attempt marker, recovery and promotion identity checks. |
 | `.github/workflows/release.yml` | 92 | Candidate gates, semantic-release run and exact-version recovery. |
 | `.github/workflows/promote.yml` | 89 | Exact-version promotion, tag verification and release stabilization. |
 | `.releaserc.json` | 25 | Declarative semantic-release policy and `main` -> `next`. |
 | `commitlint.config.js` | 6 | Conventional Commit enforcement policy. |
 | `scripts/verify-pack.mjs` (release delta) | 27 | `--tarball` verification without rebuilding. |
-| **Total** | **589** | |
+| **Total** | **592** | |
 
 Each remaining piece covers a guarantee standard plugins do not provide:
 `scripts/release.ts` keeps `package.json`, `plugin.json` and `src/version.ts`
@@ -452,7 +452,7 @@ serialized ordering and exact-version dispatch; `.releaserc.json` and
 `commitlint.config.js` declare the standard release policy; and
 `verify-pack.mjs --tarball` verifies the exact bytes without rebuilding. The
 Codex marketplace catalog carries the `next` selector instead of a version, so
-`syncVersion` no longer rewrites it. Tests (665 lines: a 655-line release suite
+`syncVersion` no longer rewrites it. Tests (674 lines: a 664-line release suite
 plus a 10-line type declaration), documentation and generated lockfiles are
 excluded from this count and reported separately.
 
@@ -464,13 +464,15 @@ recovery and promotion glue above. The Git-backed Codex catalog follows the
 does not write a version-bump commit to protected `main`; an exact pin in a tag
 tree would require a branch write or tag rewrite, which the release policy
 forbids. This incompatibility is documented for maintainer decision; exact
-reproducibility remains available through the npm version. Measured against the tracked `main` baseline
+reproducibility remains available through the npm version.
+
+Measured against the tracked `main` baseline
 (a single 128-line latest-only workflow with no candidate allocation, promotion
-or exact-artifact guarantees), the combined scope diff is +550/-89 lines (net
-**+461**, 589 after): the baseline did not contain these guarantees, so a net
+or exact-artifact guarantees), the combined scope diff is +553/-89 lines (net
+**+464**, 592 after): the baseline did not contain these guarantees, so a net
 reduction against it is not achievable without dropping them. The smallest
 viable implementation and its tradeoff are recorded here for maintainer
-decision; it is 27 lines smaller than the pre-correction branch state (616).
+decision; it is 24 lines smaller than the pre-correction branch state (616).
 Do not add a second commit classifier, release-note generator or release script.
 
 ### Read-only candidate check

@@ -147,9 +147,6 @@ function releaseBody(tag: string): string | undefined {
   const result = gh("release", "view", tag, "--json", "body", "--jq", ".body")
   return result.code === 0 ? result.stdout : undefined
 }
-function attemptStatus(tag: string): AttemptStatus | undefined {
-  return releaseBody(tag)?.match(MARKER)?.[1] as AttemptStatus | undefined
-}
 function recordAttempt(version: string, status: AttemptStatus): void {
   const tag = `v${version}`
   const body = releaseBody(tag)
@@ -196,7 +193,13 @@ async function waitForIdentity(version: string, source: string, integrity: strin
 async function publishExact(version: string, source: string, tarball: string): Promise<void> {
   const integrity = tarballIntegrity(tarball)
   const current = published(version)
-  const status = attemptStatus(`v${version}`)
+  // The draft release is created before npm publish; an unreadable release
+  // means the attempt state is unknown, so never infer a missing attempt.
+  const release = releaseState(version)
+  if (release.state === "missing") fail(`tag v${version} has no GitHub release; refusing to publish without recorded attempt metadata`)
+  const body = releaseBody(`v${version}`)
+  if (body === undefined) fail(`cannot read GitHub release v${version}; refusing to publish with an unknown attempt state`)
+  const status = body.match(MARKER)?.[1] as AttemptStatus | undefined
   if (current.state === "error") fail(`npm version lookup failed for ${PACKAGE}@${version}; refusing to publish`)
   if (current.state === "found") {
     if (current.gitHead !== source || current.integrity !== integrity) fail(`${PACKAGE}@${version} exists with a different source or bytes`)
