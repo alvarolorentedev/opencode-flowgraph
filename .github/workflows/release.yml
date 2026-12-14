@@ -7,24 +7,6 @@ name: Release candidate
 on:
   push:
     branches: [main]
-    paths:
-      - "src/**"
-      - "index.ts"
-      - "rpc.ts"
-      - "package.json"
-      - "plugin.json"
-      - "mcp.json"
-      - "bun.lock"
-      - "tsconfig.json"
-      - "vite.gui.config.ts"
-      - "scripts/**"
-      - "skills/**"
-      - "assets/**"
-      - "examples/**"
-      - ".agents/plugins/marketplace.json"
-      - ".releaserc.json"
-      - ".github/workflows/release.yml"
-      - "!**/*.md"
   workflow_dispatch:
     inputs:
       version:

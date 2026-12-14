@@ -243,19 +243,19 @@ semantic-release analyzes, not only on pull-request titles:
 
 Do not bump `package.json`, `plugin.json`,
 `.agents/plugins/marketplace.json` or `src/version.ts` by hand. `bun run
-lint:commits` runs commitlint over the commits since the previous release tag;
-CI and the release workflow reject an invalid commit even when the pull-request
-title is valid. Public behavior changes must update the matching documentation
+lint:commits` runs commitlint over the commits since the previous release tag,
+skipping an empty range when the tag points at `HEAD` for recovery; CI and the
+release workflow reject an invalid commit even when the pull-request title is
+valid. Public behavior changes must update the matching documentation
 in the same pull request; breaking changes need migration notes.
 
 ### Candidate release (`@next`)
 
-A package-affecting push to `main` runs `.github/workflows/release.yml`. The
-path filter covers `src`, package entrypoints and manifests, `scripts`,
-`bun.lock`, build configuration, `skills`, `assets` and `examples`. Markdown-only
-merges do not start the workflow. A bookkeeping commit that does start it is
-analyzed by semantic-release and produces no version or tag. Pull-request
-branches never publish.
+Every push to `main` runs `.github/workflows/release.yml`, including docs-only,
+test-only and bookkeeping merges. Those commits are analyzed by
+semantic-release and produce no version or tag, but their queued run still
+follows an earlier package-affecting merge so a final non-package merge cannot
+strand a release. Pull-request branches never publish.
 
 1. `bun install --frozen-lockfile`.
 2. `bun run typecheck`, `bun run test` and the pinned OpenCode 2.3.2 integration
@@ -278,10 +278,11 @@ branches never publish.
 
 `concurrency: npm-publication` serializes candidate publication and promotion.
 The workflow checks out `main` after acquiring the lock, so accumulated merges
-release from the newest commit. A run whose `main` moved during the gates fails
-before tagging, and the queued run for the newest merge continues, so a final
-merge is not silently lost. The workflow has no tag trigger and writes no
-branch; semantic-release only creates and pushes the immutable version tag.
+release from the newest commit. Every newer `main` push queues a run, so a run
+that publishes an older checkout is followed by one that analyzes any newer
+release-bearing commits; a final merge is not silently lost. The workflow has
+no tag trigger and writes no branch; semantic-release only creates and pushes
+the immutable version tag.
 
 An npm version can be accepted before its metadata is visible. The release body
 records `attempting`, `accepted` or `published`; any recorded attempt, including
@@ -405,18 +406,18 @@ standard plugins do not provide:
 | Component | Lines | Responsibility |
 | --- | ---: | --- |
 | `scripts/release.ts` | 378 | Sync four version files, prove and publish the exact tarball, bounded visibility reads, attempt marker, recovery and promotion identity checks. |
-| `.github/workflows/release.yml` | 110 | Candidate gates, semantic-release run and exact-version recovery. |
+| `.github/workflows/release.yml` | 92 | Candidate gates, semantic-release run and exact-version recovery. |
 | `.github/workflows/promote.yml` | 89 | Exact-version promotion, tag verification and release stabilization. |
 | `.releaserc.json` | 25 | Declarative semantic-release policy and `main` -> `next`. |
 | `commitlint.config.js` | 6 | Conventional Commit enforcement policy. |
 | `scripts/verify-pack.mjs` (release delta) | 26 | `--tarball` verification without rebuilding. |
-| **Total** | **634** | |
+| **Total** | **616** | |
 
 This replaces a 1000-line bespoke release engine (`scripts/release-decision.ts`
 552, `release.yml` 290, `promote.yml` 140, and an 18-line `verify-pack.mjs`
-delta), a 366-line (37%) reduction, and the superseded 799-line semantic-release
-attempt (533-line script and promotion workflow), a 165-line (21%) reduction.
-Against that attempt's pushed 659-line predecessor, the combined scope is 25
+delta), a 384-line (38%) reduction, and the superseded 799-line semantic-release
+attempt (533-line script and promotion workflow), a 183-line (23%) reduction.
+Against that attempt's pushed 659-line predecessor, the combined scope is 43
 lines smaller. Each remaining piece covers a guarantee standard plugins do not
 provide: `scripts/release.ts` syncs Flowgraph's extra version files, proves and
 publishes the already-packed tarball, reads bounded registry visibility, records
@@ -424,11 +425,11 @@ publication attempts, recovers and checks promotion identity; the workflows add
 gates, serialized ordering and exact-version dispatch; `.releaserc.json` and
 `commitlint.config.js` declare the standard release policy; and
 `verify-pack.mjs --tarball` verifies the exact bytes without rebuilding. Tests
-(506 lines: 496-line release suite plus 10-line type declaration), documentation
+(510 lines: 500-line release suite plus 10-line type declaration), documentation
 and generated lockfiles are excluded from this count and reported separately.
 The tracked `main` baseline was only a 128-line latest-only workflow with no
 promotion or exact-artifact guarantees; the branch diff for this combined scope
-is +595/-89 lines (net +506, 634 after) because it adds those safeguards. Do not
+is +577/-89 lines (net +488, 616 after) because it adds those safeguards. Do not
 add a second version allocator, commit classifier, release-note generator or
 release script.
 

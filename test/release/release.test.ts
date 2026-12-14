@@ -223,14 +223,12 @@ describe("release workflows", () => {
   const promote = read(".github/workflows/promote.yml")
   const parseYaml = (text: string) => parse(text) as Record<string, unknown>
 
-  it("triggers candidates only for package-affecting main pushes and explicit recovery", () => {
+  it("runs every main push and explicit recovery so no merge can be lost", () => {
     const workflow = parseYaml(release) as {
-      on: { push: { branches: string[]; paths: string[] }; workflow_dispatch: { inputs: Record<string, unknown> } }
+      on: { push: { branches: string[]; paths?: string[] }; workflow_dispatch: { inputs: Record<string, unknown> } }
     }
     expect(workflow.on.push.branches).toEqual(["main"])
-    for (const entry of ["src/**", "package.json", "bun.lock", "scripts/**", "plugin.json", "!**/*.md"]) {
-      expect(workflow.on.push.paths).toContain(entry)
-    }
+    expect(workflow.on.push.paths).toBeUndefined()
     expect(workflow.on.workflow_dispatch.inputs.version).toBeDefined()
     expect(release).not.toMatch(/tags:\s*\n/u)
     expect(release).toContain("npm@11.21.3")
@@ -480,6 +478,12 @@ describe("commit policy", () => {
     symlinkSync(path.join(root, "node_modules"), path.join(directory, "node_modules"), "dir")
     return directory
   }
+
+  it("skips an empty range when the last release tag points at HEAD", () => {
+    const directory = history([])
+    const result = spawnSync("bun", ["run", "lint:commits"], { cwd: directory, encoding: "utf8" })
+    expect(result.status, `${result.stdout}${result.stderr}`).toBe(0)
+  }, 120_000)
 
   it("lints the commits since the last release tag, not only a release-bearing subject", () => {
     const directory = history(["feat: add a release channel", "Update the release process"])
