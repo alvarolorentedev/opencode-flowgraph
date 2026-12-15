@@ -76,8 +76,9 @@ Node `>=22.12.0` to match the pinned SDK runtime.
   matching root `user.message` (including via `getEvents()` when a send throws
   after acceptance) records `admitted`. A persisted intent/unknown without
   native proof stays `unknown`, and an empty transcript after a restart never
-  turns a recorded attempt into `not_admitted`. Unknown/untracked sessions are
-  never resumed or implicitly resubmitted.
+  turns a recorded attempt into `not_admitted`. Untracked session references are
+  never resumed or implicitly resubmitted; recorded sessions reattach only
+  through the recovery path above and never resend.
 - Only one active turn is allowed per native session; a second submission is
   rejected without queueing. Parallel branches use independent native sessions
   and isolated durable records. Same-session correction is allowed only after a
@@ -434,6 +435,7 @@ export async function createHarnessAdapter(context: {
   project: ProjectIdentity
   workflowRoot: string
   store: WorkflowStore
+  storage: StoragePort
   intake: ReportIntake
   invocations: InvocationRegistry
 }): Promise<HarnessAdapter>
@@ -588,7 +590,7 @@ Do not introduce a universal agent definition. Flowgraph resolves the YAML `agen
 
 - **OpenCode:** native session IDs, parent/child sessions, queryable permissions, context-based admission proof. OpenCode wakes the run-scope parent after every child completion, and no supported API disables that while keeping the native link for grouping and restart recovery. The optional `coordinatorModel` plugin option selects the run-scope model; the run scope adds no permission rules, so each node session keeps its agent's native permissions. Run-scope errors never advance or block the workflow. Session titles are presentation-only: the grouping session uses a readable title derived from the workflow name and objective, and child sessions use a short deterministic `<Node> · Step <n>` fallback because supported OpenCode releases (verified on 2.3.2 and 2.5.1) do not automatically title API-created sessions without a title. Existing sessions and user-renamed titles are never updated.
 - **Codex app-server:** `thread/start` returns a thread ID immediately; `thread/resume` resumes; approvals arrive as server requests; `turn/interrupt` cancels. Pending approvals are not queryable after restart.
-- **Copilot SDK:** `createSession` returns the native session ID without prompting; `send` resolves with the admitted message ID; `session.on` streams events; `session.abort` requests cancellation; `rpc.permissions.pendingRequests` reconstructs pending permissions. This slice deliberately does not resume `CopilotSession`s or recover active work after restart: untracked sessions report unknown and block.
+- **Copilot SDK:** `createSession` accepts an explicit `sessionId` and persists a named session without prompting; `send` resolves with the admitted message ID; `session.on` streams events; `session.abort` requests cancellation; `rpc.permissions.pendingRequests` reconstructs pending permissions. The adapter persists bounded session identity, binding, admission intent, terminal observations and per-turn usage/audit records through `StoragePort` without prompts or transcripts, then reattaches with public `resumeSession` (`continuePendingWork: false`) after restart and replays native events idempotently. Recovery never resends a prompt, re-supplies non-persisted config including the permission policy, and fails closed to `unknown` when admission, terminal state, pending permissions or cleanup cannot be proven (report-before-idle plus crash, in-flight sends, lost connections, mismatched bindings). Routine silent restarts, report prose and uncorrelated idle never prove completion; unknown blocks rather than duplicates work. Pending approvals are not claimed to survive restart, background work stays unobservable, and the CLI has no interactive approval surface.
 - **Claude Agent SDK:** sessions persist to disk and can be resumed; `canUseTool` is a host callback; `interrupt()`/`AbortController` cancels. The SDK does not expose a session ID before the first query message, so the adapter may need a durable local-ref → native-session mapping. If the mapping is missing after a crash, return `unknown`.
 - **ACP:** `session/new` returns an ID immediately; `session/load`/`session/resume` are optional capabilities; `session/cancel` cancels. Pending permission requests are connection-bound; after a restart they are unknown.
 

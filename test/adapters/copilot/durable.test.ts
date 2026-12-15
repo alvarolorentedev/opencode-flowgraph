@@ -353,6 +353,65 @@ describe("Copilot durable sessions", () => {
     expect(next.runtime.sends).toHaveLength(0)
   })
 
+  it("rejects a pre-send cancellation without sending and preserves aborted idle evidence", async () => {
+    const env = await setup()
+    const ref = env.harness.reserveSessionRef()!
+    await env.harness.createSession({ ref, agentRef: "developer", metadata: {} })
+    const originalSet = env.storage.set.bind(env.storage)
+    let releaseStorage!: () => void
+    let storageEntered!: () => void
+    const gate = new Promise<void>((resolve) => { releaseStorage = resolve })
+    const entered = new Promise<void>((resolve) => { storageEntered = resolve })
+    let delayNextWrite = true
+    env.storage.set = async (key, value) => {
+      if (delayNextWrite) {
+        delayNextWrite = false
+        storageEntered()
+        await gate
+      }
+      return originalSet(key, value)
+    }
+
+    const pending = env.harness.submit({ session: ref, submission: "msg_cancelled_before_send", text: "must not send" })
+    await entered
+    expect(await env.harness.cancel(ref)).toBe(true)
+    releaseStorage()
+    await expect(pending).rejects.toThrow(/not admitted: cancelled before send/)
+    expect(env.first.runtime.sends).toHaveLength(0)
+    expect(env.first.runtime.sessions.get(ref)?.sent).toHaveLength(0)
+    expect(await env.harness.submissionState(ref, "msg_cancelled_before_send")).toBe("not_admitted")
+    expect((await env.harness.inspect(ref)).state).toBe("cancelled")
+    expect(await env.harness.cancel(ref)).toBe(false)
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(env.first.runtime.sends).toHaveLength(0)
+
+    const abortedRef = env.harness.reserveSessionRef()!
+    await env.harness.createSession({ ref: abortedRef, agentRef: "developer", metadata: {} })
+    let releaseAbort!: () => void
+    let abortEntered!: () => void
+    const abortGate = new Promise<void>((resolve) => { releaseAbort = resolve })
+    const abortStorageEntered = new Promise<void>((resolve) => { abortEntered = resolve })
+    let delayAbortWrite = true
+    env.storage.set = async (key, value) => {
+      if (delayAbortWrite) {
+        delayAbortWrite = false
+        abortEntered()
+        await abortGate
+      }
+      return originalSet(key, value)
+    }
+    const abortedPending = env.harness.submit({ session: abortedRef, submission: "msg_aborted_before_send", text: "must not send either" })
+    await abortStorageEntered
+    env.first.runtime.sessions.get(abortedRef)!.emit({ type: "session.idle", data: { aborted: true } }, -1)
+    releaseAbort()
+    await expect(abortedPending).rejects.toThrow(/not admitted: aborted before send/)
+    expect(env.first.runtime.sends).toHaveLength(0)
+    expect(await env.harness.submissionState(abortedRef, "msg_aborted_before_send")).toBe("not_admitted")
+    expect((await env.harness.inspect(abortedRef)).state).toBe("unknown")
+    expect(await env.harness.cancel(abortedRef)).toBe(false)
+    expect(env.first.runtime.sends).toHaveLength(0)
+  })
+
   it("fails closed when the native connection is lost on recovery", async () => {
     const env = await setup()
     const ref = env.harness.reserveSessionRef()!

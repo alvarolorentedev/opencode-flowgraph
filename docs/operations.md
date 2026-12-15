@@ -157,7 +157,7 @@ assembled prompts. Public contract changes:
 | Known permission pending | Wait for explicit approval/denial; `confirmRetry` cannot bypass it |
 | Permission state cannot be proven | Block; `resume` refuses without confirmation. A confirmed retry cancels the affected execution, verifies it stopped, and only then retries |
 | Run belongs to another harness | Read-only; `resume` and control refuse |
-| Copilot active work interrupted by a process exit | The adapter never resumes the native session; unknown session/admission/permission state blocks as `ambiguous_node` until an explicit recovery slice exists |
+| Copilot active work interrupted by a process exit | The adapter persists identity/admission/terminal evidence and reattaches with `resumeSession` (`continuePendingWork: false`) without resending the prompt. It restores a terminal state only from persisted or verified native evidence with no newer activity; missing/ambiguous admission, unconfirmed sends, report-before-idle, lost connections and mismatched bindings block as `ambiguous_node`. Pending approvals and background cleanup are not assumed to survive restart |
 | Automatic recovery attempts exhausted | Preserve the safe checkpoint and require explicit retry confirmation |
 | Run deadline expired | Fail with `run_timeout` |
 

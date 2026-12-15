@@ -219,6 +219,7 @@ type SessionRecord = {
   seenEvents: Set<string>
   foreignNewerActivity: boolean
   alreadyInUse: boolean
+  pendingSubmit?: { submission: string; cancelled: boolean; aborted: boolean }
 }
 
 type AttachResult =
@@ -1261,6 +1262,47 @@ export class CopilotHarness implements HarnessAdapter {
     return this.ensureTurn(session, session.submission, at)
   }
 
+  private async rejectBeforeAdmission(
+    session: SessionRecord,
+    submission: string,
+    reason: "cancelled" | "aborted",
+    at: number,
+    existing?: StoredSubmission,
+  ): Promise<never> {
+    const record = existing ?? {
+      submission,
+      turnID: boundedRef(submission, "flowgraph:turn:"),
+      state: "not_admitted" as const,
+      startedAt: at,
+    }
+    record.state = "not_admitted"
+    delete record.intentAt
+    session.submissions.set(submission, record)
+    this.pruneSubmissions(session)
+    session.submission = submission
+    session.currentTurnMessageId = undefined
+    session.consumed = false
+    session.activeTurn = false
+    if (session.currentTurn && !session.currentTurn.terminal) {
+      session.currentTurn.terminal = true
+      session.currentTurn.finishedAt = at
+    }
+    if (reason === "cancelled" || session.cancelRequested) {
+      session.state = "cancelled"
+      session.finishedAt = at
+    } else if (!isTerminal(session.state)) {
+      session.state = "unknown"
+      delete session.finishedAt
+    }
+    await this.persistSession(session).catch(() => {
+      session.persistFailed = true
+      session.state = "unknown"
+      session.activeTurn = false
+    })
+    this.notifySession(session.ref)
+    throw new Error(`Copilot prompt was not admitted: ${reason} before send`)
+  }
+
   async submit(input: {
     session: SessionRef
     submission: string
@@ -1282,74 +1324,94 @@ export class CopilotHarness implements HarnessAdapter {
       throw new Error(`Copilot session cannot accept a prompt while it is ${session.state}`)
     }
     session.activeTurn = true
+    const pendingSubmit = { submission: input.submission, cancelled: false, aborted: false }
+    session.pendingSubmit = pendingSubmit
     try {
-      this.subscribe(session)
-      await this.requireAuth()
-    } catch (error) {
-      session.activeTurn = false
+      try {
+        this.subscribe(session)
+        await this.requireAuth()
+      } catch (error) {
+        session.activeTurn = false
+        const at = Date.now()
+        session.submissions.set(input.submission, {
+          submission: input.submission,
+          turnID: boundedRef(input.submission, "flowgraph:turn:"),
+          state: "not_admitted",
+          startedAt: at,
+        })
+        this.pruneSubmissions(session)
+        if (pendingSubmit.cancelled || session.cancelRequested) {
+          session.state = "cancelled"
+          session.finishedAt = at
+        }
+        await this.persistSession(session).catch(() => undefined)
+        throw new Error(`Copilot prompt was not admitted: ${messageOf(error)}`)
+      }
+      if (pendingSubmit.cancelled || pendingSubmit.aborted) {
+        await this.rejectBeforeAdmission(session, input.submission, pendingSubmit.cancelled ? "cancelled" : "aborted", Date.now())
+      }
+
       const at = Date.now()
-      session.submissions.set(input.submission, {
+      if (session.currentTurn && !session.currentTurn.terminal) session.currentTurn.terminal = true
+      const turnID = boundedRef(input.submission, "flowgraph:turn:")
+      const turn: TurnRecord = {
+        turnID,
         submission: input.submission,
-        turnID: boundedRef(input.submission, "flowgraph:turn:"),
-        state: "not_admitted",
         startedAt: at,
-      })
+        terminal: false,
+        usageReceipts: new Map(),
+        expectedCalls: new Set(),
+        audit: new Map(),
+        mutatingKeys: new Set(),
+      }
+      session.turns.set(turnID, turn)
+      while (session.turns.size > MAX_TURNS) {
+        const oldest = session.turns.keys().next().value
+        if (oldest === undefined) break
+        session.turns.delete(oldest)
+      }
+      session.currentTurn = turn
+      session.currentTurnMessageId = undefined
+      session.submission = input.submission
+      session.messageId = undefined
+      session.consumed = false
+      session.cancelRequested = false
+      session.abortObserved = false
+      delete session.finishedAt
+      delete session.error
+      session.state = "starting"
+      const submissionRecord: StoredSubmission = {
+        submission: input.submission,
+        turnID,
+        state: "intent",
+        startedAt: at,
+        intentAt: at,
+      }
+      session.submissions.set(input.submission, submissionRecord)
       this.pruneSubmissions(session)
-      await this.persistSession(session).catch(() => undefined)
-      throw new Error(`Copilot prompt was not admitted: ${messageOf(error)}`)
-    }
 
-    const at = Date.now()
-    if (session.currentTurn && !session.currentTurn.terminal) session.currentTurn.terminal = true
-    const turnID = boundedRef(input.submission, "flowgraph:turn:")
-    const turn: TurnRecord = {
-      turnID,
-      submission: input.submission,
-      startedAt: at,
-      terminal: false,
-      usageReceipts: new Map(),
-      expectedCalls: new Set(),
-      audit: new Map(),
-      mutatingKeys: new Set(),
-    }
-    session.turns.set(turnID, turn)
-    while (session.turns.size > MAX_TURNS) {
-      const oldest = session.turns.keys().next().value
-      if (oldest === undefined) break
-      session.turns.delete(oldest)
-    }
-    session.currentTurn = turn
-    session.currentTurnMessageId = undefined
-    session.submission = input.submission
-    session.messageId = undefined
-    session.consumed = false
-    session.cancelRequested = false
-    session.abortObserved = false
-    delete session.finishedAt
-    delete session.error
-    session.state = "starting"
-    const submissionRecord: StoredSubmission = {
-      submission: input.submission,
-      turnID,
-      state: "intent",
-      startedAt: at,
-      intentAt: at,
-    }
-    session.submissions.set(input.submission, submissionRecord)
-    this.pruneSubmissions(session)
+      // Persist intent strictly before the native send so a crash before this
+      // point provably never admitted the prompt.
+      try {
+        await this.persistSession(session)
+      } catch (error) {
+        submissionRecord.state = "unknown"
+        session.activeTurn = false
+        session.state = "unknown"
+        throw new Error(`Copilot prompt was not admitted: could not persist admission intent: ${messageOf(error)}`)
+      }
+      if (pendingSubmit.cancelled || pendingSubmit.aborted) {
+        await this.rejectBeforeAdmission(
+          session,
+          input.submission,
+          pendingSubmit.cancelled ? "cancelled" : "aborted",
+          Date.now(),
+          submissionRecord,
+        )
+      }
+      if (session.pendingSubmit === pendingSubmit) delete session.pendingSubmit
 
-    // Persist intent strictly before the native send so a crash before this
-    // point provably never admitted the prompt.
-    try {
-      await this.persistSession(session)
-    } catch (error) {
-      submissionRecord.state = "unknown"
-      session.activeTurn = false
-      session.state = "unknown"
-      throw new Error(`Copilot prompt was not admitted: could not persist admission intent: ${messageOf(error)}`)
-    }
-
-    let messageId: string
+      let messageId: string
     try {
       messageId = await session.native.send({ prompt: input.text, clientTurnId: input.submission })
     } catch (error) {
@@ -1418,7 +1480,10 @@ export class CopilotHarness implements HarnessAdapter {
       this.notifySession(session.ref)
       throw new Error(`Copilot prompt admission could not be persisted: ${messageOf(error)}`)
     }
-    this.notifySession(session.ref)
+      this.notifySession(session.ref)
+    } finally {
+      if (session.pendingSubmit === pendingSubmit) delete session.pendingSubmit
+    }
   }
 
   async submissionState(ref: string, submission: string): Promise<SubmissionState> {
@@ -1573,6 +1638,14 @@ export class CopilotHarness implements HarnessAdapter {
   async cancel(ref: string): Promise<boolean> {
     const session = await this.attachByRef(ref)
     if (!session) return false
+    if (session.pendingSubmit) {
+      if (session.pendingSubmit.cancelled) return false
+      session.pendingSubmit.cancelled = true
+      session.cancelRequested = true
+      session.state = "cancelled"
+      session.finishedAt = Date.now()
+      return true
+    }
     if (isTerminal(session.state) || session.state === "unknown") return false
     if (!session.activeTurn) return false
     if (typeof session.native.abort !== "function") return false
@@ -1986,6 +2059,7 @@ export class CopilotHarness implements HarnessAdapter {
       }
       case "session.idle": {
         if (replay || !root) { changed = false; break }
+        if (data.aborted === true && session.pendingSubmit) session.pendingSubmit.aborted = true
         if (isTerminal(session.state)) { changed = false; break }
         if (!session.submission) {
           session.state = "unknown"
@@ -2027,6 +2101,7 @@ export class CopilotHarness implements HarnessAdapter {
       }
       case "abort": {
         if (replay || !root) { changed = false; break }
+        if (session.pendingSubmit) session.pendingSubmit.aborted = true
         session.abortObserved = true
         break
       }
