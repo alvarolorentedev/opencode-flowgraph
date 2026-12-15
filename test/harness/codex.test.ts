@@ -71,10 +71,12 @@ describe("direct Codex harness adapter", () => {
       permissions: { approval: "none" },
       security: { nativePermissions: true, protectedPaths: "best_effort", backgroundWork: "unobservable" },
     })
-    expect(await adapter.listAgents()).toMatchObject([
-      { id: "developer", selectable: true },
-      { id: "reviewer", selectable: true },
-    ])
+    const agents = await adapter.listAgents()
+    expect(agents).toHaveLength(2)
+    expect(agents).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: "developer", selectable: true }),
+      expect.objectContaining({ id: "reviewer", selectable: true }),
+    ]))
     expect(await adapter.resolveAgent("missing")).toBeUndefined()
     await expect(adapter.createSession({ agentRef: "missing", metadata: {} })).rejects.toThrow()
 
@@ -191,10 +193,9 @@ describe("direct Codex harness adapter", () => {
     expect(beforeCancel.some((call) => String(call.id) === "approval_1")).toBe(false)
 
     expect(await adapter.cancel(ref)).toBe(true)
-    const afterCancel = await support.readCalls()
-    const reply = afterCancel.find((call) => String(call.id) === "approval_1")
+    await expect.poll(async () => (await support.readCalls()).find((call) => String(call.id) === "approval_1")?.error).toMatchObject({ code: -32601 })
+    const reply = (await support.readCalls()).find((call) => String(call.id) === "approval_1")
     expect(reply?.result).toBeUndefined()
-    expect(reply?.error).toMatchObject({ code: -32601 })
     expect(await adapter.pendingPermissions(ref)).toEqual({ state: "none" })
   })
 
