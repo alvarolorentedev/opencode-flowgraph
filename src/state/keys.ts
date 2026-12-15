@@ -30,6 +30,12 @@ export const StorageKeys = {
   runContext(projectID: string, runID: string): string {
     return `${ROOT}/run-context/${safeSegment(projectID)}/${runID}`
   },
+  runReusePrefix(projectID: string, runID: string): string {
+    return `${ROOT}/run-reuse/${safeSegment(projectID)}/${runID}/`
+  },
+  runReuse(projectID: string, runID: string, stepID: string): string {
+    return `${this.runReusePrefix(projectID, runID)}${stepID}`
+  },
   sessionAssociationsPrefix(projectID: string): string {
     return `${ROOT}/session-associations/${safeSegment(projectID)}/`
   },

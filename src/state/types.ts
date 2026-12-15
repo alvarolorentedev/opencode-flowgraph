@@ -164,7 +164,7 @@ export const ActiveStepSchema = z
     agentID: z.string().min(1).max(128),
     sessionID: z.string().min(1).max(128),
     promptMessageID: z.string().min(1).max(128),
-    phase: z.enum(["prepared", "creating", "session_created", "reusing", "ready", "prompting", "prompted", "completed", "failed", "ambiguous"]),
+    phase: z.enum(["prepared", "creating", "session_created", "ready", "prompting", "prompted", "completed", "failed", "ambiguous"]),
     startedAt: z.number().int().nonnegative(),
     promptedAt: z.number().int().nonnegative().optional(),
     submittingAt: z.number().int().nonnegative().optional(),
@@ -403,6 +403,21 @@ export const RetiredContextSchema = z
   })
   .strict()
 export type RetiredContext = z.infer<typeof RetiredContextSchema>
+
+/**
+ * Sidecar marker for an active step waiting on a shared native session. Kept
+ * out of RunRecord so the persisted run layout stays unchanged.
+ */
+export const ReuseWaitSchema = z
+  .object({
+    schemaVersion: z.literal(1),
+    stepID: z.string().min(1).max(64),
+    sessionID: z.string().min(1).max(128),
+    promptMessageID: z.string().min(1).max(128),
+    at: z.number().int().nonnegative(),
+  })
+  .strict()
+export type ReuseWait = z.infer<typeof ReuseWaitSchema>
 
 export const RunSummarySchema = z
   .object({

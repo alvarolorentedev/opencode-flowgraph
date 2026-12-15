@@ -2,6 +2,7 @@ import { KeyedMutex } from "../util/mutex.js"
 import { StorageKeys } from "./keys.js"
 import {
   RetiredContextSchema,
+  ReuseWaitSchema,
   RunContextSchema,
   RunHarnessSchema,
   RunRecordSchema,
@@ -10,6 +11,7 @@ import {
   ReportRecordSchema,
   normalizeLegacyRun,
   type RetiredContext,
+  type ReuseWait,
   type RunContext,
   type RunHarness,
   type RunRecord,
@@ -108,6 +110,20 @@ export class WorkflowStore {
     const parsed = RunContextSchema.parse(value)
     await this.storage.set(StorageKeys.runContext(projectID, runID), jsonClone(parsed))
     return parsed
+  }
+
+  async getReuseWait(projectID: string, runID: string, stepID: string): Promise<ReuseWait | undefined> {
+    return this.readSchema(StorageKeys.runReuse(projectID, runID, stepID), ReuseWaitSchema)
+  }
+
+  async putReuseWait(projectID: string, runID: string, value: ReuseWait): Promise<ReuseWait> {
+    const parsed = ReuseWaitSchema.parse(value)
+    await this.storage.set(StorageKeys.runReuse(projectID, runID, parsed.stepID), jsonClone(parsed))
+    return parsed
+  }
+
+  async removeReuseWait(projectID: string, runID: string, stepID: string): Promise<void> {
+    await this.storage.remove(StorageKeys.runReuse(projectID, runID, stepID))
   }
 
   async getSessionAssociation(identity: SessionAssociationIdentity): Promise<SessionAssociation | undefined> {

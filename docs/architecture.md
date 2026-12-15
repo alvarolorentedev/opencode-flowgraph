@@ -290,21 +290,26 @@ memory store.
 ## Storage and recovery
 
 `StoragePort` remains a small key/value port. The core uses project-scoped keys and keeps the `v1` layout. Native session associations add
-`v1/session-associations/<projectID>/<scope>/<hash>` and
-`v1/retired-contexts/<projectID>/<hash>`; the latter is a tombstone, not a
-conversation store. The OpenCode plugin keeps its existing storage backend and
-keys; the CLI uses the filesystem port under `.flowgraph/state/`, so CLI state
-and OpenCode runs are intentionally separate.
+`v1/session-associations/<projectID>/<scope>/<hash>`,
+`v1/retired-contexts/<projectID>/<hash>` and
+`v1/run-reuse/<projectID>/<runID>/<stepID>`; the tombstone is not a
+conversation store and the reuse marker holds no transcript. The OpenCode
+plugin keeps its existing storage backend and keys; the CLI uses the filesystem
+port under `.flowgraph/state/`, so CLI state and OpenCode runs are intentionally
+separate.
 
 Harness identity is stored in a separate key:
 
 ```text
 v1/run-harness/<projectID>/<runID> -> { "id": "opencode", "version": "..." }
 v1/run-context/<projectID>/<runID> -> { "schemaVersion": 1, "contextID": "..." }
+v1/run-reuse/<projectID>/<runID>/<stepID> -> { "schemaVersion": 1, "stepID": "...", ... }
 ```
 
 The run-context sidecar carries the opaque task context identity used for
-native session reuse; it stays outside `RunRecord` too.
+native session reuse; it stays outside `RunRecord` too. The run-reuse sidecar
+marks an active step that is waiting on a shared native session, keeping that
+wait outside `RunRecord`; older builds ignore it and do not honor the wait.
 
 Harness identity remains outside `RunRecord`. Newer builds add only optional fields (`UsageEstimate.complete`, `ToolAuditEntry.nativeID`, `StepRecord.turnAccounting`, and `RunRecord.cancel.nativeStopConfirmed`). A newer build reads old records without them and treats completeness as unknown, not complete. Older strict schemas may reject a record written by a newer build because they cannot ignore additive fields; downgrading a store is not supported. Roll back by keeping the newer build or restoring a backup, not by expecting an older FlowGraph version to read new records. A run without a sidecar is a legacy run:
 - OpenCode adopts it (`adoptLegacyRuns: true`).

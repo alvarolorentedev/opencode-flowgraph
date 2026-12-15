@@ -113,6 +113,7 @@ process.stdin.on("data", async () => { await release(); process.exit(0) })
     cleanup() {
       child.kill("SIGKILL")
       void fs.rm(script, { force: true })
+      void fs.rm(`${target}.lock`, { recursive: true, force: true })
     },
   }
 }
@@ -479,6 +480,149 @@ nodes:
       const done = await waitForRun(fixture.store, "prj_1", run.runID, (item) => item.status === "completed")
       expect(done.steps[0]?.sessionID).toMatch(/^sess_node_/)
       expect(fixture.native.prompts).toHaveLength(1)
+    } finally {
+      held?.cleanup()
+      await fixture.stop()
+    }
+  })
+
+  it("reconciles a reserved step against an owned association instead of creating a duplicate", async () => {
+    const fixture = harnessFactory(new MemoryStorage(), () => ({
+      report: { outcome: "done", summary: "done", feedback: "", evidence: [] },
+    }))
+    try {
+      const owner = await createRun(fixture.store, single, { contextID: "task-reconcile" })
+      await fixture.runner.start("prj_1", owner.runID)
+      const ownerDone = await waitForRun(fixture.store, "prj_1", owner.runID, (item) => item.status === "completed")
+      const ownerStep = ownerDone.steps[0]!
+      const sessionID = ownerStep.sessionID
+      // The owning step looks active again, as it does while its run still works.
+      await fixture.store.putStep("prj_1", {
+        ...(await fixture.store.getStep("prj_1", owner.runID, ownerStep.stepID))!, status: "running",
+      })
+
+      const reserved = "sess_reserved_reconcile"
+      const second = await createRun(fixture.store, single, {
+        runID: "run_0000000002_reconcile", requestID: "req-reconcile",
+        contextID: "task-reconcile", nextNode: "developer", runSessionID: null,
+      })
+      const saved = (await fixture.store.getRun("prj_1", second.runID))!
+      await fixture.store.putRun({
+        ...saved,
+        execution: {
+          branches: [{
+            id: "branch-1", workflowID: "sample", nodeID: "developer", calls: [], previous: [],
+            active: {
+              stepID: "step_0001_1", stepIndex: 1, attempt: 1, nodeID: "developer", agentID: "developer",
+              sessionID: reserved, promptMessageID: "msg_reserved", phase: "creating",
+              startedAt: 1_000, resultAttempts: 0,
+            },
+          }],
+          joins: {}, enteredForks: [], nextFork: 1, nextStep: 2,
+        },
+      })
+      await fixture.runner.start("prj_1", second.runID)
+      const blocked = await waitForRun(fixture.store, "prj_1", second.runID, (item) => item.status === "blocked")
+      expect(blocked.blocker?.type).toBe("ambiguous_node")
+      expect(blocked.activeStep?.phase).toBe("prepared")
+      expect(await fixture.store.getReuseWait("prj_1", second.runID, blocked.activeStep!.stepID)).toBeDefined()
+      expect(fixture.native.sessions.has(reserved)).toBe(false)
+      expect(fixture.native.prompts).toHaveLength(1)
+
+      await fixture.store.putStep("prj_1", {
+        ...(await fixture.store.getStep("prj_1", owner.runID, ownerStep.stepID))!, status: "completed",
+      })
+      const done = await waitForRun(fixture.store, "prj_1", second.runID, (item) => item.status === "completed")
+      expect(done.steps[0]!.sessionID).toBe(sessionID)
+    } finally {
+      await fixture.stop()
+    }
+  })
+
+  it("pauses a run whose reuse wait already timed out", async () => {
+    const workflow = `version: 1
+name: sample
+entry: developer
+limits: { max_steps: 4, timeout_seconds: 600, node_timeout_seconds: 1 }
+nodes:
+  developer: { agent: developer, next: complete }
+`
+    const fixture = harnessFactory(new MemoryStorage(), () => ({
+      report: { outcome: "done", summary: "done", feedback: "", evidence: [] },
+    }))
+    try {
+      const run1 = await createRun(fixture.store, workflow, { contextID: "task-pause" })
+      await fixture.runner.start("prj_1", run1.runID)
+      const done1 = await waitForRun(fixture.store, "prj_1", run1.runID, (item) => item.status === "completed")
+      const session = fixture.native.sessions.get(done1.steps[0]!.sessionID)!
+      session.idle = undefined // still active in the run that owns it
+      const run2 = await createRun(fixture.store, workflow, {
+        runID: "run_0000000002_pause", requestID: "req-pause",
+        contextID: "task-pause", nextNode: "developer", runSessionID: null,
+      })
+      await fixture.runner.start("prj_1", run2.runID)
+      await waitForRun(fixture.store, "prj_1", run2.runID, (item) => item.status === "blocked")
+      // The reuse wait exceeds its node budget and becomes a timed-out blocker.
+      fixture.advanceTime(1_500)
+      await new Promise((resolve) => setTimeout(resolve, 30))
+      const current = (await fixture.store.getRun("prj_1", run2.runID))!
+      const pausing = await fixture.runner.pause("prj_1", run2.runID, current.revision, "pause-timeout")
+      expect(pausing.status).toBe("pausing")
+      const paused = await waitForRun(fixture.store, "prj_1", run2.runID, (item) => item.status === "paused", 5_000)
+      expect(paused.activeStep).toBeNull()
+    } finally {
+      await fixture.stop()
+    }
+  })
+
+  it("reuses one association when concurrent reserved-ref runs race past an admission lease", async () => {
+    const fixture = harnessFactory(new MemoryStorage(), () => ({
+      delayMs: 20,
+      report: { outcome: "done", summary: "done", feedback: "", evidence: [] },
+    }), { reserveRefs: true })
+    let held: Awaited<ReturnType<typeof holdAssociationLock>> | undefined
+    try {
+      const identity = {
+        scope: contextScope("task-race"),
+        project: { id: "prj_1", canonical: "/tmp/reuse-project", directory: "/tmp/reuse-project" },
+        harnessID: "fake",
+        workflowID: "sample",
+        callPath: [] as string[],
+        nodeID: "developer",
+        agentID: "developer",
+      }
+      held = await holdAssociationLock("prj_1", `prj_1:${sessionAssociationHash(identity)}`)
+      const first = await createRun(fixture.store, single, {
+        runID: "run_0000000001_race1", requestID: "req-race-1",
+        contextID: "task-race", nextNode: "developer", runSessionID: null,
+      })
+      const second = await createRun(fixture.store, single, {
+        runID: "run_0000000002_race2", requestID: "req-race-2",
+        contextID: "task-race", nextNode: "developer", runSessionID: null,
+      })
+      const runnerA = fixture.newRunner()
+      const runnerB = fixture.newRunner()
+      await Promise.all([
+        runnerA.start("prj_1", first.runID),
+        runnerB.start("prj_1", second.runID),
+      ])
+      await Promise.all([
+        waitForRun(fixture.store, "prj_1", first.runID, (item) => item.activeStep?.phase === "creating"),
+        waitForRun(fixture.store, "prj_1", second.runID, (item) => item.activeStep?.phase === "creating"),
+      ])
+      expect(fixture.native.prompts).toHaveLength(0)
+      expect(Array.from(fixture.native.sessions.values()).filter((session) => session.agent !== undefined)).toHaveLength(0)
+
+      await held.release()
+      held = undefined
+      const [left, right] = await Promise.all([
+        waitForRun(fixture.store, "prj_1", first.runID, (item) => item.status === "completed", 5_000),
+        waitForRun(fixture.store, "prj_1", second.runID, (item) => item.status === "completed", 5_000),
+      ])
+      expect(left.steps[0]!.sessionID).toBe(right.steps[0]!.sessionID)
+      expect(Array.from(fixture.native.sessions.values()).filter((session) => session.agent !== undefined)).toHaveLength(1)
+      expect(fixture.native.prompts).toHaveLength(2)
+      expect(new Set(fixture.native.prompts.map((prompt) => prompt.sessionID)).size).toBe(1)
     } finally {
       held?.cleanup()
       await fixture.stop()

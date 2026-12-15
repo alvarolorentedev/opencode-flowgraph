@@ -60,6 +60,7 @@ export type FakeHarnessOptions = {
   cancelAcceptedWithoutStopping?: boolean
   inspectFails?: boolean
   inspectFailsAfterCancel?: boolean
+  reserveRefs?: boolean
 }
 
 type SessionState = {
@@ -151,9 +152,13 @@ export class FakeHarness implements HarnessAdapter {
     return this.agents.find((agent) => agent.id === agentID)
   }
 
-  async createRunScope(_input: { title: string; metadata: Record<string, string> }) {
-    const id = `sess_run_${++this.counter}`
-    this.sessions.set(id, { id, created: this.tick(), updated: this.now, messages: [] })
+  reserveSessionRef(): string | undefined {
+    return this.options.reserveRefs === true ? `sess_node_reserved_${++this.counter}` : undefined
+  }
+
+  async createRunScope(input: { title: string; metadata: Record<string, string>; ref?: string }) {
+    const id = input.ref ?? `sess_run_${++this.counter}`
+    this.sessions.set(id, { id, created: this.tick(), updated: this.now, messages: [], metadata: input.metadata })
     return { ref: id }
   }
 
@@ -161,9 +166,10 @@ export class FakeHarness implements HarnessAdapter {
     agentRef: string
     title: string
     metadata: Record<string, string>
+    ref?: string
     parent?: string
   }) {
-    const id = `sess_node_${++this.counter}`
+    const id = input.ref ?? `sess_node_${++this.counter}`
     const agent = this.agents.find((candidate) => candidate.id === input.agentRef)
     const model = agent?.model ?? { providerID: "test", id: "model" }
     this.sessions.set(id, {
@@ -177,6 +183,10 @@ export class FakeHarness implements HarnessAdapter {
       metadata: input.metadata,
     })
     return { ref: id }
+  }
+
+  async recoverSession(input: { ref: string; metadata: Record<string, string>; parent?: string }): Promise<"created" | "missing" | "unknown"> {
+    return this.sessions.has(input.ref) ? "created" : "missing"
   }
 
   async resumeSession(input: {
