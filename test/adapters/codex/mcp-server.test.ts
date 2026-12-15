@@ -146,6 +146,25 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
       expect(detail.run.status).toBe("blocked")
       expect(detail.run.objective).toBe(objective)
 
+      const codexGraph = await client.request("tools/call", {
+        name: "flowgraph_graph",
+        arguments: { runID: summary.runID },
+        _meta: meta,
+      })
+      expect(codexGraph._meta).toBeUndefined()
+      expect(codexGraph.structuredContent.appActions).toEqual({
+        pause: false,
+        resume: false,
+        cancel: false,
+        respond: false,
+        permission: false,
+      })
+      expect(codexGraph.structuredContent.readOnly).toBe(false)
+      expect(codexGraph.structuredContent.blockers[0].outcomes).toEqual(["approved"])
+      const codexGraphText = JSON.parse(codexGraph.content[0].text) as Message
+      expect(codexGraphText.diagram).toContain("Approve")
+      expect(codexGraphText.controls.canRespond).toBe(true)
+
       const responded = await client.request("tools/call", {
         name: "flowgraph_respond",
         arguments: { runID: summary.runID },

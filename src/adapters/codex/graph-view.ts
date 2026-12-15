@@ -8,6 +8,9 @@ import { PLUGIN_VERSION } from "../../version.js"
 export const GRAPH_TOOL_NAME = "flowgraph_graph"
 export const GRAPH_RESOURCE_URI = "ui://flowgraph/graph.html"
 export const GRAPH_RESOURCE_MIME = RESOURCE_MIME_TYPE
+export const APP_CONTEXT_META = "flowgraph/appContext"
+export const APP_RESPOND_TOOL_NAME = "flowgraph_app_respond"
+export const APP_PERMISSION_TOOL_NAME = "flowgraph_app_permission"
 
 type Message = Record<string, any>
 
@@ -20,6 +23,7 @@ export type GraphSnapshotNode = {
   join?: string
   state: RunGraphOutput["nodes"][number]["state"]
   routedBack: boolean
+  sessionIDs: string[]
   stepCount: number
 }
 
@@ -27,15 +31,37 @@ export type GraphDiagram =
   | { lines: DiagramLine[]; width: number; height: number }
   | { reason: string }
 
+export type GraphSnapshotBlocker = NonNullable<RunGraphOutput["blockers"]>[number] & {
+  gateID?: string
+}
+
+export type GraphAppActions = {
+  pause: boolean
+  resume: boolean
+  cancel: boolean
+  respond: boolean
+  permission: boolean
+}
+
+export type GraphSnapshotOptions = {
+  blockers?: readonly { type?: string; nodeID?: string; review?: { gateID?: string } }[]
+  appActions?: Partial<GraphAppActions>
+}
+
 export type GraphSnapshot = {
   runID: string
   workflowID: string
   revision: number
   status: RunGraphOutput["status"]
+  runSessionID: string | null
   activeNode: string | null
-  blockers: NonNullable<RunGraphOutput["blockers"]>
+  blockers: GraphSnapshotBlocker[]
   pendingPermissions: RunGraphOutput["pendingPermissions"]
   failure: RunGraphOutput["failure"]
+  controls: RunGraphOutput["controls"]
+  readOnly: boolean
+  harness?: RunGraphOutput["harness"]
+  appActions: GraphAppActions
   nodes: GraphSnapshotNode[]
   edges: RunGraphOutput["edges"]
   mermaid: string
@@ -80,13 +106,29 @@ export function graphToolMeta(surfaces: HostSurfaces): Message | undefined {
   return Object.keys(meta).length > 0 ? meta : undefined
 }
 
-export function graphResultMeta(surfaces: HostSurfaces): Message | undefined {
-  return surfaces.inline
-    ? { ui: { resourceUri: GRAPH_RESOURCE_URI }, "openai/outputTemplate": GRAPH_RESOURCE_URI }
-    : undefined
+export function graphResultMeta(surfaces: HostSurfaces, appContext?: string): Message | undefined {
+  if (!surfaces.inline) return undefined
+  return {
+    ui: { resourceUri: GRAPH_RESOURCE_URI },
+    "openai/outputTemplate": GRAPH_RESOURCE_URI,
+    ...(appContext === undefined ? {} : { [APP_CONTEXT_META]: appContext }),
+  }
 }
 
-export function graphSnapshot(graph: RunGraphOutput): GraphSnapshot {
+function snapshotBlockerGateID(
+  blocker: NonNullable<RunGraphOutput["blockers"]>[number],
+  index: number,
+  detail: GraphSnapshotOptions["blockers"],
+): string | undefined {
+  if (!detail || detail.length === 0) return undefined
+  const candidate = detail[index]
+  const matched = candidate && candidate.type === blocker.type && candidate.nodeID === blocker.nodeID
+    ? candidate
+    : detail.find((item) => item.type === blocker.type && item.nodeID === blocker.nodeID)
+  return matched?.review?.gateID
+}
+
+export function graphSnapshot(graph: RunGraphOutput, options: GraphSnapshotOptions = {}): GraphSnapshot {
   const rendered = renderRunGraphDiagram(graph, { width: 100, maxLines: 80 })
   const diagram: GraphDiagram = "lines" in rendered
     ? { lines: rendered.lines, width: rendered.width, height: rendered.height }
@@ -94,15 +136,31 @@ export function graphSnapshot(graph: RunGraphOutput): GraphSnapshot {
   const diagramText = "lines" in rendered
     ? rendered.lines.map((line) => line.map((span) => span.text).join("")).join("\n")
     : `Graph unavailable: ${rendered.reason}`
+  const actions = options.appActions ?? {}
+  const appActions: GraphAppActions = {
+    pause: actions.pause === true,
+    resume: actions.resume === true,
+    cancel: actions.cancel === true,
+    respond: actions.respond === true,
+    permission: actions.permission === true,
+  }
   return {
     runID: graph.runID,
     workflowID: graph.workflowID,
     revision: graph.revision,
     status: graph.status,
+    runSessionID: graph.runSessionID,
     activeNode: graph.activeNode,
-    blockers: graph.blockers ?? [],
+    blockers: (graph.blockers ?? []).map((blocker, index): GraphSnapshotBlocker => {
+      const gateID = snapshotBlockerGateID(blocker, index, options.blockers)
+      return { ...blocker, ...(gateID === undefined ? {} : { gateID }) }
+    }),
     pendingPermissions: graph.pendingPermissions,
     failure: graph.failure,
+    controls: graph.controls,
+    readOnly: graph.readOnly === true,
+    ...(graph.harness === undefined ? {} : { harness: graph.harness }),
+    appActions,
     nodes: graph.nodes.map((node) => ({
       nodeID: node.nodeID,
       label: node.label,
@@ -112,6 +170,7 @@ export function graphSnapshot(graph: RunGraphOutput): GraphSnapshot {
       ...(node.join === undefined ? {} : { join: node.join }),
       state: node.state,
       routedBack: node.routedBack === true,
+      sessionIDs: node.sessionIDs,
       stepCount: node.stepCount,
     })),
     edges: graph.edges,
@@ -218,6 +277,11 @@ const GRAPH_VIEW_TEMPLATE = String.raw`<!doctype html>
   .blocker strong { display: block; margin-bottom: 2px; }
   .blocker p { margin: 0; color: var(--muted); overflow-wrap: anywhere; }
   .empty { color: var(--muted); padding: 12px; border: 1px dashed var(--border); border-radius: 8px; }
+  .notice { margin-top: 8px; padding: 6px 8px; border-left: 3px solid var(--paused); background: var(--panel); border-radius: 4px; color: var(--muted); overflow-wrap: anywhere; }
+  .notice.failure { border-left-color: var(--failed); }
+  .controls { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+  .actions-row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+  .blocker .hint { margin-top: 4px; color: var(--muted); }
   [hidden] { display: none !important; }
 </style>
 </head>
@@ -229,6 +293,10 @@ const GRAPH_VIEW_TEMPLATE = String.raw`<!doctype html>
   </div>
   <div id="subtitle" class="subtitle">Waiting for workflow data…</div>
   <div id="run-line" class="subtitle"></div>
+  <div id="ownership" class="notice" hidden></div>
+  <div id="fallback" class="notice" hidden></div>
+  <div id="controls" class="controls" hidden></div>
+  <div id="action-error" class="notice failure" hidden></div>
   <div class="actions">
     <button id="zoom-out" type="button" aria-label="Zoom out">&minus;</button>
     <span id="zoom-level" class="zoom-level">100%</span>
@@ -244,6 +312,10 @@ const GRAPH_VIEW_TEMPLATE = String.raw`<!doctype html>
     <summary>Text diagram</summary>
     <pre id="diagram"></pre>
   </details>
+  <details id="identifiers" class="text-view" hidden>
+    <summary>Identifiers</summary>
+    <pre id="identifiers-text"></pre>
+  </details>
   <div id="blockers" class="blockers"></div>
 </main>
 <script>
@@ -253,14 +325,25 @@ const GRAPH_VIEW_TEMPLATE = String.raw`<!doctype html>
   var pinnedRunID = null;
   var terminal = false;
   var currentStatus = "";
-  var tornDown = false;
+  var disposed = false;
   var refreshing = false;
+  var actionBusy = false;
   var timer = null;
   var pending = new Map();
   var nextRequestID = 0;
   var bridgeReady = null;
   var zoom = 1;
   var graphWidth = 0;
+  var currentRevision = null;
+  var lastRenderedRunID = null;
+  var currentPayload = null;
+  var consecutiveErrors = 0;
+  var requestSequence = 0;
+  var appToken = null;
+  var hostCapabilities = {};
+  var serverTools = false;
+  var APP_CONTEXT_META = "flowgraph/appContext";
+  var MAX_ERROR_RETRIES = 3;
   var SVG_NS = "http://www.w3.org/2000/svg";
 
   function post(message) {
@@ -272,6 +355,10 @@ const GRAPH_VIEW_TEMPLATE = String.raw`<!doctype html>
   }
   function rpc(method, params) {
     return new Promise(function (resolve, reject) {
+      if (disposed) {
+        reject(new Error("FlowGraph panel was disposed."));
+        return;
+      }
       var id = ++nextRequestID;
       pending.set(id, { resolve: resolve, reject: reject });
       post({ jsonrpc: "2.0", id: id, method: method, params: params || {} });
@@ -279,9 +366,13 @@ const GRAPH_VIEW_TEMPLATE = String.raw`<!doctype html>
   }
   function element(id) { return document.getElementById(id); }
   function string(value) { return typeof value === "string" ? value : ""; }
-  function stop() {
-    tornDown = true;
+  function hasOwn(value, key) { return Object.prototype.hasOwnProperty.call(value, key); }
+  function dispose() {
+    if (disposed) return;
+    disposed = true;
     if (timer !== null) { clearTimeout(timer); timer = null; }
+    pending.forEach(function (waiter) { waiter.reject(new Error("FlowGraph panel was disposed.")); });
+    pending.clear();
   }
   function contentText(result) {
     if (!result || !Array.isArray(result.content)) return "";
@@ -311,41 +402,78 @@ const GRAPH_VIEW_TEMPLATE = String.raw`<!doctype html>
     }
     return text || fallback;
   }
+  function extractToken(result) {
+    if (!result || typeof result !== "object") return null;
+    var meta = result._meta;
+    if (!meta || typeof meta !== "object" || Array.isArray(meta)) return null;
+    var token = meta[APP_CONTEXT_META];
+    return typeof token === "string" && token.length > 0 ? token : null;
+  }
+  function canRefresh() {
+    return !disposed && serverTools && typeof appToken === "string" && appToken.length > 0 &&
+      typeof runID === "string" && runID.length > 0;
+  }
+  function canPoll() {
+    return canRefresh() && !terminal;
+  }
+  function setActionError(message) {
+    var box = element("action-error");
+    if (!box) return;
+    box.hidden = !message;
+    box.textContent = message || "";
+  }
   function showEmpty(message) {
     runID = null;
     pinnedRunID = null;
     terminal = false;
     currentStatus = "";
+    currentRevision = null;
+    lastRenderedRunID = null;
+    currentPayload = null;
+    consecutiveErrors = 0;
     if (timer !== null) { clearTimeout(timer); timer = null; }
     var status = element("status");
     status.textContent = "idle";
     status.className = "chip";
     element("subtitle").textContent = message || "No FlowGraph run is available.";
     element("run-line").textContent = "";
+    element("ownership").hidden = true;
+    element("ownership").textContent = "";
+    element("fallback").hidden = true;
+    element("fallback").textContent = "";
+    element("controls").textContent = "";
+    element("controls").hidden = true;
+    setActionError("");
     var graph = element("graph");
     graph.hidden = true;
     graph.textContent = "";
     element("text-view").hidden = true;
     element("diagram").textContent = "";
+    element("identifiers").hidden = true;
+    element("identifiers-text").textContent = "";
     var empty = element("empty");
     empty.hidden = false;
-    empty.textContent = "Ask Codex to start a FlowGraph workflow, then reopen this panel.";
+    empty.textContent = "Ask FlowGraph to start a workflow run, then reopen this panel.";
     element("blockers").textContent = "";
     element("refresh").disabled = true;
   }
   function showRefreshError(message) {
+    if (disposed) return;
     var detail = message || "Unable to refresh the FlowGraph run.";
     element("subtitle").textContent = detail;
-    element("run-line").textContent = "";
+    if (pinnedRunID === null) element("run-line").textContent = "";
     var status = element("status");
     status.textContent = "unavailable";
     status.className = "chip failed";
+    element("refresh").disabled = !canRefresh() || refreshing;
     if (pinnedRunID === null) {
       var graph = element("graph");
       graph.hidden = true;
       graph.textContent = "";
       element("text-view").hidden = true;
       element("diagram").textContent = "";
+      element("identifiers").hidden = true;
+      element("identifiers-text").textContent = "";
       var empty = element("empty");
       empty.hidden = false;
       empty.textContent = detail;
@@ -643,18 +771,133 @@ const GRAPH_VIEW_TEMPLATE = String.raw`<!doctype html>
   }
   function activeLabel(payload) {
     var nodes = Array.isArray(payload.nodes) ? payload.nodes : [];
+    var active = [];
     for (var index = 0; index < nodes.length; index++) {
       var node = nodes[index];
-      if (!node || node.nodeID !== payload.activeNode) continue;
+      if (!node || node.state !== "active") continue;
       var label = string(node.label);
       var agent = string(node.agent);
-      return label && agent ? label + " · " + agent : label || agent;
+      var text = label && agent ? label + " · " + agent : label || agent || string(node.nodeID);
+      if (text) active.push(text);
+    }
+    if (active.length > 0) return active.join(", ");
+    for (var activeIndex = 0; activeIndex < nodes.length; activeIndex++) {
+      var candidate = nodes[activeIndex];
+      if (!candidate || candidate.nodeID !== payload.activeNode) continue;
+      var candidateLabel = string(candidate.label);
+      var candidateAgent = string(candidate.agent);
+      return candidateLabel && candidateAgent ? candidateLabel + " · " + candidateAgent : candidateLabel || candidateAgent;
     }
     return string(payload.activeNode);
   }
-  function renderBlockers(blockers, permissions, failure) {
+  function createButton(label, handler) {
+    var button = document.createElement("button");
+    button.type = "button";
+    button.textContent = label;
+    button.addEventListener("click", handler);
+    return button;
+  }
+  function controlAllowed(payload) {
+    if (!canRefresh() || !payload || payload.readOnly === true) return false;
+    return Boolean(payload.appActions && typeof payload.appActions === "object");
+  }
+  function sendControl(name, args) {
+    if (disposed || actionBusy || refreshing || !canRefresh()) return;
+    actionBusy = true;
+    setActionError("");
+    var params = { name: name, arguments: args };
+    params._meta = {};
+    params._meta[APP_CONTEXT_META] = appToken;
+    ensureBridge().then(function () {
+      if (disposed) return null;
+      return rpc("tools/call", params);
+    }).then(function (result) {
+      actionBusy = false;
+      if (disposed || !result) return;
+      if (result.isError === true) {
+        setActionError(errorMessage(result, "The FlowGraph action failed."));
+        return;
+      }
+      return refresh(true);
+    }).catch(function (error) {
+      actionBusy = false;
+      if (disposed) return;
+      setActionError(error && error.message ? String(error.message) : "The FlowGraph action failed.");
+    });
+  }
+  function renderControls(payload) {
+    var container = element("controls");
+    container.textContent = "";
+    var actions = payload.appActions && typeof payload.appActions === "object" ? payload.appActions : {};
+    var controls = payload.controls && typeof payload.controls === "object" ? payload.controls : {};
+    var allowed = controlAllowed(payload);
+    if (allowed && actions.pause === true && controls.canPause === true) {
+      container.appendChild(createButton("Pause", function () {
+        void sendControl("flowgraph_pause", { runID: runID, expectedRevision: currentRevision });
+      }));
+    }
+    if (allowed && actions.resume === true && controls.canResume === true) {
+      container.appendChild(createButton("Resume", function () {
+        void sendControl("flowgraph_resume", { runID: runID, expectedRevision: currentRevision });
+      }));
+    }
+    if (allowed && actions.cancel === true && controls.canCancel === true) {
+      container.appendChild(createButton("Cancel", function () {
+        void sendControl("flowgraph_cancel", { runID: runID, expectedRevision: currentRevision });
+      }));
+    }
+    container.hidden = container.childNodes.length === 0;
+  }
+  function renderPermissionActions(permission) {
+    var requestID = string(permission && permission.requestID);
+    if (!requestID) return null;
+    var row = document.createElement("div");
+    row.className = "actions-row";
+    var payload = currentPayload || {};
+    var actions = payload.appActions && typeof payload.appActions === "object" ? payload.appActions : {};
+    if (controlAllowed(payload) && actions.permission === true) {
+      row.appendChild(createButton("Approve once", function () {
+        void sendControl("flowgraph_app_permission", {
+          runID: runID,
+          expectedRevision: currentRevision,
+          requestID: requestID,
+          decision: "approve-once"
+        });
+      }));
+      row.appendChild(createButton("Reject", function () {
+        void sendControl("flowgraph_app_permission", {
+          runID: runID,
+          expectedRevision: currentRevision,
+          requestID: requestID,
+          decision: "reject"
+        });
+      }));
+    } else {
+      var hint = document.createElement("p");
+      hint.className = "hint";
+      hint.textContent = "Use the chat for one-shot approve-once or reject on this request.";
+      row.appendChild(hint);
+    }
+    return row;
+  }
+  function addDecisionButtons(row, blocker, outcomes) {
+    outcomes.forEach(function (outcome) {
+      row.appendChild(createButton(outcome.replace(/_/g, " "), function () {
+        var args = {
+          runID: runID,
+          expectedRevision: currentRevision,
+          nodeID: blocker.nodeID,
+          outcome: outcome
+        };
+        if (typeof blocker.gateID === "string" && blocker.gateID) args.gateID = blocker.gateID;
+        void sendControl("flowgraph_app_respond", args);
+      }));
+    });
+  }
+  function renderBlockers(payload) {
     var container = element("blockers");
     container.textContent = "";
+    var failure = payload.failure;
     if (failure && typeof failure.message === "string" && failure.message) {
       var failureBox = document.createElement("div");
       failureBox.className = "blocker failure";
@@ -666,7 +909,9 @@ const GRAPH_VIEW_TEMPLATE = String.raw`<!doctype html>
       failureBox.appendChild(failureMessage);
       container.appendChild(failureBox);
     }
-    var items = Array.isArray(blockers) ? blockers : [];
+    var actions = payload.appActions && typeof payload.appActions === "object" ? payload.appActions : {};
+    var controls = payload.controls && typeof payload.controls === "object" ? payload.controls : {};
+    var items = Array.isArray(payload.blockers) ? payload.blockers : [];
     for (var index = 0; index < items.length; index++) {
       var blocker = items[index];
       if (!blocker) continue;
@@ -678,9 +923,39 @@ const GRAPH_VIEW_TEMPLATE = String.raw`<!doctype html>
       message.textContent = string(blocker.message) || "The workflow is waiting for input.";
       box.appendChild(title);
       box.appendChild(message);
+      var outcomes = Array.isArray(blocker.outcomes)
+        ? blocker.outcomes.filter(function (item) { return typeof item === "string"; })
+        : [];
+      if (outcomes.length > 0) {
+        var choices = document.createElement("p");
+        choices.className = "hint";
+        choices.textContent = "Declared outcomes: " + outcomes.join(", ");
+        box.appendChild(choices);
+      }
+      if (typeof blocker.gateID === "string" && blocker.gateID) {
+        var gate = document.createElement("p");
+        gate.className = "hint";
+        gate.textContent = "Gate: " + blocker.gateID;
+        box.appendChild(gate);
+      }
+      if (blocker.type === "human_input") {
+        var canRespond = controlAllowed(payload) && actions.respond === true && controls.canRespond === true &&
+          typeof blocker.nodeID === "string" && outcomes.length > 0;
+        if (canRespond) {
+          var row = document.createElement("div");
+          row.className = "actions-row";
+          addDecisionButtons(row, blocker, outcomes);
+          box.appendChild(row);
+        } else {
+          var humanHint = document.createElement("p");
+          humanHint.className = "hint";
+          humanHint.textContent = "Answer this decision in the chat.";
+          box.appendChild(humanHint);
+        }
+      }
       container.appendChild(box);
     }
-    var waiting = Array.isArray(permissions) ? permissions : [];
+    var waiting = Array.isArray(payload.pendingPermissions) ? payload.pendingPermissions : [];
     for (var permissionIndex = 0; permissionIndex < waiting.length; permissionIndex++) {
       var permission = waiting[permissionIndex];
       if (!permission) continue;
@@ -689,26 +964,110 @@ const GRAPH_VIEW_TEMPLATE = String.raw`<!doctype html>
       var permissionTitle = document.createElement("strong");
       permissionTitle.textContent = "Permission required";
       var permissionMessage = document.createElement("p");
-      var resources = Array.isArray(permission.resources) ? permission.resources.filter(function (item) { return typeof item === "string"; }) : [];
-      permissionMessage.textContent = (string(permission.action) ? string(permission.action) + ": " : "") + (resources.join(", ") || string(permission.message) || "Review the request in Codex.");
+      var resources = Array.isArray(permission.resources)
+        ? permission.resources.filter(function (item) { return typeof item === "string"; })
+        : [];
+      permissionMessage.textContent = (string(permission.action) ? string(permission.action) + ": " : "") +
+        (resources.join(", ") || string(permission.message) || "Review the request.");
       permissionBox.appendChild(permissionTitle);
       permissionBox.appendChild(permissionMessage);
+      var permissionActions = renderPermissionActions(permission);
+      if (permissionActions) permissionBox.appendChild(permissionActions);
       container.appendChild(permissionBox);
     }
   }
+  function renderOwnership(payload) {
+    var node = element("ownership");
+    if (payload.readOnly === true || payload.harness) {
+      node.hidden = false;
+      if (payload.harness && typeof payload.harness.id === "string" && payload.harness.id) {
+        node.textContent = "Read-only: this run belongs to " + payload.harness.id +
+          ". Another FlowGraph controller owns it; controls are disabled here.";
+      } else {
+        node.textContent = "Read-only: another FlowGraph controller owns this run. Controls are disabled here.";
+      }
+    } else {
+      node.hidden = true;
+      node.textContent = "";
+    }
+  }
+  function renderFallback(payload) {
+    var node = element("fallback");
+    var actions = payload.appActions && typeof payload.appActions === "object" ? payload.appActions : {};
+    var hasActions = actions.pause === true || actions.resume === true || actions.cancel === true ||
+      actions.respond === true || actions.permission === true;
+    var text = "";
+    if (!serverTools) {
+      text = "This client cannot proxy panel tool calls. Use the chat to pause, resume, cancel, answer human decisions, or respond to permissions. The text diagram remains available.";
+    } else if (typeof appToken !== "string" || appToken.length === 0) {
+      text = "Live refresh and controls are unavailable without the panel context from flowgraph_graph. Use the chat to pause, resume, cancel, answer human decisions, or respond to permissions.";
+    } else if (payload.readOnly === true) {
+      text = "Read-only view. Use the conversation that owns this run to pause, resume, cancel, answer human decisions, or respond to permissions.";
+    } else if (!hasActions) {
+      text = "Panel controls are unavailable in this client. Use the chat to pause, resume, cancel, answer human decisions, or respond to permissions.";
+    }
+    node.hidden = !text;
+    node.textContent = text;
+  }
+  function renderIdentifiers(payload) {
+    var lines = [];
+    if (typeof payload.runID === "string" && payload.runID) lines.push("Run ID: " + payload.runID);
+    if (typeof payload.runSessionID === "string" && payload.runSessionID) lines.push("Run session: " + payload.runSessionID);
+    if (payload.harness && typeof payload.harness === "object") {
+      var harnessID = string(payload.harness.id);
+      var harnessVersion = string(payload.harness.version);
+      if (harnessID) lines.push("Harness: " + harnessID + (harnessVersion ? " " + harnessVersion : ""));
+    }
+    var nodes = Array.isArray(payload.nodes) ? payload.nodes : [];
+    for (var nodeIndex = 0; nodeIndex < nodes.length; nodeIndex++) {
+      var node = nodes[nodeIndex];
+      if (!node || typeof node.nodeID !== "string") continue;
+      var sessionIDs = Array.isArray(node.sessionIDs)
+        ? node.sessionIDs.filter(function (item) { return typeof item === "string"; })
+        : [];
+      if (sessionIDs.length > 0) lines.push("Node " + node.nodeID + " sessions: " + sessionIDs.join(", "));
+    }
+    var blockers = Array.isArray(payload.blockers) ? payload.blockers : [];
+    for (var blockerIndex = 0; blockerIndex < blockers.length; blockerIndex++) {
+      var blocker = blockers[blockerIndex];
+      if (!blocker || typeof blocker.gateID !== "string" || !blocker.gateID) continue;
+      lines.push("Human gate " + (blocker.nodeID ? blocker.nodeID + " " : "") + ": " + blocker.gateID);
+    }
+    var permissions = Array.isArray(payload.pendingPermissions) ? payload.pendingPermissions : [];
+    for (var permissionIndex = 0; permissionIndex < permissions.length; permissionIndex++) {
+      var permission = permissions[permissionIndex];
+      if (!permission || typeof permission.requestID !== "string" || !permission.requestID) continue;
+      lines.push("Permission request: " + permission.requestID);
+    }
+    var box = element("identifiers");
+    var pre = element("identifiers-text");
+    pre.textContent = lines.join("\n");
+    box.hidden = lines.length === 0;
+  }
   function render(payload) {
-    if (!payload || typeof payload !== "object") return;
+    if (!payload || typeof payload !== "object") return false;
     if (payload.empty === true) {
-      if (pinnedRunID === null) showEmpty(string(payload.message));
-      return;
+      if (pinnedRunID === null) {
+        showEmpty(string(payload.message));
+        return true;
+      }
+      return false;
     }
     if (typeof payload.runID === "string" && payload.runID) {
       if (pinnedRunID === null) pinnedRunID = payload.runID;
-      if (payload.runID !== pinnedRunID) return;
+      if (payload.runID !== pinnedRunID) return false;
       runID = pinnedRunID;
     }
+    var payloadRevision = typeof payload.revision === "number" ? payload.revision : null;
+    if (lastRenderedRunID === pinnedRunID && payloadRevision !== null && currentRevision !== null &&
+        payloadRevision < currentRevision) return false;
+    if (payloadRevision !== null) currentRevision = payloadRevision;
+    lastRenderedRunID = pinnedRunID;
     terminal = payload.terminal === true;
     currentStatus = string(payload.status) || "unknown";
+    consecutiveErrors = 0;
+    currentPayload = payload;
+    setActionError("");
     var chip = element("status");
     chip.textContent = currentStatus;
     chip.className = "chip " + currentStatus;
@@ -720,67 +1079,139 @@ const GRAPH_VIEW_TEMPLATE = String.raw`<!doctype html>
     }
     var header = "Workflow " + workflow + " · " + currentStatus;
     if (nodeList.length > 0) header += " · " + completed + "/" + nodeList.length + " nodes";
-    if (payload.activeNode) header += " · active: " + activeLabel(payload);
+    var active = activeLabel(payload);
+    if (active) header += " · active: " + active;
     element("subtitle").textContent = header;
     element("run-line").textContent = runID
       ? "Run " + runID + " · revision " + (payload.revision === undefined ? "unknown" : payload.revision)
       : "";
     element("empty").hidden = true;
     element("graph").hidden = false;
-    element("refresh").disabled = false;
+    element("refresh").disabled = refreshing || !canRefresh();
+    renderControls(payload);
     renderGraph(payload);
-    renderBlockers(payload.blockers, payload.pendingPermissions, payload.failure);
+    renderBlockers(payload);
+    renderOwnership(payload);
+    renderFallback(payload);
+    renderIdentifiers(payload);
     if (terminal && timer !== null) { clearTimeout(timer); timer = null; }
+    return true;
   }
-  function schedule() {
+  function schedule(delay) {
     if (timer !== null) { clearTimeout(timer); timer = null; }
-    if (tornDown || terminal || !runID || document.visibilityState === "hidden") return;
-    var delay = currentStatus === "blocked" || currentStatus === "paused" ? 5000 : 3000;
-    timer = setTimeout(refresh, delay);
+    if (disposed || terminal || !runID || !canPoll() || document.visibilityState === "hidden") return;
+    if (consecutiveErrors > MAX_ERROR_RETRIES) return;
+    var wait = delay;
+    if (wait === undefined) {
+      if (consecutiveErrors > 0) wait = Math.min(5000, 1000 * Math.pow(2, consecutiveErrors - 1));
+      else wait = currentStatus === "blocked" || currentStatus === "paused" ? 5000 : 3000;
+    }
+    timer = setTimeout(function () {
+      timer = null;
+      void refresh(false);
+    }, wait);
+  }
+  function handleFailure(message) {
+    if (disposed) return;
+    consecutiveErrors += 1;
+    showRefreshError(message);
+    if (consecutiveErrors <= MAX_ERROR_RETRIES) schedule();
   }
   function handleResult(result) {
+    if (disposed) return;
+    var token = extractToken(result);
+    if (token !== null) appToken = token;
     if (result && result.isError === true) {
-      showRefreshError(errorMessage(result, "Unable to load the FlowGraph run."));
+      handleFailure(errorMessage(result, "Unable to load the FlowGraph run."));
       return;
     }
     var payload = structured(result);
     if (!payload) {
-      showRefreshError("FlowGraph returned no workflow data.");
+      handleFailure("FlowGraph returned no workflow data.");
       return;
     }
-    render(payload);
-    schedule();
+    if (render(payload)) {
+      if (bridgeReady === null) ensureBridge().catch(function () {});
+      schedule();
+    }
   }
-  async function refresh() {
-    if (tornDown || refreshing || !runID) return;
+  async function refresh(manual) {
+    if (disposed || refreshing || !runID || !canRefresh()) return;
     if (timer !== null) { clearTimeout(timer); timer = null; }
+    if (manual === true) consecutiveErrors = 0;
     refreshing = true;
+    var sequence = ++requestSequence;
     element("refresh").disabled = true;
     try {
-      await bridgeReady;
-      var result = await rpc("tools/call", { name: "flowgraph_status", arguments: { runID: runID } });
+      await ensureBridge();
+      if (disposed || sequence !== requestSequence) return;
+      var params = { name: "flowgraph_status", arguments: { runID: runID } };
+      params._meta = {};
+      params._meta[APP_CONTEXT_META] = appToken;
+      var result = await rpc("tools/call", params);
+      if (disposed || sequence !== requestSequence) return;
       handleResult(result);
     } catch (error) {
-      showRefreshError(error && error.message ? String(error.message) : "Unable to refresh the FlowGraph run.");
+      if (!disposed && sequence === requestSequence) {
+        handleFailure(error && error.message ? String(error.message) : "Unable to refresh the FlowGraph run.");
+      }
     } finally {
-      refreshing = false;
-      element("refresh").disabled = false;
+      if (!disposed) {
+        refreshing = false;
+        element("refresh").disabled = !canRefresh();
+      }
     }
+  }
+  function captureCapabilities(result) {
+    var capabilities = result && result.hostCapabilities && typeof result.hostCapabilities === "object"
+      ? result.hostCapabilities
+      : {};
+    hostCapabilities = capabilities;
+    serverTools = Boolean(capabilities.serverTools);
   }
   function initialize() {
     return rpc("ui/initialize", {
       appInfo: { name: "flowgraph-graph", version: "__VERSION__" },
       appCapabilities: {},
       protocolVersion: "2026-01-26"
-    }).then(function () {
+    }).then(function (result) {
+      if (disposed) return result;
+      captureCapabilities(result);
       notify("ui/notifications/initialized", {});
+      if (currentPayload) render(currentPayload);
+      if (runID !== null && !terminal) schedule();
+      return result;
     });
+  }
+  function ensureBridge() {
+    if (bridgeReady === null) {
+      bridgeReady = initialize();
+      bridgeReady.catch(function (error) {
+        bridgeReady = null;
+        if (!disposed) showRefreshError("FlowGraph panel initialization failed: " + (error && error.message ? error.message : "unknown error"));
+      });
+    }
+    return bridgeReady;
   }
 
   window.addEventListener("message", function (event) {
     if (event.source !== window.parent) return;
     var message = event.data;
     if (!message || message.jsonrpc !== "2.0") return;
+    if (message.method === "ui/resource-teardown") {
+      dispose();
+      post({ jsonrpc: "2.0", id: message.id, result: {} });
+      return;
+    }
+    if (message.method === "ui/notifications/request-teardown") {
+      dispose();
+      return;
+    }
+    if (disposed) return;
+    if (typeof message.id === "number" && typeof message.method === "string") {
+      post({ jsonrpc: "2.0", id: message.id, error: { code: -32601, message: "Method not found" } });
+      return;
+    }
     if (typeof message.id === "number") {
       var waiter = pending.get(message.id);
       if (!waiter) return;
@@ -792,18 +1223,24 @@ const GRAPH_VIEW_TEMPLATE = String.raw`<!doctype html>
     if (message.method === "ui/notifications/tool-result") handleResult(message.params);
   });
   document.addEventListener("visibilitychange", function () {
-    if (document.visibilityState === "visible") schedule();
-    else if (timer !== null) { clearTimeout(timer); timer = null; }
+    if (disposed) return;
+    if (document.visibilityState === "visible") {
+      consecutiveErrors = 0;
+      schedule();
+    } else if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+    }
   });
-  window.addEventListener("pagehide", stop);
-  element("refresh").addEventListener("click", function () { void refresh(); });
+  window.addEventListener("pagehide", dispose);
+  element("refresh").addEventListener("click", function () {
+    consecutiveErrors = 0;
+    void refresh(true);
+  });
   element("zoom-out").addEventListener("click", function () { zoom = Math.max(0.5, Math.round((zoom - 0.1) * 10) / 10); applyZoom(); });
   element("zoom-in").addEventListener("click", function () { zoom = Math.min(2, Math.round((zoom + 0.1) * 10) / 10); applyZoom(); });
   element("zoom-reset").addEventListener("click", function () { zoom = 1; applyZoom(); });
-  bridgeReady = initialize();
-  bridgeReady.catch(function (error) {
-    showRefreshError("FlowGraph panel initialization failed: " + (error && error.message ? error.message : "unknown error"));
-  });
+  ensureBridge();
 })();
 </script>
 </body>

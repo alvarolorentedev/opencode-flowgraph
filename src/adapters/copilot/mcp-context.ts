@@ -69,12 +69,16 @@ function normalizeWorkspaceValue(value: unknown, label: string): string {
   return candidates[0]!
 }
 
-export function copilotWorkspaceFromToolParams(params: unknown, args: Message = {}): string {
+export function assertNoWorkspaceArguments(args: Message = {}): void {
   for (const key of Object.keys(args)) {
     if (FORBIDDEN_ARG_KEYS.has(key)) {
       throw new Error(`FlowGraph does not accept a model-supplied workspace argument (${key}); use the open project workspace.`)
     }
   }
+}
+
+export function copilotWorkspaceFromToolParams(params: unknown, args: Message = {}): string {
+  assertNoWorkspaceArguments(args)
   const request = record(params)
   if (request && hasOwn(request, "roots")) {
     throw new Error("FlowGraph does not trust generic MCP roots; use the host-attested open project workspace.")

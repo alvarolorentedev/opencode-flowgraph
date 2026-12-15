@@ -56,7 +56,9 @@ src/
     app-server.ts          App-server process transport
     harness.ts             Workflow result/correction wrapper over native.ts
     mcp-server.ts          Codex MCP plugin composition
-    graph-view.ts          Read-only MCP Apps graph UI
+    graph-view.ts          Shared MCP Apps graph UI (read-only on Codex; negotiated controls on Copilot)
+  adapters/mcp/            Shared MCP server composition for Codex and Copilot
+    server.ts              Tool/resource registration, app-context tokens, and host capability gating
   adapters/copilot/        GitHub Copilot SDK adapter (lazy SDK loader)
     sdk.ts                 Dynamic import boundary for @github/copilot-sdk
     profiles.ts            Native Markdown profile discovery/mapping
