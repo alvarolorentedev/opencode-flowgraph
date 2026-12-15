@@ -245,8 +245,6 @@ export const RunRecordSchema = z
     workflowID: z.string().min(1).max(64),
     requestID: z.string().min(1).max(128),
     requestHash: z.string().length(64),
-    /** Opaque caller-supplied task context identity. Never logged, prompted, or emitted. */
-    contextID: z.string().min(1).max(128).optional(),
 
     project: ProjectIdentitySchema,
     workflowHash: z.string().length(64),
@@ -364,6 +362,18 @@ export const RunHarnessSchema = z
   })
   .strict()
 export type RunHarness = z.infer<typeof RunHarnessSchema>
+
+/**
+ * Sidecar for the opaque task context identity. Kept out of RunRecord so an
+ * older binary with a strict RunRecord schema can still read the run.
+ */
+export const RunContextSchema = z
+  .object({
+    schemaVersion: z.literal(1),
+    contextID: z.string().min(1).max(128),
+  })
+  .strict()
+export type RunContext = z.infer<typeof RunContextSchema>
 
 export const SessionAssociationSchema = z
   .object({

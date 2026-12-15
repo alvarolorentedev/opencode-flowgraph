@@ -271,6 +271,7 @@ export class WorkflowService {
     }
     const prior = await findExisting()
     if (prior) {
+      await this.ensureRunContext(prior, contextID)
       await this.startExisting(prior)
       return summaryOf(prior)
     }
@@ -295,7 +296,6 @@ export class WorkflowService {
         workflowID,
         requestID,
         requestHash,
-        ...(contextID === undefined ? {} : { contextID }),
         project: this.project,
         workflowHash: workflow.hash,
         workflowSnapshot: definition,
@@ -341,13 +341,25 @@ export class WorkflowService {
         await this.store.removeRunHarness(projectID, runID).catch(() => undefined)
         throw error
       })
+      if (contextID !== undefined) {
+        await this.store.putRunContext(projectID, runID, { schemaVersion: 1, contextID })
+      }
       await this.store.setIdempotency(projectID, idemHash, runID)
       return { run: created, existing: false }
     })
 
-    if (existing) await this.startExisting(created)
-    else await this.runner.start(projectID, created.runID)
+    if (existing) {
+      await this.ensureRunContext(created, contextID)
+      await this.startExisting(created)
+    } else await this.runner.start(projectID, created.runID)
     return summaryOf(created)
+  }
+
+  /** Repairs a run admitted just before a crash between the run write and its context sidecar. */
+  private async ensureRunContext(run: RunRecord, contextID: string | undefined): Promise<void> {
+    if (contextID === undefined) return
+    if (await this.store.getRunContext(run.project.id, run.runID) !== undefined) return
+    await this.store.putRunContext(run.project.id, run.runID, { schemaVersion: 1, contextID })
   }
 
   private async startExisting(run: RunRecord): Promise<void> {

@@ -299,7 +299,11 @@ Harness identity is stored in a separate key:
 
 ```text
 v1/run-harness/<projectID>/<runID> -> { "id": "opencode", "version": "..." }
+v1/run-context/<projectID>/<runID> -> { "schemaVersion": 1, "contextID": "..." }
 ```
+
+The run-context sidecar carries the opaque task context identity used for
+native session reuse; it stays outside `RunRecord` too.
 
 Harness identity remains outside `RunRecord`. Newer builds add only optional fields (`UsageEstimate.complete`, `ToolAuditEntry.nativeID`, `StepRecord.turnAccounting`, and `RunRecord.cancel.nativeStopConfirmed`). A newer build reads old records without them and treats completeness as unknown, not complete. Older strict schemas may reject a record written by a newer build because they cannot ignore additive fields; downgrading a store is not supported. Roll back by keeping the newer build or restoring a backup, not by expecting an older FlowGraph version to read new records. A run without a sidecar is a legacy run:
 - OpenCode adopts it (`adoptLegacyRuns: true`).

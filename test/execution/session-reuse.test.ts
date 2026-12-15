@@ -7,7 +7,7 @@ import { FakeHarness, type Behavior, type FakeHarnessOptions } from "../fixtures
 import { MemoryStorage, makeRunRecord, source, waitForRun } from "../fixtures/memory.js"
 import { parseWorkflowSource } from "../../src/workflow/loader.js"
 import type { RunRecord } from "../../src/state/types.js"
-import { contextHash } from "../../src/state/associations.js"
+import { contextHash, contextScope, sessionAssociationHash } from "../../src/state/associations.js"
 
 const single = `version: 1
 name: sample
@@ -57,10 +57,10 @@ function harnessFactory(
 async function createRun(
   store: WorkflowStore,
   workflowSource = source,
-  overrides: Partial<RunRecord> = {},
+  { contextID, ...overrides }: Partial<RunRecord> & { contextID?: string } = {},
 ): Promise<RunRecord> {
   const workflow = parseWorkflowSource(workflowSource, { workflowID: "sample" }).workflow!
-  return store.createRun(makeRunRecord({
+  const run = await store.createRun(makeRunRecord({
     project: { id: "prj_1", canonical: "/tmp/reuse-project", directory: "/tmp/reuse-project" },
     workflowSnapshot: workflow,
     maxSteps: workflow.limits.max_steps,
@@ -68,6 +68,8 @@ async function createRun(
     runSessionID: null,
     ...overrides,
   }))
+  if (contextID !== undefined) await store.putRunContext(run.project.id, run.runID, { schemaVersion: 1, contextID })
+  return run
 }
 
 describe("native session reuse", () => {
@@ -262,6 +264,72 @@ nodes:
       expect(left.steps[0]!.sessionID).toBe(right.steps[0]!.sessionID)
       expect(fixture.native.prompts).toHaveLength(2)
       expect(new Set(fixture.native.prompts.map((prompt) => prompt.promptMessageID)).size).toBe(2)
+    } finally {
+      await fixture.stop()
+    }
+  })
+
+  it("never interrupts or inspects an unowned session while reuse is unconfirmed", async () => {
+    const fixture = harnessFactory(new MemoryStorage(), () => ({
+      report: { outcome: "done", summary: "done", feedback: "", evidence: [] },
+    }))
+    try {
+      const run1 = await createRun(fixture.store, single, { contextID: "task-blocked" })
+      await fixture.runner.start("prj_1", run1.runID)
+      const done1 = await waitForRun(fixture.store, "prj_1", run1.runID, (item) => item.status === "completed")
+      const sessionID = done1.steps[0]!.sessionID
+      const session = fixture.native.sessions.get(sessionID)!
+      session.idle = undefined // still active in the run that owns it
+      const run2 = await createRun(fixture.store, single, {
+        runID: "run_0000000002_blocked", contextID: "task-blocked", nextNode: "developer", runSessionID: null,
+      })
+      await fixture.runner.start("prj_1", run2.runID)
+      const blocked = await waitForRun(fixture.store, "prj_1", run2.runID, (item) => item.status === "blocked")
+      expect(blocked.blocker?.type).toBe("ambiguous_node")
+      const prompts = fixture.native.prompts.length
+
+      await fixture.runner.cancel("prj_1", run2.runID, blocked.revision, "cancel-reusing")
+
+      expect(fixture.native.cancelled).not.toContain(sessionID)
+      expect(fixture.native.sessions.has(sessionID)).toBe(true)
+      expect(fixture.native.prompts).toHaveLength(prompts)
+    } finally {
+      await fixture.stop()
+    }
+  })
+
+  it("serializes admission across processes with the host-local association lock", async () => {
+    const fixture = harnessFactory(new MemoryStorage(), () => ({
+      report: { outcome: "done", summary: "done", feedback: "", evidence: [] },
+    }))
+    try {
+      const run1 = await createRun(fixture.store, single, { contextID: "task-lease" })
+      await fixture.runner.start("prj_1", run1.runID)
+      const done1 = await waitForRun(fixture.store, "prj_1", run1.runID, (item) => item.status === "completed")
+      const identity = {
+        scope: contextScope("task-lease"),
+        project: { id: "prj_1", canonical: "/tmp/reuse-project", directory: "/tmp/reuse-project" },
+        harnessID: "fake",
+        workflowID: "sample",
+        callPath: [] as string[],
+        nodeID: "developer",
+        agentID: "developer",
+      }
+      // A second lock manager stands in for another process.
+      const held = await new RunLockManager().acquire("prj_1", "/tmp/reuse-project",
+        `session-admission:prj_1:${sessionAssociationHash(identity)}`)
+      const run2 = await createRun(fixture.store, single, {
+        runID: "run_0000000002_lease", contextID: "task-lease", nextNode: "developer", runSessionID: null,
+      })
+      try {
+        await fixture.runner.start("prj_1", run2.runID)
+        const blocked = await waitForRun(fixture.store, "prj_1", run2.runID, (item) => item.status === "blocked")
+        expect(blocked.blocker?.type).toBe("ambiguous_node")
+      } finally {
+        await held.release()
+      }
+      const done2 = await waitForRun(fixture.store, "prj_1", run2.runID, (item) => item.status === "completed")
+      expect(done2.steps[0]!.sessionID).toBe(done1.steps[0]!.sessionID)
     } finally {
       await fixture.stop()
     }

@@ -276,7 +276,7 @@ nodes:
 `, null)
     const first = await service.startRun("single", "implement it", "ctx-request", { contextID: "task-alpha" })
     const done = await waitForRun(store, "prj_1", first.runID, (run) => run.status === "completed")
-    expect(done.contextID).toBe("task-alpha")
+    expect(await store.getRunContext("prj_1", first.runID)).toEqual({ schemaVersion: 1, contextID: "task-alpha" })
     expect(native.prompts[0]!.text).not.toContain("task-alpha")
     await expect(service.startRun("single", "implement it", "ctx-request", { contextID: "task-beta" }))
       .rejects.toBeInstanceOf(IdempotencyConflictError)

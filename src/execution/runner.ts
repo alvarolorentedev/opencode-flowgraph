@@ -664,9 +664,10 @@ export class WorkflowRunner {
 
   private async associationContext(run: RunRecord, branch: Branch, active: ActiveStep) {
     let scope = runScope(run.runID)
-    if (run.contextID !== undefined) {
-      const hash = contextHash(run.contextID)
-      if (!(await this.store.isContextRetired(run.project.id, hash))) scope = contextScope(run.contextID)
+    const contextID = (await this.store.getRunContext(run.project.id, run.runID))?.contextID
+    if (contextID !== undefined) {
+      const hash = contextHash(contextID)
+      if (!(await this.store.isContextRetired(run.project.id, hash))) scope = contextScope(contextID)
     }
     const identity: SessionAssociationIdentity = {
       scope,
@@ -776,6 +777,19 @@ export class WorkflowRunner {
     })
   }
 
+  /**
+   * Host-local lock for one association, so two processes cannot both resume the
+   * same native session. The in-process mutex alone only serializes one process.
+   */
+  private async admissionLease(run: RunRecord, lockKey: string): Promise<RunLock | undefined> {
+    try {
+      return await this.deps.locks.acquire(run.project.id, run.project.canonical, `session-admission:${lockKey}`)
+    } catch (error) {
+      if (error instanceof RunOwnershipError) return undefined
+      throw error
+    }
+  }
+
   private async createNodeSession(run: RunRecord, branch: Branch, active: ActiveStep, reconcile: boolean): Promise<RunRecord> {
     const context = await this.associationContext(run, branch, active)
     const canReuse = this.harness.capabilities.sessions.reuse === true && typeof this.harness.resumeSession === "function"
@@ -787,37 +801,50 @@ export class WorkflowRunner {
       const parent = run.runSessionID === null ? undefined : run.runSessionID
 
       if (!reconcile && canReuse) {
-        const association = await this.store.getSessionAssociation(context.identity)
-        if (association) {
-          const eligibility = await this.associationEligibility(run, association)
-          if (eligibility === "active" || eligibility === "unknown") {
-            const blocked: ActiveStep = { ...active, sessionID: association.sessionRef, phase: "reusing" }
-            return { run: await this.blockReuse(run, branch, blocked, eligibility), proceed: false as const }
+        const known = await this.store.getSessionAssociation(context.identity)
+        if (known) {
+          const lease = await this.admissionLease(run, context.lockKey)
+          if (lease === undefined) {
+            const blocked: ActiveStep = { ...active, sessionID: known.sessionRef, phase: "reusing" }
+            return { run: await this.blockReuse(run, branch, blocked, "active"), proceed: false as const }
           }
-          if (eligibility === "eligible") {
-            const state: SessionReuseState = await this.native("resume session", association.sessionRef, () =>
-              this.harness.resumeSession!({
-                ref: association.sessionRef,
-                agentRef: active.agentID,
-                metadata,
-                ...(parent === undefined ? {} : { parent }),
-              }),
-            ).catch(() => "unknown" as const)
-            if (state === "reusable") {
-              const reused: ActiveStep = { ...active, sessionID: association.sessionRef, phase: "ready", startedAt: this.now() }
-              const updated = await this.activateStep(run, branch, reused)
-              await this.writeAssociationClaim(
-                updated, context.identity, reused, reused.sessionID, context.continuityKey, association,
-              )
-              await this.store.putStep(updated.project.id, stepRecord(updated, reused))
-              return { run: updated, proceed: true as const, active: reused }
+          try {
+            // Re-read under the lease: a concurrent process may have claimed it.
+            const association = await this.store.getSessionAssociation(context.identity)
+            if (association) {
+              const eligibility = await this.associationEligibility(run, association)
+              if (eligibility === "active" || eligibility === "unknown") {
+                const blocked: ActiveStep = { ...active, sessionID: association.sessionRef, phase: "reusing" }
+                return { run: await this.blockReuse(run, branch, blocked, eligibility), proceed: false as const }
+              }
+              if (eligibility === "eligible") {
+                const state: SessionReuseState = await this.native("resume session", association.sessionRef, () =>
+                  this.harness.resumeSession!({
+                    ref: association.sessionRef,
+                    agentRef: active.agentID,
+                    metadata,
+                    ...(parent === undefined ? {} : { parent }),
+                  }),
+                ).catch(() => "unknown" as const)
+                if (state === "reusable") {
+                  const reused: ActiveStep = { ...active, sessionID: association.sessionRef, phase: "ready", startedAt: this.now() }
+                  const updated = await this.activateStep(run, branch, reused)
+                  await this.writeAssociationClaim(
+                    updated, context.identity, reused, reused.sessionID, context.continuityKey, association,
+                  )
+                  await this.store.putStep(updated.project.id, stepRecord(updated, reused))
+                  return { run: updated, proceed: true as const, active: reused }
+                }
+                if (state === "active" || state === "unknown") {
+                  const blocked: ActiveStep = { ...active, sessionID: association.sessionRef, phase: "reusing" }
+                  return { run: await this.blockReuse(run, branch, blocked, state), proceed: false as const }
+                }
+                // missing / incompatible: fall through to a fresh session with handover context.
+                // (No failure: the association is replaced with the new session below.)
+              }
             }
-            if (state === "active" || state === "unknown") {
-              const blocked: ActiveStep = { ...active, sessionID: association.sessionRef, phase: "reusing" }
-              return { run: await this.blockReuse(run, branch, blocked, state), proceed: false as const }
-            }
-            // missing / incompatible: fall through to a fresh session with handover context.
-            // (No failure: the association is replaced with the new session below.)
+          } finally {
+            await lease.release()
           }
         }
       }
@@ -1188,7 +1215,7 @@ export class WorkflowRunner {
       projectCheckpoint(draft, this.now())
     })
     if (run.status === "pausing" && active.resultAttempts === 0 &&
-        (observation.type === "create" || observation.type === "unadmitted")) {
+        (observation.type === "create" || observation.type === "reuse" || observation.type === "unadmitted")) {
       const step = await this.store.getStep(projectID, run.runID, active.stepID)
       if (step) await this.store.putStep(projectID, { ...step, status: "abandoned", completedAt: this.now() })
       this.invocations.unregister(active.sessionID, active.promptMessageID)
@@ -1488,13 +1515,17 @@ export class WorkflowRunner {
   private async cleanup(run: RunRecord): Promise<RunRecord> {
     const active = activeSteps(run)
     if (active.length === 0 && !run.execution?.branches.length) return run
-    const request = new Set(active.filter((step) => step.stopRequestedAt === undefined).map((step) => step.stepID))
+    // While reuse is unconfirmed, the referenced native session belongs to another
+    // run: never inspect or interrupt it from this run's cleanup.
+    const request = new Set(active.filter((step) => step.phase !== "reusing" && step.stopRequestedAt === undefined)
+      .map((step) => step.stepID))
     if (request.size > 0) run = await this.update(run, (draft) => {
       for (const step of activeSteps(draft)) {
         if (request.has(step.stepID)) step.stopRequestedAt = this.now()
       }
     })
     const stopped = await Promise.all(active.map(async (step) => {
+      if (step.phase === "reusing") return { accepted: false, observation: undefined, confirmed: true }
       const before = await this.inspect(step)
       const accepted = request.has(step.stepID) && !isStopped(before) ?
         await this.interrupt(step.sessionID).catch(() => false) : false
@@ -1520,7 +1551,13 @@ export class WorkflowRunner {
       const merged = stepRecord(run, step, observation, existing)
       let blocker: Blocker | undefined
       let record: StepRecord
-      if (completed) {
+      if (step.phase === "reusing") {
+        // No native work was submitted for this step, so there is nothing to stop
+        // and nothing to account: just retire the placeholder.
+        record = existing !== undefined && existing.status !== "running"
+          ? mergeAccounting(existing, observation)
+          : { ...merged, status: "abandoned", completedAt: this.now() }
+      } else if (completed) {
         // Completion may race cancellation. Persist the canonical report but
         // never advance the cancelled/failed graph.
         record = {
@@ -1708,7 +1745,10 @@ export class WorkflowRunner {
       }
       if (runner.now() >= run.startedAt + MAX_WALL_TIME_MS) return runner.fail(run, checkRunDeadline(run, runner.now())!)
       const active = activeSteps(run)
-      const permissionStates = await Promise.all(active.map((step) => runner.permissions(step.sessionID)))
+      // A step waiting on reuse does not own its referenced native session, so it
+      // has no permissions of its own to query or surface.
+      const permissionStates = await Promise.all(active.map((step) =>
+        step.phase === "reusing" ? Promise.resolve({ state: "none" as const }) : runner.permissions(step.sessionID)))
       const permissions = Array.from(new Map(
         permissionStates.flatMap((state, index) => {
           if (state.state === "pending") return state.items
@@ -1737,10 +1777,13 @@ export class WorkflowRunner {
         throw new NotResumableError("the run is waiting for a human decision; answer the human step instead")
       }
       const ambiguous = execution.branches.filter((branch) => branch.active &&
+        branch.active.phase !== "reusing" &&
         branch.blocker?.type !== "recovery" &&
         (branch.active.phase === "ambiguous" ||
           (branch.blocker && branch.blocker.type !== "permission") ||
           unknownPermissionSteps.has(branch.active.stepID)))
+      // Reuse waits are re-evaluated by the run loop; resume only clears the wait.
+      const reusing = execution.branches.filter((branch) => branch.active?.phase === "reusing")
       if (ambiguous.length > 0 && !confirmRetry) throw new AmbiguousResumeError()
       const observed = await Promise.all(ambiguous.map(async (branch) => ({ branch, snapshot: await runner.inspect(branch.active!) })))
       const requesting = observed.filter(({ branch, snapshot }) => branch.active!.stopRequestedAt === undefined && !isStopped(snapshot))
@@ -1828,6 +1871,13 @@ export class WorkflowRunner {
               delete branch.active.stopRequestedAt
               delete branch.active.retryAuthorized
             }
+            delete branch.blocker
+            delete branch.permissions
+            continue
+          }
+          if (reusing.some((candidate) => candidate.id === branch.id) && branch.active) {
+            delete branch.active.stopRequestedAt
+            delete branch.active.retryAuthorized
             delete branch.blocker
             delete branch.permissions
             continue
@@ -2060,7 +2110,7 @@ export class WorkflowRunner {
         if (owners.get(key) !== owner) return
         owner.controller.abort()
         const run = await this.store.getRun(owner.projectID, owner.runID)
-        if (run) await Promise.allSettled(activeSteps(run).filter((step) => step.stopRequestedAt === undefined)
+        if (run) await Promise.allSettled(activeSteps(run).filter((step) => step.phase !== "reusing" && step.stopRequestedAt === undefined)
           .map((step) => this.interrupt(step.sessionID)))
       })
       await owner.promise

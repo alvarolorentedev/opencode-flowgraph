@@ -27,6 +27,9 @@ export const StorageKeys = {
   runHarness(projectID: string, runID: string): string {
     return `${ROOT}/run-harness/${safeSegment(projectID)}/${runID}`
   },
+  runContext(projectID: string, runID: string): string {
+    return `${ROOT}/run-context/${safeSegment(projectID)}/${runID}`
+  },
   sessionAssociationsPrefix(projectID: string): string {
     return `${ROOT}/session-associations/${safeSegment(projectID)}/`
   },
