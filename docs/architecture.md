@@ -1,6 +1,6 @@
 # Architecture
 
-Flowgraph is a workflow engine with a harness adapter. OpenCode is the reference adapter and Codex App Server is implemented as a second adapter. The core owns the graph, the scheduler, durable state, recovery, and observability. The adapter owns native agents, sessions, models, tools, permissions, and structured-result transport. The same native adapters are also exposed directly to hosts that do not run a workflow, under `./harness`, `./harness/opencode`, and `./harness/codex`.
+Flowgraph is a workflow engine with a harness adapter. OpenCode is the reference adapter; the Codex App Server and GitHub Copilot SDK adapters are also implemented. The core owns the graph, the scheduler, durable state, recovery, and observability. The adapter owns native agents, sessions, models, tools, permissions, and structured-result transport. The same native adapters are also exposed directly to hosts that do not run a workflow, under `./harness`, `./harness/opencode`, and `./harness/codex`.
 
 ## Ownership
 
@@ -57,6 +57,11 @@ src/
     harness.ts             Workflow result/correction wrapper over native.ts
     mcp-server.ts          Codex MCP plugin composition
     graph-view.ts          Read-only MCP Apps graph UI
+  adapters/copilot/        GitHub Copilot SDK adapter (lazy SDK loader)
+    sdk.ts                 Dynamic import boundary for @github/copilot-sdk
+    profiles.ts            Native Markdown profile discovery/mapping
+    permissions.ts         Deny/workspace permission policy
+    harness.ts             HarnessAdapter implementation
   harness/
     index.ts               Public NativeHarnessAdapter contract/version/types
     opencode.ts            Direct OpenCode factory over runtime.ts
@@ -98,8 +103,12 @@ The portable folders are `execution/`, `workflow/`, `state/`, `storage/`,
 `server-command.ts`, `core.ts`, and `cli.ts`. They must not import
 `@opencode/*` or `src/adapters/*`. `src/memory/` is additionally free of all
 Flowgraph imports so it can be extracted as a standalone library; see
-[`memory.md`](memory.md). `test/architecture/core-is-harness-agnostic.test.ts`
-enforces that boundary, including the built CLI and portable bundles.
+[`memory.md`](memory.md). The built-in CLI harness adapter is loaded only by one
+lazy `await import("./adapters/copilot/harness.js")` when `--harness copilot` is
+selected, and the SDK remains a dynamic import-only dependency.
+`test/architecture/core-is-harness-agnostic.test.ts` enforces that boundary,
+including the built CLI (allowlisting only that lazy CLI import and forbidding
+static SDK imports) and the SDK/OpenCode-free portable bundles.
 
 `src/index.ts` is deliberately thin: it constructs the OpenCode adapter and
 storage bridge, creates the runtime, registers the native report tool, hooks,
@@ -127,6 +136,7 @@ requires `recoverSession` and `submissionState`, and publishes
 - `completionInstruction` (optional)
 - `submissionState` (optional)
 - `observeSessionChanges` (optional wake hint)
+- `close` (optional host cleanup for native runtime processes)
 
 Key rules:
 
@@ -167,8 +177,10 @@ await runtime.shutdown()
 
 `start()` is idempotent and schedules one project recovery unless
 `recoverOnStart` is false. `shutdown()` is idempotent: it clears the recovery
-timer and asks the runner to stop and checkpoint through the existing runner
-shutdown path. The factory imports no harness adapter.
+timer, asks the runner to stop and checkpoint through the existing runner
+shutdown path, then invokes the adapter's optional `close()` cleanup (for
+example to stop a Copilot SDK runtime child). The factory imports no harness
+adapter.
 
 The OpenCode plugin and the CLI use different storage ports and lifecycle
 policies over the same engine. The plugin keeps its existing OpenCode plugin
@@ -255,6 +267,7 @@ Adapters transport reports using their native mechanism:
 | Harness | Mechanism |
 |---|---|
 | OpenCode | Typed `flowgraph_report` tool |
+| Copilot SDK | Typed SDK `defineTool("flowgraph_report", ...)` with `NodeResultJsonSchema` |
 | Claude Agent SDK | `outputFormat` / `structured_output` |
 | Codex app-server | Per-turn `outputSchema`, then JSON parse + Zod validation |
 | ACP | Client-provided stdio MCP server exposing `flowgraph_report` |
@@ -330,9 +343,10 @@ imports the OpenCode plugin or adapter.
 - Read-only commands (`list`, `validate`, `show`, `runs`, `graph`) work without a
   harness. `list` and `validate` report structural validity and explicitly say
   agent compatibility was not checked.
-- Execution and control commands create the runtime and require an explicit
-  `--adapter-module`. The module exports
-  `createHarnessAdapter(context)`; the runtime validates
+- Execution and control commands create the runtime and require either the
+  built-in `--harness copilot` (optionally `--copilot-permission-policy
+  deny|workspace`) or an explicit `--adapter-module` (mutually exclusive). The
+  module exports `createHarnessAdapter(context)`; the runtime validates
   `HarnessCapabilitiesSchema` and the required methods before use.
 - `run`, `resume`, and `respond` execute in the foreground, print the run ID
   immediately, poll terminal/blocked state, and shut the runtime down on
@@ -354,7 +368,7 @@ Protected configuration paths and background-work blocking are adapter-enforced.
 
 `backgroundWork: "blocked"` means the adapter actually rejects background work. `"unobservable"` means it may outlive the node; the host must not claim otherwise. Detected background terminals with unconfirmed cleanup mark the node ambiguous and prevent workflow advancement.
 
-Permission approvals remain native/host concerns. The core only reads pending requests and never approves them. OpenCode has a native approval UI. Codex, Claude, and ACP adapters need a host approval surface or a static allow/deny policy.
+Permission approvals remain native/host concerns. The core only reads pending requests and never approves them. OpenCode has a native approval UI. Copilot uses an explicit deny-by-default callback with a documented opt-in narrow workspace read/write policy (never `approveAll`). Codex, Claude, and ACP adapters need a host approval surface or a static allow/deny policy.
 
 ## Why one package
 

@@ -1,0 +1,66 @@
+{
+  "date": "2026-12-15",
+  "scope": "GitHub Copilot SDK adapter authenticated smoke (issue #28)",
+  "environment": {
+    "node": "v25.4.0",
+    "bun": "1.4.5",
+    "sdk": "@github/copilot-sdk@1.0.34",
+    "sdkBundledRuntime": "1.0.112",
+    "systemCopilotCli": "1.0.63",
+    "os": "darwin arm64"
+  },
+  "authentication": {
+    "isAuthenticated": true,
+    "authType": "gh-cli",
+    "host": "https://github.com",
+    "login": "alvarolorentedev",
+    "credential": "existing GitHub CLI/Copilot sign-in; no second credential store"
+  },
+  "command": "COPILOT_SMOKE=1 bun x vitest run test/smoke/copilot-smoke.test.ts --disableConsoleIntercept",
+  "tests": [
+    {
+      "name": "runs the checked-in developer/reviewer fixture with rework, parallel branches, and human sign-off",
+      "status": "passed",
+      "runID": "run_00mxohqyxj_865e67465ff6",
+      "runStatus": "completed",
+      "model": "gpt-5.3-codex",
+      "permissionPolicy": "workspace",
+      "steps": [
+        { "nodeID": "developer", "outcome": "done", "status": "completed" },
+        { "nodeID": "reviewer", "outcome": "approved", "status": "completed" },
+        { "nodeID": "verification", "outcome": "approved", "status": "completed" },
+        { "nodeID": "documentation", "outcome": "approved", "status": "completed" },
+        { "nodeID": "integrate", "outcome": "approved", "status": "completed" },
+        { "nodeID": "signoff", "outcome": "approved", "status": "completed" }
+      ],
+      "observed": [
+        "developer edited hello.txt to contain the requested line",
+        "reviewer independently reported structured outcome approved",
+        "parallel documentation and verification branches ran and joined integrate",
+        "human signoff was answered through the core service and the run completed",
+        "the fixture includes a changes_requested rework route; this model run approved on the first review, while rework routing is covered by mocked SDK contract tests"
+      ]
+    },
+    {
+      "name": "executes through the standalone CLI and does not perform a denied write with the default policy",
+      "status": "passed",
+      "runStatus": "failed",
+      "cliExitCode": 1,
+      "failure": {
+        "code": "workflow_failed",
+        "message": "Attempted to create denied-write.txt in the workspace, but the write tool call was denied by policy."
+      },
+      "permissionPolicy": "deny",
+      "observed": [
+        "standalone CLI --harness copilot validate development returned exit 0 with valid=true and agentsChecked=true",
+        "standalone CLI --harness copilot run denied-write returned exit 1 with the default deny policy",
+        "default deny policy rejected the model's write permission request",
+        "denied-write.txt was not created"
+      ]
+    }
+  ],
+  "notes": [
+    "The smoke test is opt-in and not part of default CI or network-free unit tests; it lives outside test/integration so the pinned OpenCode 2.3.2 gate remains eleven tests.",
+    "The first run in this worktree selected an unavailable default model before the profile model was applied to the session; the fixture now sets model gpt-5.3-codex and the adapter also applies the selected profile model to the session."
+  ]
+}

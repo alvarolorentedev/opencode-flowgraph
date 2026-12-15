@@ -73,7 +73,7 @@
     "build:harness": "bun build src/harness/index.ts --outfile dist/harness.js --target node --format esm --packages external && bun build src/harness/opencode.ts --outfile dist/harness-opencode.js --target node --format esm --packages external && bun build src/harness/codex.ts --outfile dist/harness-codex.js --target node --format esm --packages external"
   },
   "engines": {
-    "node": ">=22.0.0"
+    "node": ">=22.12.0"
   },
   "peerDependencies": {
     "@opencode/plugin": ">=2.0.32 <3",
@@ -96,6 +96,7 @@
     }
   },
   "dependencies": {
+    "@github/copilot-sdk": "1.0.34",
     "@modelcontextprotocol/ext-apps": "1.7.5",
     "@modelcontextprotocol/sdk": "1.32.2",
     "proper-lockfile": "^4.1.2",

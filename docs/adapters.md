@@ -2,7 +2,128 @@
 
 This document describes how to add a harness adapter without changing the workflow schema or the scheduler.
 
-OpenCode is the reference adapter. Codex App Server is implemented as a second adapter. Claude Code and ACP adapters are not implemented. The compatibility notes below are based on their official APIs and mark proof-of-concept assumptions.
+OpenCode is the reference adapter. The Codex App Server adapter is implemented and covered by its focused tests. GitHub Copilot is implemented as a built-in standalone CLI harness adapter (`--harness copilot`) using the official `@github/copilot-sdk` 1.0.34 public API. Claude Code and ACP adapters are not implemented; their notes below mark proof-of-concept assumptions.
+
+## GitHub Copilot SDK adapter
+
+The Copilot adapter lives under `src/adapters/copilot/` and is selected only by
+`--harness copilot`. The SDK and its bundled runtime are loaded lazily through a
+dynamic import only when that adapter is used; importing the core, runtime,
+storage, or CLI for another harness never loads them. The repository requires
+Node `>=22.12.0` to match the pinned SDK runtime.
+
+### Authentication and client
+
+- Uses the existing Copilot sign-in/configuration (`mode: "copilot-cli"`,
+  `useLoggedInUser: true`). It does not create a second credential store, pass a
+  token, or set `baseDirectory`.
+- `getAuthStatus()` is checked before session creation and before each prompt.
+  A missing login fails clearly before any session or prompt is created.
+- Authentication, quota/rate-limit, policy, and runtime `session.error` events
+  are mapped to a failed snapshot (`error.type`, redacted message, and provider
+  status/code in the message) and never silently retried or advanced.
+
+### Agents and selection
+
+- `listAgents()` prefers runtime discovery via
+  `client.rpc.agents.discover({ projectPaths: [canonicalProject] })`; when the
+  runtime does not expose that API it falls back to configured
+  `.github/agents/*.agent.md` profiles. `agents.discovery` reports `native` only
+  when runtime discovery succeeded and `configured` for the Markdown fallback.
+- Profiles preserve prompt, model/model policy, reasoning effort, skills, MCP
+  servers, hooks, and tool restrictions. A profile that is not user-invocable,
+  or has no readable prompt, is reported non-selectable with a reason. Duplicate
+  ids/names are rejected as ambiguous; unsupported required model policies and
+  symlinked/escaping project agent paths fail clearly rather than guessing.
+- Session creation sends the profiles through the SDK `customAgents` API with
+  `infer: false`, disables built-in subagents and autopilot continuation, adds
+  only `flowgraph_report` to each configured tool list (an omitted/null tool
+  list stays unrestricted), then explicitly selects the node agent through
+  `session.rpc.agent.select()` and verifies `getCurrent()` before any prompt.
+  This prevents Copilot's own sub-agent/fleet scheduler from choosing graph
+  routes.
+- Sessions use the canonical worktree directory and
+  `trustWorkingDirectory: "session"`, honor a runner-supplied ref as the native
+  `sessionId` (bounded to 128 characters), pass a sanitized optional session
+  name, ignore `parent` (no run scope), and never prompt during creation.
+
+### Sessions, events, and concurrency
+
+- `submit()` subscribes before sending, passes the complete assembled prompt
+  verbatim with `clientTurnId: submission`, and resolves only after the SDK
+  returns the admitted message id or a matching `user.message` event proves
+  admission. A pre-SDK auth/subscription failure records `not_admitted`; a
+  failed send after invocation leaves admission `unknown` unless events or
+  `getEvents()` prove the matching user message. Unknown/untracked sessions
+  always return `unknown` and are never resumed.
+- Only one active turn is allowed per native session; a second submission is
+  rejected without queueing. Parallel branches use independent native sessions.
+- Inspect is event-only and cheap. Success requires a correlated root
+  `session.idle` (non-aborted) after an admitted submission was consumed; an
+  assistant message, report, or uncorrelated idle never proves terminal success
+  and resolves to `unknown` instead. `session.error` fails an active turn;
+  aborted idle becomes cancelled/interrupted; shutdown errors fail and
+  unexpected routine shutdowns become `unknown`. `finishedAt` comes from the
+  event timestamp.
+- Same-session correction is allowed only after a terminal success with no
+  active turn; the adapter resets the turn state and sends only the correction
+  prompt, never replaying the original. Active restart recovery, session
+  adoption, and run-scope creation are intentionally absent in this slice.
+- `cancel()` calls `session.abort()` only for a tracked active turn and returns
+  `true` only when the abort was accepted. Termination is confirmed only by an
+  aborted idle or terminal event; unknown/untracked/terminal sessions return
+  `false`. `pendingPermissions()` combines live `permission.requested` events
+  with `session.rpc.permissions.pendingRequests()`; query failure or unknown
+  state returns `unknown`, never `none`.
+- Usage comes from `assistant.usage` receipts deduplicated by usage/api-call id
+  into per-turn `turnAccounting`; completeness stays false unless every model
+  call is accounted for, and no cost is claimed. Tool start/complete events
+  produce audit entries with native id, status, and mutating classification.
+  Background work is honestly reported as `unobservable`.
+
+### Structured result tool
+
+The adapter registers the official SDK `defineTool("flowgraph_report", ...)`
+with `NodeResultJsonSchema`, `skipPermission: true`, and no `isTerminal`. The
+handler rejects sub-agent attribution, validates with `NodeResultSchema`, and
+submits through canonical `ReportIntake` with the invoking session, current
+admitted message id (bounded fallback), and native tool-call id (synthetic
+fallback when too long). Errors are returned to the model and never persisted;
+identical duplicates are idempotent and conflicting reports are rejected.
+Prose is never parsed as an outcome.
+
+### Permissions
+
+The default policy is `deny`: every native permission request is rejected with
+feedback, so a denied write is never performed. The opt-in
+`--copilot-permission-policy workspace` policy is a narrow user-authorized
+allowance for one-shot workspace file reads and writes only. It resolves the
+symlink-safe canonical path, requires it to stay inside the canonical project,
+and rejects FlowGraph/harness protected paths (`.flowgraph`, `.github/agents`,
+`.github/copilot`, `.opencode`, `.codex`, `.git`, `AGENTS.md`, harness config).
+It always rejects shell, URL, MCP, memory, hook, other custom tools, managed
+approval requirements, and sandbox-bypass/escalation requests, and never stores
+persistent approvals or calls `approveAll`.
+
+### Capabilities
+
+```json
+{
+  "id": "copilot",
+  "displayName": "GitHub Copilot",
+  "agents": { "discovery": "native | configured" },
+  "sessions": { "runScope": false, "adoptLegacyRuns": false },
+  "results": { "mechanism": "native_tool", "corrections": true },
+  "permissions": { "survivesRestart": false, "approval": "none" },
+  "security": { "nativePermissions": true, "protectedPaths": "none", "backgroundWork": "unobservable" },
+  "usage": { "tokens": true, "cost": false },
+  "audit": true
+}
+```
+
+`protectedPaths: "none"` is conservative: the workspace policy enforces its path
+rules through the SDK permission callback, but the adapter does not claim a
+general sandbox or protected-path guarantee beyond native permission requests.
 
 ## Implement `HarnessAdapter`
 
@@ -138,10 +259,10 @@ import { createCodexHarnessAdapter } from "@alvarolorentedev/opencode-flowgraph/
   `@opencode/plugin`, `@opentui/*`, and plugin UI code. Importing one does not
   load the other harness or its dependencies.
 - The package remains one package with the existing `@next` release policy and
-  no manual version bump. There is no Copilot export yet: a Copilot adapter is
-  exposed under the same boundary only after the upstream Copilot implementation
-  (#28/#29) exists and its adapter tests pass. Do not claim Copilot readiness
-  from the interface alone.
+  no manual version bump. The Copilot adapter is available as the built-in CLI
+  harness (`--harness copilot`) but is not exported under the direct `./harness`
+  boundary yet. Do not claim direct-boundary Copilot readiness from the
+  interface alone.
 
 `NativeHarnessAdapter` is the `HarnessAdapter` contract without the
 workflow-only `completionInstruction` method, with `recoverSession` and
@@ -238,8 +359,24 @@ not part of the direct native contract.
 
 ## Standalone CLI adapter provider
 
-The CLI and future native plugins use the same entry point. A trusted local
-module must export:
+The standalone CLI supports the built-in Copilot harness and the trusted local
+adapter-module path. They are mutually exclusive:
+
+```bash
+flowgraph run development "implement it" --harness copilot
+flowgraph run development "implement it" --harness copilot --copilot-permission-policy workspace
+flowgraph validate development --harness copilot
+```
+
+`--harness` currently accepts only `copilot`. `--copilot-permission-policy`
+accepts `deny` (default) or `workspace`; it is rejected without `--harness
+copilot`. Unknown values and combining `--harness` with `--adapter-module` are
+usage errors (exit `2`). Help, missing-adapter errors, and run blocker guidance
+include the selected harness and policy. The built CLI keeps the Copilot SDK as
+a lazy dynamic import so non-Copilot paths do not load the SDK or its runtime.
+
+The CLI and future native plugins also use the local adapter provider entry
+point. A trusted local module must export:
 
 ```ts
 export async function createHarnessAdapter(context: {
@@ -298,7 +435,7 @@ resumable.
 | `permissions.survivesRestart` | Pending requests remain queryable after a process restart. |
 | `permissions.approval` | `native` UI, `host` callback, or `none`. |
 | `security.nativePermissions` | The harness enforces its own permission model. |
-| `security.protectedPaths` | `tool_hook`, `approval_hook`, `best_effort`, or `none`. |
+| `security.protectedPaths` | `tool_hook`, `approval_hook`, `best_effort`, or `none`. The Copilot adapter conservatively reports `none` while its opt-in workspace permission policy still rejects protected paths. |
 | `security.backgroundWork` | `blocked` or `unobservable`. |
 | `usage.tokens` / `usage.cost` | What the adapter can actually report. |
 | `audit` | The adapter can produce tool-call audit entries. |
@@ -389,8 +526,9 @@ This is a proof-of-concept assumption, not a confirmed universal behavior. Valid
 | Harness | Mapping |
 |---|---|
 | OpenCode | Native agent ID from `ctx.agent.list`; hidden and `mode: subagent` agents are not selectable. |
-| Claude | Agent name from `supportedAgents()`/settings/`.claude/agents`; define agents programmatically if needed. |
 | Codex | No native named-agent catalog in the SDK/app-server; map `agent:` to configured profiles (model, sandbox, instructions) or collaboration modes. |
+| Copilot | Runtime `rpc.agents.discover` when available; otherwise configured `.github/agents/*.agent.md` profiles mapped through SDK `customAgents` (prompt/model/skills/MCP/tools preserved, `infer:false`, explicit `agent.select` verification). |
+| Claude | Agent name from `supportedAgents()`/settings/`.claude/agents`; define agents programmatically if needed. |
 | ACP | No named-agent catalog; map `agent:` to configured ACP profiles (command, args, env, optional mode). |
 
 Do not introduce a universal agent definition. Flowgraph resolves the YAML `agent:` string through the adapter’s native configuration.
@@ -399,6 +537,7 @@ Do not introduce a universal agent definition. Flowgraph resolves the YAML `agen
 
 - **OpenCode:** native session IDs, parent/child sessions, queryable permissions, context-based admission proof. OpenCode wakes the run-scope parent after every child completion, and no supported API disables that while keeping the native link for grouping and restart recovery. The optional `coordinatorModel` plugin option selects the run-scope model; the run scope adds no permission rules, so each node session keeps its agent's native permissions. Run-scope errors never advance or block the workflow. Session titles are presentation-only: the grouping session uses a readable title derived from the workflow name and objective, and child sessions use a short deterministic `<Node> · Step <n>` fallback because supported OpenCode releases (verified on 2.3.2 and 2.5.1) do not automatically title API-created sessions without a title. Existing sessions and user-renamed titles are never updated.
 - **Codex app-server:** `thread/start` returns a thread ID immediately; `thread/resume` resumes; approvals arrive as server requests; `turn/interrupt` cancels. Pending approvals are not queryable after restart.
+- **Copilot SDK:** `createSession` returns the native session ID without prompting; `send` resolves with the admitted message ID; `session.on` streams events; `session.abort` requests cancellation; `rpc.permissions.pendingRequests` reconstructs pending permissions. This slice deliberately does not resume `CopilotSession`s or recover active work after restart: untracked sessions report unknown and block.
 - **Claude Agent SDK:** sessions persist to disk and can be resumed; `canUseTool` is a host callback; `interrupt()`/`AbortController` cancels. The SDK does not expose a session ID before the first query message, so the adapter may need a durable local-ref → native-session mapping. If the mapping is missing after a crash, return `unknown`.
 - **ACP:** `session/new` returns an ID immediately; `session/load`/`session/resume` are optional capabilities; `session/cancel` cancels. Pending permission requests are connection-bound; after a restart they are unknown.
 
@@ -443,6 +582,11 @@ assert that the prompt is not re-sent.
 A new adapter writes a small factory that returns its `HarnessAdapter`, store,
 invocation registry, intake, runner, optional security probe, and a stop
 function; the shared suite does the rest. It imports no `@opencode/*` module.
+
+`test/contract/copilot-contract.test.ts` runs the same suite against the
+Copilot adapter with an injected fake SDK, including capability honesty and
+the non-adopting legacy-run refusal. Focused mocked-SDK tests live under
+`test/adapters/copilot/`.
 
 The suite runs these scenarios on the adapter's capability variants:
 
@@ -507,18 +651,18 @@ imports.
 
 ## Compatibility snapshot
 
-| Capability | OpenCode | Codex | Claude | ACP |
-|---|---|---|---|---|
-| Agent catalog | native | configured | native/probe | configured |
-| Parent sessions | yes | no | no | optional subagents |
-| Structured output | native tool | outputSchema | native | MCP tool (POC) |
-| Permissions after restart | queryable | unknown | unknown | unknown |
-| Approval UI | native | host | host | host |
-| Protected paths | tool hook | approval/sandbox | PreToolUse | permission/fs |
-| Background work blocked | yes | no | no | no |
-| Cost reporting | yes | no | yes | optional |
+| Capability | OpenCode | Codex | Copilot | Claude | ACP |
+|---|---|---|---|---|---|
+| Agent catalog | native | configured | native/configured | native/probe | configured |
+| Parent sessions | yes | no | no | no | optional subagents |
+| Structured output | native tool | outputSchema | native tool | native | MCP tool (POC) |
+| Permissions after restart | queryable | unknown | unknown | unknown | unknown |
+| Approval UI | native | host | deny/workspace policy | host | host |
+| Protected paths | tool hook | approval/sandbox | none (workspace policy) | PreToolUse | permission/fs |
+| Background work blocked | yes | no | no | no | no |
+| Cost reporting | yes | no | no | yes | optional |
 
-This table is a design aid, not a support claim. OpenCode and Codex App Server are implemented; Claude and ACP are not. Copilot is not implemented or exposed under the direct harness boundary until #28/#29 land and its adapter tests pass.
+This table is a design aid, not a support claim. OpenCode and Codex App Server are implemented, and Copilot is implemented as the built-in CLI harness. Claude and ACP are not. Copilot is not exposed under the direct harness boundary yet.
 
 ## Next native integration
 
@@ -534,5 +678,6 @@ permission reporting), then either:
 The adapter must report `sessions.adoptLegacyRuns: false` and map its native
 session IDs into the `SessionRef` fields. The Codex workflow wrapper lives in
 `src/adapters/codex/harness.ts` over the shared native core in
-`src/adapters/codex/native.ts`; the direct entry is `./harness/codex`. Claude
-Code remains unsupported.
+`src/adapters/codex/native.ts`; the direct entry is `./harness/codex`. The
+Copilot SDK adapter follows this pattern as a built-in CLI harness. Claude Code
+and ACP remain unsupported.

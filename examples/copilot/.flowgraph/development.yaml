@@ -1,0 +1,49 @@
+version: 1
+name: development
+description: Copilot developer/reviewer fixture with rework, parallel validation, and human sign-off
+
+entry: developer
+
+limits:
+  max_steps: 16
+  timeout_seconds: 3600
+  node_timeout_seconds: 900
+  max_result_retries: 2
+  max_recovery_attempts: 3
+  max_repeat_transitions: 5
+
+nodes:
+  developer:
+    agent: developer
+    next: reviewer
+
+  reviewer:
+    agent: reviewer
+    routes:
+      approved: dispatch
+      changes_requested: developer
+      blocked: fail
+
+  dispatch: { fork: [verification, documentation], join: integrate }
+
+  verification:
+    agent: reviewer
+    next: integrate
+
+  documentation:
+    agent: reviewer
+    next: integrate
+
+  integrate:
+    agent: reviewer
+    routes:
+      approved: signoff
+      changes_requested: developer
+      blocked: fail
+
+  signoff:
+    human: true
+    label: Approve the Copilot workflow result
+    routes:
+      approved: complete
+      rejected: fail

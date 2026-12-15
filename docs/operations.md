@@ -157,6 +157,7 @@ assembled prompts. Public contract changes:
 | Known permission pending | Wait for explicit approval/denial; `confirmRetry` cannot bypass it |
 | Permission state cannot be proven | Block; `resume` refuses without confirmation. A confirmed retry cancels the affected execution, verifies it stopped, and only then retries |
 | Run belongs to another harness | Read-only; `resume` and control refuse |
+| Copilot active work interrupted by a process exit | The adapter never resumes the native session; unknown session/admission/permission state blocks as `ambiguous_node` until an explicit recovery slice exists |
 | Automatic recovery attempts exhausted | Preserve the safe checkpoint and require explicit retry confirmation |
 | Run deadline expired | Fail with `run_timeout` |
 
@@ -254,6 +255,7 @@ Session titles are presentation-only. The grouping session uses a readable title
 - Native permissions are respected.
 - Pending permission requests are surfaced through `getRun` and native sessions.
 - The plugin never auto-approves a permission.
+- The Copilot CLI adapter denies every tool request by default. Its opt-in `--copilot-permission-policy workspace` approves only one-shot symlink-safe canonical workspace reads/writes outside FlowGraph/harness protected paths, and rejects shell, URL, MCP, memory, hooks, other custom tools, managed approvals, sandbox bypasses, and persistent approvals. `flowgraph_report` remains available as the structured result tool.
 - The plugin adds no Git side effects: no branches, commits, pushes, pull requests, worktrees, or release process.
 - Agents may use Git under their own native permissions and project policy.
 - Background `subagent` and `shell` calls are rejected inside workflow sessions by default because they would outlive the agent step. Set the plugin option `allowBackgroundWork: true` to opt out; the reported `security.backgroundWork` then becomes `unobservable` and the TUI/GUI show the background-work warning.
