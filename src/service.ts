@@ -11,6 +11,7 @@ import { buildRunGraph } from "./execution/run-graph.js"
 import { buildGraph, type Diagnostic, type WorkflowGraph } from "./workflow/graph.js"
 import { WorkflowStore, RevisionConflictError, StateCorruptionError } from "./state/store.js"
 import { StorageKeys } from "./state/keys.js"
+import { contextHash } from "./state/associations.js"
 import { RunOwnershipError } from "./state/concurrency.js"
 import { KeyedMutex } from "./util/mutex.js"
 import { activeSteps, blockersOf, definitionOf, executionBudget, executionElapsed, reviewGateID } from "./execution/checkpoint.js"
@@ -229,15 +230,28 @@ export class WorkflowService {
     }
   }
 
-  async startRun(workflowID: string, objective: string, requestID: string): Promise<RunSummary> {
+  async startRun(
+    workflowID: string,
+    objective: string,
+    requestID: string,
+    options: { contextID?: string } = {},
+  ): Promise<RunSummary> {
     if (Buffer.byteLength(objective, "utf8") > HARD_LIMITS.maxObjectiveBytes) {
       throw new InvalidStateError(`objective exceeds ${HARD_LIMITS.maxObjectiveBytes} bytes`)
     }
     if (requestID.length === 0 || requestID.length > 128) {
       throw new InvalidStateError("requestID must be between 1 and 128 characters")
     }
+    const contextID = options.contextID
+    if (contextID !== undefined && (contextID.length === 0 || contextID.length > 128)) {
+      throw new InvalidStateError("contextID must be between 1 and 128 characters")
+    }
 
-    const requestHash = sha256(`${workflowID}\u0000${objective}`)
+    const requestHash = sha256(
+      contextID === undefined
+        ? `${workflowID}\u0000${objective}`
+        : `${workflowID}\u0000${objective}\u0000context\u0000${contextID}`,
+    )
     const idemHash = sha256(requestID)
     const projectID = this.project.id
     const findExisting = async (runs?: RunRecord[]): Promise<RunRecord | undefined> => {
@@ -281,6 +295,7 @@ export class WorkflowService {
         workflowID,
         requestID,
         requestHash,
+        ...(contextID === undefined ? {} : { contextID }),
         project: this.project,
         workflowHash: workflow.hash,
         workflowSnapshot: definition,
@@ -527,6 +542,18 @@ export class WorkflowService {
     const run = await this.requireRun(runID)
     const updated = await this.runner.cancel(this.project.id, run.runID, expectedRevision, requestID)
     return summaryOf(updated)
+  }
+
+  /**
+   * Idempotently deactivate session reuse for one opaque task context in this
+   * project. Never deletes native sessions or conversation history.
+   */
+  async retireContext(contextID: string): Promise<{ retired: true }> {
+    if (contextID.length === 0 || contextID.length > 128) {
+      throw new InvalidStateError("contextID must be between 1 and 128 characters")
+    }
+    await this.store.retireContext(this.project.id, contextHash(contextID), this.now())
+    return { retired: true }
   }
 
   async recover(): Promise<void> {

@@ -263,6 +263,33 @@ nodes:
     expect((await service.listWorkflows()).workflows).toEqual([])
   })
 
+  it("scopes opaque context identities to idempotency and retires reuse explicitly", async () => {
+    const { service, store, native } = await setup(() => ({
+      report: { outcome: "done", summary: "implemented", feedback: "", evidence: [] },
+    }))
+    await service.saveWorkflow("single", `version: 1
+name: single
+entry: developer
+limits: { max_steps: 2, timeout_seconds: 60 }
+nodes:
+  developer: { agent: developer, next: complete }
+`, null)
+    const first = await service.startRun("single", "implement it", "ctx-request", { contextID: "task-alpha" })
+    const done = await waitForRun(store, "prj_1", first.runID, (run) => run.status === "completed")
+    expect(done.contextID).toBe("task-alpha")
+    expect(native.prompts[0]!.text).not.toContain("task-alpha")
+    await expect(service.startRun("single", "implement it", "ctx-request", { contextID: "task-beta" }))
+      .rejects.toBeInstanceOf(IdempotencyConflictError)
+    const duplicate = await service.startRun("single", "implement it", "ctx-request", { contextID: "task-alpha" })
+    expect(duplicate.runID).toBe(first.runID)
+    await expect(service.retireContext("")).rejects.toThrow(/contextID/)
+    await expect(service.retireContext("task-alpha")).resolves.toEqual({ retired: true })
+    await expect(service.retireContext("task-alpha")).resolves.toEqual({ retired: true })
+    const second = await service.startRun("single", "next task", "ctx-request-2", { contextID: "task-alpha" })
+    const secondDone = await waitForRun(store, "prj_1", second.runID, (run) => run.status === "completed")
+    expect(secondDone.steps[0]!.sessionID).not.toBe(done.steps[0]!.sessionID)
+  })
+
   it("rejects invalid workflows before saving", async () => {
     const { service } = await setup()
     const invalid = source.replace("agent: developer", "agent: does_not_exist")

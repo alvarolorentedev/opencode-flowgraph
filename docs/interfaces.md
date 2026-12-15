@@ -21,9 +21,16 @@ const started = await workflows.startRun(
     workflowID: "development",
     objective: "Implement the requested change.",
     requestID: crypto.randomUUID(),
+    // Optional opaque task context identity for native session reuse across runs.
+    // Taskfeed maps its stable task/job identity to this value.
+    contextID: "task_7f3c9a",
   },
   { location },
 )
+
+// Idempotent; removes only this project's reuse associations and tombstones the
+// context. Native sessions and conversation history are never deleted.
+await workflows.retireContext({ contextID: "task_7f3c9a" }, { location })
 
 let detail = await workflows.getRun({ runID: started.runID }, { location })
 while (detail.run.status === "running" || detail.run.status === "pausing") {
@@ -91,7 +98,8 @@ Omit `nodeID` when exactly one human step is waiting. A decision is stored as a 
 | `validateWorkflow` | Validate YAML without writing |
 | `saveWorkflow` | Create/update with a hash precondition |
 | `deleteWorkflow` | Delete with a hash precondition |
-| `startRun` | Start a run with an objective and idempotency key |
+| `startRun` | Start a run with an objective, idempotency key, and optional opaque `contextID` |
+| `retireContext` | Idempotently deactivate native session reuse for one task context in this project |
 | `listRuns` | List project runs (capped page; not proof of absence) |
 | `findRun` | Find the run admitted for one `requestID`, or prove none was admitted |
 | `getRun` | Current state, step summaries, Mermaid, live permissions |
@@ -195,7 +203,8 @@ Error data contains IDs, validation diagnostics, the current revision, or redact
 - `getRunGraph().controls.resumeRequiresConfirmation` is true when resume is available but must carry `confirmRetry: true`. Clients must use this field instead of inferring retry requirements from blocker names.
 - A `failed` run carries `failure.stepID` when an agent or human step caused the termination. An explicit `fail` terminal uses `failure.code: "workflow_failed"`. The terminating step remains a completed step record, available through `getRunStep`; do not assume the last recorded step caused the failure.
 - An idempotent retry with the same `requestID` returns the current run.
-- `startRun` uses `requestID` plus the workflow/objective hash to detect conflicting retries.
+- `startRun` uses `requestID` plus the workflow/objective/context hash to detect conflicting retries. Reusing one `requestID` with a different `contextID` returns `idempotency_conflict`.
+- `contextID` is an opaque caller value (1–128 characters). It is never logged, included in prompts, or emitted in events. Omitting it limits reuse to the current run. Passing the same value for later authorized runs of the same task/project resumes compatible node/agent sessions after restart; different contexts, projects, nodes, agents, or incompatible profiles never share sessions. `retireContext` is idempotent and never deletes native sessions or history.
 - A foreign-harness run is read-only: control methods return `not_resumable` even if a client ignores the false graph controls.
 
 ## Server /flowgraph command
@@ -223,13 +232,14 @@ flowgraph [--project <dir>] [--workflow-dir <dir>] [--state-dir <dir>] <command>
 flowgraph list
 flowgraph validate <workflow-id>
 flowgraph show <workflow-id>
-flowgraph run <workflow-id> "<objective>" --adapter-module <path>
+flowgraph run <workflow-id> "<objective>" [--context-id <id>] --adapter-module <path>
 flowgraph runs
 flowgraph graph <run-id>
 flowgraph pause <run-id> --adapter-module <path>
 flowgraph resume <run-id> --adapter-module <path> [--confirm-retry]
 flowgraph cancel <run-id> --adapter-module <path>
 flowgraph respond <run-id> --outcome <outcome> [--node <id>] [--feedback <text>] --adapter-module <path>
+flowgraph retire-context <context-id>
 ```
 
 - Inspection commands work without an adapter. `list` says
@@ -256,7 +266,9 @@ flowgraph respond <run-id> --outcome <outcome> [--node <id>] [--feedback <text>]
   `started`/`status`/`result` events. Errors use
   `{"error":{"code","message","diagnostics?"}}` on stdout with the same exit code.
 - Output never includes native session references, prompts, tool inputs, or raw
-  storage. `show` prints only the workflow YAML.
+  storage. `show` prints only the workflow YAML. `--context-id` is accepted for
+  `run` and never echoed; `retire-context` works without an adapter and removes
+  only this project's reuse associations for that opaque context.
 - CLI state is `.flowgraph/state`; add it to `.gitignore` because it holds
   objectives plus native session references. OpenCode runs are not visible to
   `runs`/`graph`.

@@ -589,6 +589,153 @@ nodes:
     }
   }, 180_000)
 
+  it("reuses native agent sessions across loop revisits and a later same-context run after restart", async () => {
+    let implementTurns = 0
+    let reviewTurns = 0
+    const alphaRequests: ModelRequest[] = []
+    const mockProvider = createServer(async (request, response) => {
+      try {
+        const parsed = await body(request)
+        const reportTool = parsed.tools?.find((tool) => (tool.function?.name ?? tool.name) === "flowgraph_report")
+        const messages = parsed.messages ?? []
+        let lastUser = -1
+        for (let index = 0; index < messages.length; index += 1) {
+          if (messages[index]?.role === "user") lastUser = index
+        }
+        const hasToolResult = messages.slice(lastUser + 1).some((message) => message.role === "tool")
+        const last = messages.at(-1)?.content
+        const notification = typeof last === "string" && last.startsWith("<subagent ")
+        if (!reportTool || notification) {
+          respond(parsed, response, [])
+          return
+        }
+        if (parsed.model === "alpha") {
+          alphaRequests.push(parsed)
+          if (hasToolResult) {
+            respond(parsed, response, [])
+            return
+          }
+          implementTurns += 1
+          toolResponse(parsed, response, "flowgraph_report", {
+            outcome: "done", summary: `implemented ${implementTurns}`, feedback: "", evidence: [],
+          })
+          return
+        }
+        if (parsed.model === "beta") {
+          if (hasToolResult) {
+            respond(parsed, response, [])
+            return
+          }
+          reviewTurns += 1
+          toolResponse(parsed, response, "flowgraph_report", reviewTurns === 1
+            ? { outcome: "changes_requested", summary: "needs a fix", feedback: "fix the regression", evidence: [] }
+            : { outcome: "approved", summary: "approved", feedback: "", evidence: [] })
+          return
+        }
+        respond(parsed, response, [])
+      } catch (error) {
+        response.writeHead(500).end(error instanceof Error ? error.message : "mock provider error")
+      }
+    })
+    const providerPort = await listenLoopback(mockProvider)
+    const directory = await fs.mkdtemp(path.join(os.tmpdir(), "flowgraph-reuse-integration-"))
+    const project = path.join(directory, "project")
+    const home = path.join(directory, "home")
+    await fs.mkdir(path.join(project, ".opencode", "workflows"), { recursive: true })
+    await fs.mkdir(home, { recursive: true })
+    const model = (name: string) => ({ name, capabilities: { tools: true, input: ["text"], output: ["text"] } })
+    await fs.writeFile(
+      path.join(project, "opencode.jsonc"),
+      JSON.stringify(
+        {
+          plugins: [repo],
+          model: "local/alpha",
+          providers: {
+            local: {
+              name: "Local test provider",
+              package: "@opencode/ai/providers/openai-compatible",
+              settings: { baseURL: `http://127.0.0.1:${providerPort}/v1`, apiKey: "test" },
+              models: { alpha: model("Alpha"), beta: model("Beta") },
+            },
+          },
+          agents: {
+            alpha: { description: "Alpha", mode: "primary", model: "local/alpha" },
+            beta: { description: "Beta", mode: "primary", model: "local/beta" },
+          },
+        },
+        null,
+        2,
+      ),
+    )
+    await fs.writeFile(
+      path.join(project, ".opencode", "workflows", "reuse.yaml"),
+      `version: 1
+name: reuse
+entry: implement
+limits: { max_steps: 8, timeout_seconds: 120, max_repeat_transitions: 4 }
+nodes:
+  implement: { agent: alpha, next: review }
+  review:
+    agent: beta
+    routes: { changes_requested: implement, approved: complete }
+`,
+    )
+
+    let server = await serve(project, home)
+    try {
+      await waitForWorkflow(server, "reuse")
+      const waitRun = async (runID: string) => {
+        let run: Record<string, unknown> | undefined
+        for (let attempt = 0; attempt < 240; attempt++) {
+          const response = await route(server, "getRun", { runID })
+          run = response.run as Record<string, unknown>
+          if (["completed", "failed", "blocked", "cancelled"].includes(String(run.status))) break
+          await wait(250)
+        }
+        expect(String(run?.status), `${JSON.stringify(run?.failure)}\n${server.logs()}`).toBe("completed")
+        return run!
+      }
+      const first = await route(server, "startRun", {
+        workflowID: "reuse",
+        objective: "first task",
+        requestID: "reuse-run-1",
+        contextID: "task-context-e2e",
+      })
+      const firstRun = await waitRun(String(first.runID))
+      const firstSteps = firstRun.steps as Array<{ nodeID: string; stepID: string; sessionID: string }>
+      expect(firstSteps.map((step) => step.nodeID)).toEqual(["implement", "review", "implement", "review"])
+      const implementSession = firstSteps[0]!.sessionID
+      const reviewSession = firstSteps[1]!.sessionID
+      expect(firstSteps[2]!.sessionID).toBe(implementSession)
+      expect(firstSteps[3]!.sessionID).toBe(reviewSession)
+      expect(new Set(firstSteps.map((step) => step.stepID)).size).toBe(4)
+      expect(alphaRequests.some((request) =>
+        request.messages?.some((message) => typeof message.content === "string" && message.content.includes("fix the regression")))).toBe(true)
+
+      // Restart the server, then run authorized rework for the same task context.
+      await server.stop()
+      await wait(500)
+      server = await serve(project, home)
+      await waitForWorkflow(server, "reuse")
+      const second = await route(server, "startRun", {
+        workflowID: "reuse",
+        objective: "authorized rework",
+        requestID: "reuse-run-2",
+        contextID: "task-context-e2e",
+      })
+      const secondRun = await waitRun(String(second.runID))
+      const secondSteps = secondRun.steps as Array<{ nodeID: string; stepID: string; sessionID: string }>
+      expect(secondSteps.map((step) => step.nodeID)).toEqual(["implement", "review"])
+      expect(secondSteps[0]!.sessionID).toBe(implementSession)
+      expect(secondSteps[1]!.sessionID).toBe(reviewSession)
+    } finally {
+      await server.stop().catch(() => undefined)
+      mockProvider.closeAllConnections()
+      await new Promise<void>((resolve) => mockProvider.close(() => resolve()))
+      await fs.rm(directory, { recursive: true, force: true })
+    }
+  }, 180_000)
+
   it("keeps each agent's configured native permissions in workflow child sessions", async () => {
     const mockProvider = createServer(async (request, response) => {
       try {

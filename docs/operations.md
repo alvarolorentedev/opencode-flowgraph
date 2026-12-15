@@ -10,7 +10,8 @@ Statuses: `running`, `pausing`, `paused`, `blocked`, `completed`, `failed`, `can
 Flowgraph settles the grouping session when every remaining branch is waiting for human review and no node is active. The run stays available for the review decision. Restart reconciliation observes runs at their recorded location and checks harness ownership before settling a paused or terminal grouping session.
 
 
-- Each run has a stable root session. Agent steps use fresh native child sessions, including steps from called workflows. OpenCode wakes the run-scope session when a child finishes, but the run scope never does implementation work and its model errors are unrelated to the workflow. Human steps use no session; their decision is recorded against the root session.
+- Each run has a stable root session. Agent steps use fresh native child sessions by default, including steps from called workflows. With a harness that reports `sessions.reuse`, the same node/agent conversation is resumed on internal loop revisits and on authorized later runs sharing the same opaque `contextID`; without `contextID` reuse stays run-local. Separate nodes/agents keep independent sessions and permissions. OpenCode wakes the run-scope session when a child finishes, but the run scope never does implementation work and its model errors are unrelated to the workflow. Human steps use no session; their decision is recorded against the root session.
+- Native session reuse is an association only, never a conversation store: the engine persists the native session reference, compatibility continuity key, last run/step/prompt identity, and timestamps per project/context/workspace/harness/workflow/call-path/node/agent. It validates the previous step completed and the adapter proves the native session compatible and quiescent before reuse. Missing, incompatible, or definitively unusable sessions fall back to a fresh session; active or unknown state blocks without a duplicate turn or fresh bypass. Every invocation still has a fresh `stepID`/`promptMessageID` fence and stale reports or tool calls cannot advance a newer invocation. Task completion does not delete native conversations. `retireContext` removes this project's associations and tombstones the context so old sessions are never resumed.
 - Separate runs in the same checkout can execute concurrently. They share the files and can conflict if agents write the same paths.
 - The root workflow and all referenced definitions and hashes are snapshotted at start. Native agents are resolved when each session starts, so changes to agent definitions affect later steps.
 - A user pause drains admitted steps and preserves pending branches. A run blocked on a native permission or human decision is not paused; resolve the permission or answer the human step. The CLI starts the drain loop for a run whose previous process exited, so an interrupted active step becomes an explicit blocker and then pauses. A root `complete` is the only successful terminal; a root `fail` records an unsuccessful execution and every child `fail` follows the caller's declared route.
@@ -56,7 +57,14 @@ v1/run-sources/<projectID>/<runID>
 v1/run-harness/<projectID>/<runID>
 v1/workflow-backups/<projectID>/<workflowID>/<hash>
 v1/idem/<projectID>/<sha256(requestID)>
+v1/session-associations/<projectID>/<scope>/<associationHash>
+v1/retired-contexts/<projectID>/<sha256(contextID)>
 ```
+
+`<scope>` is the run identity when no context is supplied, or a hash of the
+opaque `contextID`. Association records contain no transcript or conversation
+history; retirement removes only that project's context-scoped associations and
+adds a tombstone.
 
 Workflow definitions are harness-independent YAML files directly in `.flowgraph/`. The resolver falls back to an existing `.flowgraph/workflows/` directory, then an existing `.opencode/workflows/` directory; the existence of `.flowgraph/` alone never shadows them. OpenCode runtime checkpoints stay in OpenCode plugin storage and are never written into the repository. The standalone CLI keeps its state in `.flowgraph/state`, which lives inside the checkout and can contain objectives and native session references; add it to `.gitignore`, and do not commit or share it. State files and nested directories are not workflow definitions. OpenCode keeps its plugin storage as before.
 
@@ -122,7 +130,9 @@ records, objectives, and native session references and must not be committed.
 | Node succeeded but report is missing | Use the remaining correction attempts where the adapter supports corrections |
 | First valid report exists | Complete the step; later duplicate/conflicting submissions cannot replace it |
 | Node failed or interrupted | Retry verified temporary native failures at the node checkpoint. Permanent failures fail the run. Interruptions with unknown retry intent wait for confirmation. |
-| Node timeout | Interrupt the native session; block as `node_interrupted` (or `ambiguous_node` if stop is unconfirmed); require `confirmRetry` before a fresh session |
+| Node timeout | Interrupt the native session; block as `node_interrupted` (or `ambiguous_node` if stop is unconfirmed); require `confirmRetry` before a fresh session (timeout retries stay fresh rather than resuming the interrupted conversation) |
+| Reused session active or unverifiable | Block as `ambiguous_node`; never create a fresh substitute or submit a duplicate turn; re-check until quiescent or an explicit safe checkpoint applies |
+| Context retired | `retireContext` removes only this project's associations and tombstones the context; old native sessions are never resumed, and native history is never deleted |
 | No terminal idle outcome | Block with `ambiguous_node` |
 | Branch waiting at a human step | Preserve the `human_input` blocker; do not prompt |
 | Branch arrived at a join | Preserve the arrival and reconcile outstanding branches |

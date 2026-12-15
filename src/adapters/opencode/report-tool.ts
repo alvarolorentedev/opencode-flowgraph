@@ -1,11 +1,12 @@
 import { NodeResultSchema, type NodeResult } from "../../workflow/schema.js"
-import type { ReportIntake } from "../../execution/report-intake.js"
+import type { InvocationRegistry, ReportIntake } from "../../execution/report-intake.js"
 import type { OpenCodePluginContext } from "./runtime.js"
 
 export class ReportTool {
   constructor(
     private readonly ctx: OpenCodePluginContext,
     private readonly intake: ReportIntake,
+    private readonly invocations: InvocationRegistry,
   ) {}
 
   async register(): Promise<void> {
@@ -24,8 +25,33 @@ export class ReportTool {
         options: { namespace: "flowgraph", codemode: false },
         execute: async (input: NodeResult, context) => {
           if (context.signal.aborted) throw new Error("workflow node was cancelled")
+          const invocation = this.invocations.get(context.sessionID)
+          if (!invocation) {
+            throw new Error(
+              "flowgraph_report is only available during an active workflow node session. " +
+                "Finish the node normally or use the workflow RPC API to start a run.",
+            )
+          }
+          if (!invocation.submission) throw new Error("workflow invocation has no submission fence")
+          const messages = await this.ctx.session.context({ sessionID: context.sessionID as never }).catch(() => undefined)
+          if (messages === undefined) {
+            throw new Error("could not verify the current workflow turn for this report")
+          }
+          const promptIndex = messages.findIndex((message) =>
+            message.type === "user" && message.id === invocation.submission)
+          const messageIndex = messages.findIndex((message) => message.id === context.messageID)
+          let nextPromptIndex = messages.length
+          for (let index = promptIndex + 1; index < messages.length; index += 1) {
+            if (messages[index]!.type === "user") { nextPromptIndex = index; break }
+          }
+          if (promptIndex < 0 || messageIndex <= promptIndex || messageIndex >= nextPromptIndex) {
+            throw new Error(
+              "flowgraph_report does not belong to the current workflow turn; stale tool calls cannot report results",
+            )
+          }
           await this.intake.submit({
             session: context.sessionID,
+            submission: invocation.submission,
             messageRef: context.messageID,
             toolCallRef: context.id,
             result: input,

@@ -65,6 +65,7 @@ src/
   workflow/                YAML, graph, validation, Mermaid, root resolution
     root.ts                Shared neutral/legacy workflow-directory resolver
   state/                   Store, keys, types, locking
+    associations.ts        Native session association identity keys
   service.ts               Workflow/run facade
   contract.ts              OpenCode RPC schemas
   core.ts                  Portable public schemas/contracts
@@ -95,6 +96,7 @@ The OpenCode RPC entry (`src/rpc.ts`) is a re-export of the adapter’s RPC defi
 - `listAgents` / `resolveAgent`
 - `createRunScope` (optional)
 - `createSession`
+- `resumeSession` (optional; requires `sessions.reuse: true`)
 - `submit`
 - `inspect`
 - `pendingPermissions`
@@ -108,7 +110,13 @@ Key rules:
 - `inspect` is cheap and repeatable; it returns a terminal state only when the harness is finished.
 - `pendingPermissions` returns `unknown` when the adapter cannot prove absence.
 - `cancel` returns `true` only when the stop is confirmed.
+- `resumeSession` never submits work. It returns `reusable` only for a compatible, quiescent native session; `missing`/`incompatible` allow a fresh-session fallback; `active`/`unknown` block without starting a duplicate turn.
 - Adapters must be safe for concurrent calls on different sessions.
+
+The engine distinguishes the persistent native session identity (`sessionID`) from
+the per-invocation submission identity (`promptMessageID`). A reused session
+keeps its `sessionID` while every turn receives a fresh prompt identity and
+`ReportIntake`/adapter fences reject stale reports from an older turn.
 
 `HarnessCapabilities` is defined by one strict Zod schema
 (`HarnessCapabilitiesSchema`) in `src/execution/harness.ts`; the TypeScript type
@@ -244,9 +252,48 @@ adapters that use native structured output. Transports without a native
 tool-call ID use `syntheticReportRef`, which is deterministic per
 run/step/session/attempt and deduplicates like a native ID.
 
+## Native session reuse
+
+When a harness reports `sessions.reuse: true` and exposes `resumeSession`, the
+engine can continue an agent's own native conversation on a later invocation of
+the same workflow node instead of starting a fresh session. The association is
+keyed by the durable scope (`contextID` hash for a task, otherwise the run ID),
+project identity, harness ID, workflow ID, call path, node ID and agent ID. It
+stores only the native session reference, continuity key, last run/step/prompt
+identity and timestamps — never a transcript, conversation copy, or shared
+memory store.
+
+- Internal loops revisit the same node/agent session. Separate nodes and agents
+  keep independent sessions and permissions.
+- With no `contextID`, reuse is run-local. A later authorized run for the same
+  task passes the same opaque `contextID` and resumes its prior session, even
+  after process restart. Different contexts, projects, nodes, agents, or
+  incompatible profiles never inherit it.
+- Before reuse the engine requires the last associated step to be completed and
+  the adapter to prove the native session is compatible and quiescent. Missing,
+  incompatible, or definitively unusable sessions fall back to a fresh session
+  with the normal handover prompt and update the association.
+- `active` or `unknown` session state, unknown permissions, or ambiguous
+  admission blocks without a fresh-session fallback or duplicate turn. A
+  host-local per-association lock serializes concurrent same-key admissions.
+- `promptMessageID` remains the fresh per-invocation fence. The invocation
+  registry only unregisters a matching fence, and stale reports or tool calls
+  from an earlier turn cannot advance a newer invocation. `inspect` may report
+  the current native submission/turn; old finished timestamps or submissions are
+  stale.
+- `retireContext` removes only this project's associations for the context and
+  records a tombstone so old sessions are never resumed. Native sessions and
+  conversation history are never deleted; task completion itself does not
+  delete native conversations.
+
 ## Storage and recovery
 
-`StoragePort` remains a small key/value port. The core uses project-scoped keys and keeps the `v1` layout. No storage schema change is required for the adapter boundary. The OpenCode plugin keeps its existing storage backend and keys; the CLI uses the filesystem port under `.flowgraph/state/`, so CLI state and OpenCode runs are intentionally separate.
+`StoragePort` remains a small key/value port. The core uses project-scoped keys and keeps the `v1` layout. Native session associations add
+`v1/session-associations/<projectID>/<scope>/<hash>` and
+`v1/retired-contexts/<projectID>/<hash>`; the latter is a tombstone, not a
+conversation store. The OpenCode plugin keeps its existing storage backend and
+keys; the CLI uses the filesystem port under `.flowgraph/state/`, so CLI state
+and OpenCode runs are intentionally separate.
 
 Harness identity is stored in a separate key:
 

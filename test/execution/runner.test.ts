@@ -107,7 +107,12 @@ describe("WorkflowRunner", () => {
     expect(final.stepCount).toBe(4)
     expect(final.steps.map((step) => step.nodeID)).toEqual(["developer", "reviewer", "developer", "reviewer"])
     expect(native.prompts.map((prompt) => prompt.agent)).toEqual(["developer", "reviewer", "developer", "reviewer"])
-    expect(new Set(native.prompts.map((prompt) => prompt.sessionID)).size).toBe(4)
+    expect(new Set(native.prompts.map((prompt) => prompt.sessionID)).size).toBe(2)
+    expect(native.prompts[0]?.sessionID).toBe(native.prompts[2]?.sessionID)
+    expect(native.prompts[1]?.sessionID).toBe(native.prompts[3]?.sessionID)
+    expect(native.prompts.map((prompt) => prompt.stepID).length).toBe(new Set(native.prompts.map((prompt) => prompt.stepID)).size)
+    expect(native.prompts.map((prompt) => prompt.promptMessageID).length)
+      .toBe(new Set(native.prompts.map((prompt) => prompt.promptMessageID)).size)
   })
 
   it("routes an unsuccessful structured outcome to fail without failing the step", async () => {

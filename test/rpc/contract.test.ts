@@ -26,6 +26,7 @@ describe("flowgraph RPC contract", () => {
         "pauseRun",
         "respondRun",
         "resumeRun",
+        "retireContext",
         "saveWorkflow",
         "startRun",
         "validateWorkflow",

@@ -14,6 +14,8 @@ import {
   ListRunsOutputSchema,
   ListWorkflowsOutputSchema,
   RespondRunInputSchema,
+  RetireContextInputSchema,
+  RetireContextOutputSchema,
   ResumeRunInputSchema,
   RunControlOutputSchema,
   RunGraphOutputSchema,
@@ -87,6 +89,11 @@ export const FlowgraphRpc = Rpc.define({
     startRun: {
       input: StartRunInputSchema,
       output: StartRunOutputSchema,
+      errors,
+    },
+    retireContext: {
+      input: RetireContextInputSchema,
+      output: RetireContextOutputSchema,
       errors,
     },
     listRuns: {

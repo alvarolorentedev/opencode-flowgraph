@@ -5,13 +5,27 @@ import { parse as parseToml } from "smol-toml"
 import { NodeResultJsonSchema, NodeResultSchema } from "../../core.js"
 import { syntheticReportRef, type InvocationRegistry, type ReportIntake } from "../../execution/report-intake.js"
 import { PLUGIN_VERSION } from "../../version.js"
-import type { HarnessAdapter, PendingPermissions } from "../../execution/harness.js"
+import type { HarnessAdapter, PendingPermissions, SessionReuseState } from "../../execution/harness.js"
 import type { PermissionSummary, ToolAudit } from "../../state/types.js"
 import type { AgentDescriptor } from "../../workflow/validator.js"
+import { sha256 } from "../../util/hash.js"
 import { startAppServer } from "./app-server.js"
 
 type Profile = AgentDescriptor & { instructions: string; codexModel?: string; effort?: string }
-type Session = { ref: string; profile: Profile; turnID?: string; submission?: string; state: "starting" | "running" | "succeeded" | "failed" | "interrupted" | "unknown"; finishedAt?: number; lastReadAt?: number; result?: unknown; error?: string; audit?: ToolAudit; pending: Map<string | number, { method: string; params: Record<string, unknown>; reply: (id: string | number, result?: unknown, error?: { code: number; message: string }) => void }> }
+type SessionState = "ready" | "starting" | "running" | "succeeded" | "failed" | "interrupted" | "unknown"
+type Session = { ref: string; profile: Profile; continuityKey?: string; turnID?: string; submission?: string; state: SessionState; finishedAt?: number; lastReadAt?: number; result?: unknown; error?: string; audit?: ToolAudit; pending: Map<string | number, { method: string; params: Record<string, unknown>; reply: (id: string | number, result?: unknown, error?: { code: number; message: string }) => void }> }
+type SessionRecord = {
+  profileID: string
+  profileFingerprint?: string
+  project?: string
+  continuityKey?: string
+  submission?: string
+  turnID?: string
+}
+
+function profileFingerprint(profile: Profile): string {
+  return sha256(JSON.stringify([profile.id, profile.instructions, profile.codexModel ?? null, profile.effort ?? null]))
+}
 
 const APPROVALS = new Set([
   "item/commandExecution/requestApproval", "item/fileChange/requestApproval",
@@ -32,7 +46,7 @@ function containsPath(root: string, candidate: string): boolean {
 export class CodexHarness implements HarnessAdapter {
   readonly capabilities = {
     id: "codex-app-server", displayName: "Codex App Server", version: PLUGIN_VERSION,
-    agents: { discovery: "configured" as const }, sessions: { runScope: false, adoptLegacyRuns: false },
+    agents: { discovery: "configured" as const }, sessions: { runScope: false, adoptLegacyRuns: false, reuse: true },
     results: { mechanism: "structured_output" as const, corrections: true },
     permissions: { survivesRestart: false, approval: "none" as const },
     security: { nativePermissions: true, protectedPaths: "best_effort" as const, backgroundWork: "unobservable" as const },
@@ -70,8 +84,31 @@ export class CodexHarness implements HarnessAdapter {
     await fs.chmod(this.input.sessionDirectory, 0o700)
     const target = this.recordPath(session.ref)
     const temporary = `${target}.${randomUUID()}.tmp`
-    await fs.writeFile(temporary, JSON.stringify({ profileID: session.profile.id, submission: session.submission, turnID: session.turnID }), { mode: 0o600 })
+    const record: SessionRecord = {
+      profileID: session.profile.id,
+      profileFingerprint: profileFingerprint(session.profile),
+      project: this.input.project,
+      ...(session.continuityKey === undefined ? {} : { continuityKey: session.continuityKey }),
+      ...(session.submission === undefined ? {} : { submission: session.submission }),
+      ...(session.turnID === undefined ? {} : { turnID: session.turnID }),
+    }
+    await fs.writeFile(temporary, JSON.stringify(record), { mode: 0o600 })
     await fs.rename(temporary, target)
+  }
+
+  private async readSessionRecord(ref: string): Promise<SessionRecord | undefined> {
+    let raw: string
+    try {
+      raw = await fs.readFile(this.recordPath(ref), "utf8")
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined
+      throw error
+    }
+    const record = JSON.parse(raw) as Partial<SessionRecord>
+    if (typeof record?.profileID !== "string" || record.profileID.length === 0) {
+      throw new Error("Codex session record is invalid")
+    }
+    return record as SessionRecord
   }
 
   async start(): Promise<void> {
@@ -164,7 +201,7 @@ export class CodexHarness implements HarnessAdapter {
     return found[0]
   }
 
-  async createSession(input: { agentRef: string; title: string; metadata: Record<string, string> }): Promise<{ ref: string }> {
+  async createSession(input: { agentRef: string; title: string; metadata: Record<string, string>; ref?: string; parent?: string }): Promise<{ ref: string }> {
     if (!this.app) throw new Error("Codex App Server is not initialized")
     const profile = await this.readProfile(path.join(this.input.agentDirectory, `${input.agentRef}.toml`))
     const [projectRoot, protectedRoot] = await Promise.all([
@@ -208,31 +245,113 @@ export class CodexHarness implements HarnessAdapter {
     if (started.activePermissionProfile?.id !== "flowgraph_worker") {
       throw new Error("Codex did not activate FlowGraph's restricted project profile. The workflow step was not started.")
     }
-    const session = { ref, profile, state: "starting" as const, pending: new Map() }
+    const session: Session = {
+      ref, profile, state: "ready", pending: new Map(),
+      ...(typeof input.metadata?.continuityKey === "string" ? { continuityKey: input.metadata.continuityKey } : {}),
+    }
     this.sessions.set(ref, session)
     await this.saveSession(session)
     return { ref }
   }
 
+  async resumeSession(input: {
+    ref: string
+    agentRef: string
+    metadata: Record<string, string>
+    parent?: string
+  }): Promise<SessionReuseState> {
+    if (!this.app) return "unknown"
+    let record: SessionRecord | undefined
+    try {
+      record = await this.readSessionRecord(input.ref)
+    } catch {
+      return "incompatible"
+    }
+    if (record === undefined) return "missing"
+    const continuityKey = input.metadata.continuityKey
+    if (!continuityKey || record.continuityKey !== continuityKey) return "incompatible"
+    if (record.profileID !== input.agentRef) return "incompatible"
+    if (record.project !== this.input.project) return "incompatible"
+    let profile: Profile
+    try {
+      profile = await this.readProfile(path.join(this.input.agentDirectory, `${input.agentRef}.toml`))
+    } catch {
+      return "incompatible"
+    }
+    if (record.profileFingerprint !== profileFingerprint(profile)) return "incompatible"
+
+    const existing = this.sessions.get(input.ref)
+    if (existing && existing.pending.size > 0) return "active"
+    if (existing && (existing.state === "running" || existing.state === "starting")) return "active"
+
+    let resumed: any
+    let thread: any
+    try {
+      resumed = await this.app.send("thread/resume", { threadId: input.ref })
+      if (resumed?.thread?.id !== input.ref) return "unknown"
+      thread = await this.app.send("thread/read", { threadId: input.ref, includeTurns: true })
+    } catch {
+      return "unknown"
+    }
+    const turns = thread?.thread?.turns ?? []
+    if (turns.some((turn: any) => turn.status === "inProgress")) return "active"
+    const recordedSubmission = record.submission
+    const target = record.turnID
+      ? turns.find((turn: any) => turn.id === record.turnID)
+      : recordedSubmission
+        ? turns.find((turn: any) => containsClientID(turn, recordedSubmission))
+        : undefined
+    if (!target) return "unknown"
+    if (target.status === "completed") {
+      this.sessions.set(input.ref, {
+        ref: input.ref,
+        profile,
+        state: "succeeded",
+        pending: new Map(),
+        turnID: target.id,
+        finishedAt: nativeTime(target.completedAt) ?? Date.now(),
+        ...(record.continuityKey === undefined ? {} : { continuityKey: record.continuityKey }),
+        ...(record.submission === undefined ? {} : { submission: record.submission }),
+        ...(existing?.audit === undefined ? {} : { audit: existing.audit }),
+      })
+      return "reusable"
+    }
+    if (target.status === "interrupted" || target.status === "failed") return "incompatible"
+    return "unknown"
+  }
+
   async submit(input: { session: string; submission: string; text: string; metadata?: Record<string, string> }): Promise<void> {
     const session = await this.session(input.session)
-    if (!this.app || session.state === "running") throw new Error("Codex session already has an active turn")
+    if (!this.app) throw new Error("Codex App Server is not initialized")
+    if (session.pending.size > 0) throw new Error("Codex session is waiting for a permission decision")
+    if (session.state !== "ready" && session.state !== "succeeded") {
+      throw new Error(`Codex session cannot accept a turn while ${session.state}`)
+    }
     const correction = input.metadata?.correction === "true"
     session.submission = input.submission
     session.state = "running"
     delete session.turnID
     delete session.finishedAt
     delete session.result
+    delete session.error
     await this.saveSession(session)
-    const response = await this.app.send("turn/start", {
-      threadId: session.ref, clientUserMessageId: input.submission,
-      disabledPluginIds: [this.input.pluginID],
-      input: [{ type: "text", text: input.text }], outputSchema: NodeResultJsonSchema,
-      approvalPolicy: correction ? "never" : "on-request",
-      ...(correction ? { permissions: "flowgraph_correction" } : { permissions: "flowgraph_worker" }),
-      ...(session.profile.codexModel ? { model: session.profile.codexModel } : {}),
-      ...(session.profile.effort ? { effort: session.profile.effort } : {}),
-    })
+    let response: any
+    try {
+      response = await this.app.send("turn/start", {
+        threadId: session.ref, clientUserMessageId: input.submission,
+        disabledPluginIds: [this.input.pluginID],
+        input: [{ type: "text", text: input.text }], outputSchema: NodeResultJsonSchema,
+        approvalPolicy: correction ? "never" : "on-request",
+        ...(correction ? { permissions: "flowgraph_correction" } : { permissions: "flowgraph_worker" }),
+        ...(session.profile.codexModel ? { model: session.profile.codexModel } : {}),
+        ...(session.profile.effort ? { effort: session.profile.effort } : {}),
+      })
+    } catch (error) {
+      session.state = "unknown"
+      session.error = error instanceof Error ? error.message : String(error)
+      await this.saveSession(session).catch(() => undefined)
+      throw error
+    }
     session.turnID = response.turn?.id
     if (!session.turnID) { session.state = "unknown"; throw new Error("Codex turn/start returned no turn ID") }
     await this.saveSession(session)
@@ -243,16 +362,21 @@ export class CodexHarness implements HarnessAdapter {
     const existing = this.sessions.get(ref)
     if (existing) return existing
     if (!this.app) throw new Error("Codex App Server is not initialized")
-    const record = JSON.parse(await fs.readFile(this.recordPath(ref), "utf8")) as { profileID: string; submission?: string; turnID?: string }
+    const record = await this.readSessionRecord(ref)
+    if (!record) throw new Error("Codex session record not found")
     const resumed = await this.app.send("thread/resume", { threadId: ref })
     const thread = await this.app.send("thread/read", { threadId: ref, includeTurns: true })
     const turns = thread.thread?.turns ?? []
     const profile = await this.readProfile(path.join(this.input.agentDirectory, `${record.profileID}.toml`))
     const submission = record.submission
-    const associated = submission ? turns.find((turn: any) => containsClientID(turn, submission)) : undefined
-    const last = submission === undefined ? turns.at(-1) : associated
+    const last = record.turnID
+      ? turns.find((turn: any) => turn.id === record.turnID)
+      : submission
+        ? turns.find((turn: any) => containsClientID(turn, submission))
+        : undefined
     const session: Session = {
       ref, profile, state: "unknown", pending: new Map(),
+      ...(record.continuityKey === undefined ? {} : { continuityKey: record.continuityKey }),
       ...(resumed?.thread?.id === ref && last?.id ? { turnID: last.id } : {}),
       ...(record.submission ? { submission: record.submission } : {}),
       ...(last?.status === "completed" ? { state: "succeeded" as const, finishedAt: nativeTime(last.completedAt) ?? Date.now() } : {}),
@@ -270,12 +394,14 @@ export class CodexHarness implements HarnessAdapter {
     if (session.result || !session.submission) return
     const items = turn?.items ?? []
     const message = items.filter((item: any) => item.type === "agentMessage").at(-1)
+    const invocation = this.input.invocations.getBySubmission(session.ref, session.submission)
+    if (!invocation) return
     try {
       const parsed = NodeResultSchema.parse(JSON.parse(message?.text ?? ""))
-      const invocation = this.input.invocations.get(session.ref)
-      if (!invocation) throw new Error("completed native work is waiting for FlowGraph recovery")
       await this.input.intake.submit({
-        session: session.ref, messageRef: message?.id ?? turn.id,
+        session: session.ref,
+        submission: invocation.submission,
+        messageRef: message?.id ?? turn.id,
         toolCallRef: syntheticReportRef(invocation.runID, invocation.stepID, session.ref, invocation.attempt), result: parsed,
       })
       session.result = parsed
@@ -355,7 +481,10 @@ export class CodexHarness implements HarnessAdapter {
     const session = await this.session(ref)
     await this.reconcile(session)
     return {
-      sessionRef: ref, state: session.state,
+      sessionRef: ref,
+      state: session.state === "ready" ? "starting" as const : session.state,
+      ...(session.submission === undefined ? {} : { submission: session.submission }),
+      ...(session.turnID === undefined ? {} : { turnID: session.turnID }),
       ...(session.finishedAt ? { finishedAt: session.finishedAt } : {}),
       ...(session.audit ? { audit: session.audit } : {}),
       ...(session.error ? { error: { message: session.error, type: "codex_app_server" } } : {}),
@@ -400,8 +529,8 @@ export class CodexHarness implements HarnessAdapter {
     }
     collect(history?.thread)
     if (seen.length) return "admitted" as const
-    const record = JSON.parse(await fs.readFile(this.recordPath(ref), "utf8").catch(() => "{}")) as { submission?: string }
-    return record.submission && record.submission !== submission ? "not_admitted" as const : "unknown" as const
+    const record = await this.readSessionRecord(ref).catch(() => undefined)
+    return record?.submission && record.submission !== submission ? "not_admitted" as const : "unknown" as const
   }
 
   completionInstruction(input: { allowedOutcomes: string[] }): string {

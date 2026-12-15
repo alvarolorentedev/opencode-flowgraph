@@ -24,7 +24,7 @@ import {
 const tools = [
   { name: "flowgraph_list", description: "Discover project workflows and Codex agent profiles.", inputSchema: { type: "object", properties: {}, additionalProperties: false } },
   { name: "flowgraph_setup", description: "Create the FlowGraph starter workflow and missing developer and reviewer profiles without replacing existing files.", inputSchema: { type: "object", properties: {}, additionalProperties: false } },
-  { name: "flowgraph_run", description: "Start a project workflow and return its run ID.", inputSchema: { type: "object", properties: { workflowID: { type: "string", description: "Workflow name shown by flowgraph_list." }, objective: { type: "string", description: "The result the workflow should deliver." }, requestID: { type: "string", description: "A unique value for this start request." } }, required: ["workflowID", "objective", "requestID"], additionalProperties: false } },
+  { name: "flowgraph_run", description: "Start a project workflow and return its run ID.", inputSchema: { type: "object", properties: { workflowID: { type: "string", description: "Workflow name shown by flowgraph_list." }, objective: { type: "string", description: "The result the workflow should deliver." }, requestID: { type: "string", description: "A unique value for this start request." }, contextID: { type: "string", description: "Opaque stable task context identity for authorized session reuse across runs." } }, required: ["workflowID", "objective", "requestID"], additionalProperties: false } },
   { name: "flowgraph_status", description: "Inspect workflow progress, results, blockers, and pending permissions.", inputSchema: { type: "object", properties: { runID: { type: "string" } }, required: ["runID"], additionalProperties: false } },
   { name: GRAPH_TOOL_NAME, title: "FlowGraph", description: "Show the workflow graph, active node, node states, blockers, and pending permissions for a FlowGraph run. If runID is omitted, show the latest run. The FlowGraph conversation panel uses this data; calling the tool does not guarantee the panel is focused.", inputSchema: { type: "object", properties: { runID: { type: "string", description: "Run ID from flowgraph_run or flowgraph_status. Omit to use the latest run." } }, additionalProperties: false } },
   { name: "flowgraph_pause", description: "Pause a workflow after its active native turns drain.", inputSchema: controlSchema() },
@@ -278,7 +278,12 @@ async function callTool(name: string, args: Message, runtime: FlowgraphRuntime):
       })
     }
     case "flowgraph_setup": return text(await setup(runtime))
-    case "flowgraph_run": return text(await api.startRun(String(args.workflowID), String(args.objective), String(args.requestID)))
+    case "flowgraph_run": return text(await api.startRun(
+      String(args.workflowID),
+      String(args.objective),
+      String(args.requestID),
+      typeof args.contextID === "string" && args.contextID.length > 0 ? { contextID: args.contextID } : {},
+    ))
     case "flowgraph_status": {
       const detail = await api.getRun(String(args.runID))
       const graph = graphSnapshot(await api.getRunGraph(String(args.runID)))

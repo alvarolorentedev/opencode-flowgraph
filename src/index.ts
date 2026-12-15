@@ -55,7 +55,7 @@ export default Plugin.define({
     const { service, intake, invocations } = runtime
     if (runtime.repo.warning) console.warn(`flowgraph: ${runtime.repo.warning}`)
 
-    const reportTool = new ReportTool(ctx, intake)
+    const reportTool = new ReportTool(ctx, intake, invocations)
     await reportTool.register()
     await reportTool.requireTool()
     const protectedPaths = Array.isArray(ctx.options.protectedPaths)

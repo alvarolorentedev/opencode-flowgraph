@@ -27,6 +27,13 @@ export interface HarnessAdapter {
     parent?: SessionRef
   }): Promise<{ ref: SessionRef }>
 
+  resumeSession?(input: {
+    ref: SessionRef
+    agentRef: string
+    metadata: Record<string, string>
+    parent?: SessionRef
+  }): Promise<"reusable" | "missing" | "incompatible" | "active" | "unknown">
+
   submit(input: {
     session: SessionRef
     submission: SubmissionRef
@@ -60,6 +67,9 @@ export interface HarnessAdapter {
 - `inspect` must be cheap. Fetch messages/audit only when the native work is terminal. Use `finishedAt` when the harness exposes an idle/completion timestamp. It may lazily reattach/read a native session after a restart, but must never submit work. It may return per-turn `turnAccounting`, cumulative `usage`/`audit`, and a `backgroundWork` observation.
 - `pendingPermissions` must return `unknown` if absence cannot be proven. Never return `none` by default after a restart.
 - `cancel` returns `true` only when the harness confirmed the stop.
+- `resumeSession` (with `sessions.reuse: true`) must never submit work. It verifies the native session still exists, matches the agent/profile/model/workspace/location and `metadata.continuityKey`, has no pending permission or unresolved admission, and is in a usable quiescent terminal turn. Only `reusable` permits continuation; `missing`/`incompatible` allow a fresh-session fallback; `active`/`unknown` must block without a duplicate turn or fresh bypass.
+- `submit` must fail closed when the session is active, starting, unknown, or in an unusable terminal state. Do not start overlapping turns in one session.
+- `inspect` may report `submission` (and `turnID` when available) so the engine can reject stale snapshots from an older turn of a reused session.
 - `completionInstruction` must tell the agent exactly how to return the structured result. It is static adapter text, never derived from agent output.
 
 Adapters must be safe for concurrent calls on different sessions. The engine observes parallel branches concurrently.
@@ -154,6 +164,7 @@ resumable.
 | `agents.discovery` | `native` catalog or configured profiles. |
 | `sessions.runScope` | The adapter can create a non-node grouping session. |
 | `sessions.adoptLegacyRuns` | Only the adapter that wrote pre-identity runs may adopt them. OpenCode only. |
+| `sessions.reuse` | The adapter can safely continue a compatible quiescent native session via `resumeSession`. Default false. |
 | `results.mechanism` | `native_tool`, `structured_output`, `mcp_tool`, or `none`. `none` makes agent nodes invalid. |
 | `results.corrections` | The adapter can submit a correction prompt on the same session. |
 | `permissions.survivesRestart` | Pending requests remain queryable after a process restart. |
@@ -197,7 +208,9 @@ await intake.submit({
 })
 ```
 
-OpenCode validates the tool input and the intake re-validates the result.
+OpenCode validates the tool input, verifies the tool message belongs to the
+current submission turn (after the current user prompt and before the next), and
+the intake re-validates the result against the submission fence.
 
 ### Native structured output (Claude, Codex)
 
@@ -258,8 +271,8 @@ Do not introduce a universal agent definition. Flowgraph resolves the YAML `agen
 
 ## Session and recovery differences
 
-- **OpenCode:** native session IDs, parent/child sessions, queryable permissions, context-based admission proof. OpenCode wakes the run-scope parent after every child completion, and no supported API disables that while keeping the native link for grouping and restart recovery. The optional `coordinatorModel` plugin option selects the run-scope model; the run scope adds no permission rules, so each node session keeps its agent's native permissions. Run-scope errors never advance or block the workflow.
-- **Codex app-server:** `thread/start` returns a thread ID immediately; `thread/resume` resumes; approvals arrive as server requests; `turn/interrupt` cancels. Pending approvals are not queryable after restart.
+- **OpenCode:** native session IDs, parent/child sessions, queryable permissions, context-based admission proof. OpenCode wakes the run-scope parent after every child completion, and no supported API disables that while keeping the native link for grouping and restart recovery. The optional `coordinatorModel` plugin option selects the run-scope model; the run scope adds no permission rules, so each node session keeps its agent's native permissions. Run-scope errors never advance or block the workflow. Native reuse continues the same session with `session.prompt` and a fresh idempotent prompt ID; compatibility checks `session.agent`, model, location directory, `metadata.continuityKey`, pending permissions and a quiescent `succeeded`/idle state. A reused child keeps its original `parentID`/run-scope link; that old run scope is inert and is not reused as a node conversation. The report tool verifies the tool message lies in the current submission turn before intake.
+- **Codex app-server:** `thread/start` returns a thread ID immediately; `thread/resume` resumes; approvals arrive as server requests; `turn/interrupt` cancels. Pending approvals are not queryable after restart. Native reuse stores a profile fingerprint (developer instructions/model/effort), project, continuity key, submission and turn ID with the session record; resume verifies them through `thread/resume`/`thread/read`. An old completed turn is never consumed as a new invocation's result, and a profile change falls back to a fresh thread.
 - **Claude Agent SDK:** sessions persist to disk and can be resumed; `canUseTool` is a host callback; `interrupt()`/`AbortController` cancels. The SDK does not expose a session ID before the first query message, so the adapter may need a durable local-ref → native-session mapping. If the mapping is missing after a crash, return `unknown`.
 - **ACP:** `session/new` returns an ID immediately; `session/load`/`session/resume` are optional capabilities; `session/cancel` cancels. Pending permission requests are connection-bound; after a restart they are unknown.
 
@@ -362,6 +375,7 @@ Before implementing a full ACP adapter:
 | Approval UI | native | host | host | host |
 | Protected paths | tool hook | approval/sandbox | PreToolUse | permission/fs |
 | Background work blocked | yes | no | no | no |
+| Native session reuse | yes | yes (profile verified) | capability-dependent | capability-dependent |
 | Cost reporting | yes | no | yes | optional |
 
 This table is a design aid, not a support claim. Only OpenCode is implemented and supported.

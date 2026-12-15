@@ -164,7 +164,7 @@ export const ActiveStepSchema = z
     agentID: z.string().min(1).max(128),
     sessionID: z.string().min(1).max(128),
     promptMessageID: z.string().min(1).max(128),
-    phase: z.enum(["prepared", "creating", "session_created", "ready", "prompting", "prompted", "completed", "failed", "ambiguous"]),
+    phase: z.enum(["prepared", "creating", "session_created", "reusing", "ready", "prompting", "prompted", "completed", "failed", "ambiguous"]),
     startedAt: z.number().int().nonnegative(),
     promptedAt: z.number().int().nonnegative().optional(),
     submittingAt: z.number().int().nonnegative().optional(),
@@ -245,6 +245,8 @@ export const RunRecordSchema = z
     workflowID: z.string().min(1).max(64),
     requestID: z.string().min(1).max(128),
     requestHash: z.string().length(64),
+    /** Opaque caller-supplied task context identity. Never logged, prompted, or emitted. */
+    contextID: z.string().min(1).max(128).optional(),
 
     project: ProjectIdentitySchema,
     workflowHash: z.string().length(64),
@@ -362,6 +364,35 @@ export const RunHarnessSchema = z
   })
   .strict()
 export type RunHarness = z.infer<typeof RunHarnessSchema>
+
+export const SessionAssociationSchema = z
+  .object({
+    schemaVersion: z.literal(1),
+    scope: z.string().min(1).max(160),
+    project: ProjectIdentitySchema,
+    harnessID: z.string().min(1).max(64),
+    workflowID: WorkflowIdSchema,
+    callPath: z.array(NodeIdSchema).max(HARD_LIMITS.maxWorkflows),
+    nodeID: z.string().min(1).max(64),
+    agentID: z.string().min(1).max(128),
+    sessionRef: z.string().min(1).max(128),
+    continuityKey: z.string().min(1).max(128),
+    lastRunID: z.string().min(1).max(64),
+    lastStepID: z.string().min(1).max(64),
+    lastPromptMessageID: z.string().min(1).max(128),
+    createdAt: z.number().int().nonnegative(),
+    updatedAt: z.number().int().nonnegative(),
+  })
+  .strict()
+export type SessionAssociation = z.infer<typeof SessionAssociationSchema>
+
+export const RetiredContextSchema = z
+  .object({
+    schemaVersion: z.literal(1),
+    retiredAt: z.number().int().nonnegative(),
+  })
+  .strict()
+export type RetiredContext = z.infer<typeof RetiredContextSchema>
 
 export const RunSummarySchema = z
   .object({

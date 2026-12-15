@@ -13,13 +13,17 @@ export type ActiveInvocation = {
   allowedOutcomes: string[]
   attempt: number
   reported: number
+  /** Fresh per-turn submission fence. A session can be reused across steps. */
+  submission?: string
   lastReport?: ReportRecord
 }
 
 export type InvocationRegistry = {
   register(invocation: ActiveInvocation): void
-  unregister(sessionID: SessionRef): void
+  /** Remove only when the invocation's submission fence matches. */
+  unregister(sessionID: SessionRef, submission?: string): void
   get(sessionID: SessionRef): ActiveInvocation | undefined
+  getBySubmission(sessionID: SessionRef, submission: string): ActiveInvocation | undefined
   has(sessionID: SessionRef): boolean
   sessions(): SessionRef[]
 }
@@ -30,11 +34,18 @@ export function createInvocationRegistry(): InvocationRegistry {
     register(invocation) {
       active.set(invocation.sessionID, invocation)
     },
-    unregister(sessionID) {
+    unregister(sessionID, submission) {
+      const current = active.get(sessionID)
+      if (!current) return
+      if ((submission ?? undefined) !== (current.submission ?? undefined)) return
       active.delete(sessionID)
     },
     get(sessionID) {
       return active.get(sessionID)
+    },
+    getBySubmission(sessionID, submission) {
+      const current = active.get(sessionID)
+      return current?.submission === submission ? current : undefined
     },
     has(sessionID) {
       return active.has(sessionID)
@@ -47,6 +58,8 @@ export function createInvocationRegistry(): InvocationRegistry {
 
 export type ReportSubmission = {
   session: SessionRef
+  /** Submission fence for the current turn. Required for adapters with reusable sessions. */
+  submission?: string
   messageRef: string
   toolCallRef: string
   result: NodeResult
@@ -75,8 +88,18 @@ export class ReportIntake {
   ) {}
 
   async submit(input: ReportSubmission): Promise<ReportRecord> {
-    const invocation = this.invocations.get(input.session)
+    const current = this.invocations.get(input.session)
+    const invocation = input.submission === undefined
+      ? current
+      : this.invocations.getBySubmission(input.session, input.submission) ??
+        (current?.submission === undefined ? current : undefined)
     if (!invocation) {
+      if (this.invocations.has(input.session)) {
+        throw new Error(
+          "flowgraph_report does not belong to the current workflow invocation; " +
+            "only the active turn for this node may report a result.",
+        )
+      }
       throw new Error(
         "flowgraph_report is only available during an active workflow node session. " +
           "Finish the node normally or use the workflow RPC API to start a run.",

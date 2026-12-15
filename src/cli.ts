@@ -54,12 +54,14 @@ Commands:
   resume <run-id>                  Resume a run
   cancel <run-id>                  Cancel a run
   respond <run-id> --outcome <outcome>  Answer a human step
+  retire-context <context-id>      Deactivate native session reuse for a task context
 
 Options:
   --project <directory>        Project directory (default: cwd)
   --workflow-dir <directory>   Explicit workflow directory inside the project
   --state-dir <directory>      Runtime state directory inside the project (default ".flowgraph/state"; must be a subdirectory)
   --adapter-module <path>      Trusted local module exporting createHarnessAdapter
+  --context-id <id>            Opaque task context identity for native session reuse
   --json                       Machine-readable output
   --confirm-retry              Resume an ambiguous node after confirming it stopped
   --node <id>                  Human step to answer when several are waiting
@@ -113,6 +115,7 @@ type Flags = {
   workflowDir?: string
   stateDir?: string
   adapterModule?: string
+  contextId?: string
   outcome?: string
   node?: string
   feedback?: string
@@ -147,7 +150,7 @@ type Interrupts = {
   dispose: () => void
 }
 
-const VALUE_FLAGS = new Set(["project", "workflow-dir", "state-dir", "adapter-module", "outcome", "node", "feedback"])
+const VALUE_FLAGS = new Set(["project", "workflow-dir", "state-dir", "adapter-module", "context-id", "outcome", "node", "feedback"])
 const BOOLEAN_FLAGS = new Set(["json", "confirm-retry", "help", "version"])
 
 function flagName(raw: string): string {
@@ -199,6 +202,7 @@ export function parseArgs(argv: string[]): Parsed {
     else if (name === "workflow-dir") flags.workflowDir = value
     else if (name === "state-dir") flags.stateDir = value
     else if (name === "adapter-module") flags.adapterModule = value
+    else if (name === "context-id") flags.contextId = value
     else if (name === "outcome") flags.outcome = value
     else if (name === "node") flags.node = value
     else if (name === "feedback") flags.feedback = value
@@ -936,7 +940,12 @@ async function startRun(context: Context): Promise<number> {
     const early = context.interrupts.signal()
     if (early !== undefined) return interruptedResult(context, undefined, early, "run-start")
     await runtime.start()
-    const started = await runtime.service.startRun(workflowID, objective, randomUUID())
+    const started = await runtime.service.startRun(
+      workflowID,
+      objective,
+      randomUUID(),
+      context.flags.contextId === undefined ? {} : { contextID: context.flags.contextId },
+    )
     if (context.flags.json) {
       jsonLine(context, {
         type: "started",
@@ -1008,6 +1017,19 @@ async function controlRun(context: Context, action: "pause" | "resume" | "cancel
   }
 }
 
+async function retireContext(context: Context): Promise<number> {
+  const contextID = context.positionals[0] ?? context.flags.contextId
+  if (contextID === undefined || contextID.length === 0) {
+    throw new UsageError("retire-context needs a context ID")
+  }
+  if (contextID.length > 128) throw new UsageError("context ID must be at most 128 characters")
+  const store = storeFor(context)
+  await store.retireContext(context.project.id, sha256(contextID), Date.now())
+  if (context.flags.json) jsonLine(context, { retired: true })
+  else write(context, "Native session reuse retired for this task context.")
+  return 0
+}
+
 async function dispatch(context: Context): Promise<number> {
   const command = context.command
   switch (command) {
@@ -1017,6 +1039,7 @@ async function dispatch(context: Context): Promise<number> {
     case "run": return startRun(context)
     case "runs": return listRuns(context)
     case "graph": return runGraph(context)
+    case "retire-context": return retireContext(context)
     case "pause":
     case "resume":
     case "cancel":

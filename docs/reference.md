@@ -9,7 +9,7 @@ You bring two things:
 1. **Agents** — native agents owned by the active harness. OpenCode uses Markdown files in `.opencode/agents`; Codex uses TOML profiles in `.codex/agents`.
 2. **A workflow** — a harness-independent YAML graph in `.flowgraph/*.yaml`. Existing workflow definitions remain reusable across OpenCode, Codex, and other supported harnesses.
 
-The plugin validates the graph, then runs one node at a time. Agent nodes use fresh native sessions from the active harness; human nodes wait for a decision. Each node reports an outcome. The validated graph — not the agent — decides where the run goes next. State is checkpointed after every step, so runs can pause and recover without losing completed work.
+The plugin validates the graph, then runs one node at a time. Agent nodes use fresh native sessions from the active harness, or resume the same compatible node/agent conversation on loop revisits and later authorized runs sharing an opaque `contextID` when the harness supports safe native reuse; human nodes wait for a decision. Each node reports an outcome. The validated graph — not the agent — decides where the run goes next. State is checkpointed after every step, so runs can pause and recover without losing completed work.
 
 FlowGraph is split into a portable workflow core and a harness adapter. The core owns graphs, scheduling, checkpoints, recovery, and structured outcomes. The adapter owns native agents, sessions, models, permissions, and tools. OpenCode is the stable reference adapter; Codex Desktop is alpha. The core exposes the active adapter's capabilities and keeps runs written by another harness visible but read-only. A run's first valid structured report is canonical, so duplicate or conflicting reports cannot overwrite it. See [`docs/architecture.md`](architecture.md) and [`docs/adapters.md`](adapters.md).
 
@@ -59,11 +59,18 @@ module:
 
 ```bash
 flowgraph run development "Add retry handling" --adapter-module ./my-adapter.mjs
+flowgraph run development "Continue the task" --context-id task_123 --adapter-module ./my-adapter.mjs
+flowgraph retire-context task_123
 flowgraph resume <run-id> --adapter-module ./my-adapter.mjs --confirm-retry
 flowgraph respond <run-id> --outcome approved --adapter-module ./my-adapter.mjs
 flowgraph pause <run-id> --adapter-module ./my-adapter.mjs
 flowgraph cancel <run-id> --adapter-module ./my-adapter.mjs
 ```
+
+`--context-id` is an opaque task context identity for native session reuse. It is
+never logged or prompted; omitting it keeps reuse run-local. `retire-context`
+deactivates reuse for that context in this project without deleting native
+sessions or conversation history.
 
 The module must export `createHarnessAdapter(context)` returning a
 `HarnessAdapter`. Adapter modules are trusted code and run in the CLI process.
@@ -83,7 +90,7 @@ active nodes, press Ctrl-C to stop waiting; the run stays `pausing` with its
 checkpoint and can be resumed.
 
 Useful flags: `--project <dir>`, `--workflow-dir <dir>`, `--state-dir <dir>`,
-`--adapter-module <path>`, `--json`. Human-readable output is the default;
+`--adapter-module <path>`, `--context-id <id>`, `--json`. Human-readable output is the default;
 `--json` prints machine-readable JSON, or NDJSON for `run`. Exit codes are `0`
 for success, blocked, or cancelled; `1` for invalid or rejected operations; `2`
 for usage or unsafe directories; and `3` when an adapter is missing or rejected.
@@ -132,6 +139,7 @@ Mermaid, and validation helpers.
 - Runs written by another harness are visible and read-only.
 - No hosted workflow execution, visual editor, or browser UI.
 - Exactly-once external side effects are not promised. Cost is reported, not capped.
+- Native session reuse depends on adapter proof of quiescence and compatibility. Missing/incompatible sessions use a fresh-session fallback; active or unknown native state blocks rather than starting a duplicate turn. OpenCode reused children keep their original parent/run-scope link (the old run scope is inert); Codex resume verifies a saved profile fingerprint and never re-consumes an old completed turn. Native conversation history remains harness-owned; FlowGraph stores only the session association and never deletes conversations.
 - The Desktop GUI is experimental; the TUI and RPC are the stable surfaces.
 
 ## Ready-made examples
