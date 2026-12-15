@@ -1,3 +1,4 @@
+import stringWidth from "string-width"
 import type { RunGraphNode, RunGraphOutput } from "../contract.js"
 import { terminalLabel } from "../workflow/graph.js"
 
@@ -85,65 +86,18 @@ const MASK_CHARS: Record<number, string> = {
 
 const segmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" })
 
-function charWidth(code: number): number {
-  if (code === 0) return 0
-  if (code < 32 || (code >= 0x7f && code < 0xa0)) return 0
-  if (
-    (code >= 0x0300 && code <= 0x036f) ||
-    (code >= 0x1ab0 && code <= 0x1aff) ||
-    (code >= 0x1dc0 && code <= 0x1dff) ||
-    (code >= 0x20d0 && code <= 0x20ff) ||
-    (code >= 0xfe20 && code <= 0xfe2f) ||
-    (code >= 0x200b && code <= 0x200f) ||
-    (code >= 0x2060 && code <= 0x206f) ||
-    code === 0xfeff
-  ) {
-    return 0
-  }
-  if (
-    code >= 0x1100 &&
-    (code <= 0x115f ||
-      code === 0x2329 ||
-      code === 0x232a ||
-      (code >= 0x2e80 && code <= 0xa4cf && code !== 0x303f) ||
-      (code >= 0xac00 && code <= 0xd7a3) ||
-      (code >= 0xf900 && code <= 0xfaff) ||
-      (code >= 0xfe10 && code <= 0xfe19) ||
-      (code >= 0xfe30 && code <= 0xfe6f) ||
-      (code >= 0xff00 && code <= 0xff60) ||
-      (code >= 0xffe0 && code <= 0xffe6) ||
-      (code >= 0x1f1e6 && code <= 0x1f1ff) ||
-      (code >= 0x1f300 && code <= 0x1f64f) ||
-      (code >= 0x1f680 && code <= 0x1f6ff) ||
-      (code >= 0x1f900 && code <= 0x1f9ff) ||
-      (code >= 0x1fa70 && code <= 0x1faff) ||
-      (code >= 0x20000 && code <= 0x3fffd))
-  ) {
-    return 2
-  }
-  return 1
-}
-
-function graphemeWidth(grapheme: string): number {
-  let width = 0
-  for (const char of grapheme) width = Math.max(width, charWidth(char.codePointAt(0) ?? 0))
-  return width
-}
-
 export function textWidth(text: string): number {
-  let width = 0
-  for (const { segment } of segmenter.segment(text)) width += graphemeWidth(segment)
-  return width
+  return stringWidth(text)
 }
 
 function truncate(text: string, maxWidth: number): string {
   if (maxWidth <= 0) return ""
-  if (textWidth(text) <= maxWidth) return text
+  if (stringWidth(text) <= maxWidth) return text
   if (maxWidth === 1) return "…"
   let width = 0
   let result = ""
   for (const { segment } of segmenter.segment(text)) {
-    const next = width + graphemeWidth(segment)
+    const next = width + stringWidth(segment)
     if (next > maxWidth - 1) break
     result += segment
     width = next
@@ -219,7 +173,7 @@ class Canvas {
     let cursor = x
     const limit = x + maxWidth
     for (const { segment } of segmenter.segment(text)) {
-      const width = graphemeWidth(segment)
+      const width = stringWidth(segment)
       if (width === 0) continue
       if (cursor + width > limit || cursor + width > this.width) break
       const cell = this.cell(cursor, y)

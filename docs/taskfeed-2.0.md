@@ -121,6 +121,31 @@ harness owns history, compaction, prompt caching and model context.
 not require any shared-memory storage implementation for native reuse; existing
 workflow results remain the handover fallback.
 
+## Uncapped objective compatibility
+
+FlowGraph no longer imposes an application-level objective or prompt byte cap.
+The companion Taskfeed change must:
+
+1. Remove any client-side objective cap (including 16 KiB / 24 KiB checks) and
+   remove `objective.max(...)` bounds from Taskfeed's FlowGraph run summary/detail
+   schemas so large objectives round-trip unchanged.
+2. Update the strict capabilities schema to accept
+   `limits.maxObjectiveBytes: number | null` (legacy servers send a positive
+   number; new servers send `null` for unbounded). Treat `null` or an absent
+   field as no application limit, not as a finite fallback.
+3. Forward the complete objective to `startRun`; do not truncate or rewrite
+   Unicode or multibyte content.
+4. Distinguish a definitive pre-admission rejection from uncertain admission.
+   A filesystem storage size rejection from `startRun` is `invalid_input` and
+   creates no run, source, harness sidecar, or idempotency reservation, so the
+   request can be retired/retried. Existing uncertain errors
+   (`unavailable`, `invalid_state`, transport timeouts) still require keeping the
+   execution reservation and re-observing.
+5. Upgrade FlowGraph and Taskfeed together: older strict Taskfeed schemas cannot
+   parse `limits.maxObjectiveBytes: null` or run records with objectives above
+   16 KiB. Older strict FlowGraph schemas likewise cannot read those stored runs
+   or the new capability value.
+
 ## Taskfeed workflow configuration
 
 Update the maintained `.flowgraph/development.yaml` in Taskfeed:
@@ -154,6 +179,45 @@ commit:
 
 Call-node routes, if present, become `{ complete, fail }`. Rename any node whose
 ID is `fail`.
+
+## Native harness availability (FlowGraph #33)
+
+FlowGraph now exposes reusable, typed direct harness entries for single-agent
+use without running a workflow:
+
+```ts
+import {
+  NATIVE_HARNESS_CONTRACT_VERSION,
+  type NativeHarnessAdapter,
+} from "@alvarolorentedev/opencode-flowgraph/harness"
+import { createOpenCodeHarnessAdapter } from "@alvarolorentedev/opencode-flowgraph/harness/opencode"
+import { createCodexHarnessAdapter } from "@alvarolorentedev/opencode-flowgraph/harness/codex"
+```
+
+- Contract version: `NATIVE_HARNESS_CONTRACT_VERSION` is `1`. Taskfeed should
+  feature-detect the exported version and factory functions, and treat an
+  unknown/missing version as unavailable rather than guessing.
+- Availability: the entries ship in the ordinary package under the existing
+  `@next` release policy after the `feat(harness): ...` merge to `main`; there
+  is no separate package or manual version bump. Consumers should install the
+  published `@next` candidate (or an exact promoted version) and not assume the
+  entries exist in an older `@latest` release.
+- OpenCode direct use takes a host structural connection plus optional
+  `workspace`/`options`; Codex direct use starts the app-server via
+  `createCodexHarnessAdapter` and requires `close()`. Both support discovery,
+  session creation without prompting, verbatim prompt submission, same-session
+  continuation, inspection, cancellation, submission-state tri-state, and
+  conservative recovery. OpenCode absent submission proof is `unknown` (never
+  `not_admitted`); Codex can report `admitted`, `not_admitted`, or `unknown`.
+  `cancel()` true only means accepted; confirmation requires a terminal
+  inspection.
+- Workflow result tools and graph state stay in FlowGraph. Taskfeed must keep
+  its own workspace, identity, permissions, quiescence checks, and persistence
+  around the native session references.
+- Copilot is not exposed yet. Do not probe for or claim `./harness/copilot`
+  until FlowGraph #28/#29 land and the Copilot adapter tests pass.
+- See [`adapters.md`](adapters.md#direct-native-harness-use-without-the-workflow-engine)
+  for host requirements, capability truth, and state semantics.
 
 ## Verification
 

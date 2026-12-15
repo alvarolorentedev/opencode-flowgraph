@@ -96,7 +96,7 @@ try {
     VERSION = packed.version
     log(`verifying supplied tarball ${tarball}`)
   } else {
-    for (const artifact of ["dist/core.js", "dist/runtime.js", "dist/storage.js", "dist/cli.js", "dist/codex-mcp.js", "dist/gui-experimental.cjs"]) {
+    for (const artifact of ["dist/core.js", "dist/runtime.js", "dist/storage.js", "dist/memory.js", "dist/harness.js", "dist/harness-opencode.js", "dist/harness-codex.js", "dist/cli.js", "dist/codex-mcp.js", "dist/gui-experimental.cjs"]) {
       assert.ok(existsSync(path.join(root, artifact)), `${artifact} is missing; run bun run build first`)
     }
     if (npm) {
@@ -136,7 +136,7 @@ try {
   assert.equal(installedPackage.version, VERSION, "installed package version differs from the source package")
   assert.equal(installedPackage.engines?.bun, undefined, "end users must not need Bun to install the package")
 
-  for (const file of ["index.ts", "rpc.ts", "src/index.ts", "dist/core.js", "dist/runtime.js", "dist/storage.js", "dist/cli.js", "dist/codex-mcp.js", "plugin.json", "mcp.json", "skills/flowgraph/SKILL.md", "skills/flowgraph-setup/SKILL.md", "assets/flowgraph-icon.png", "examples/.flowgraph/development.yaml", "examples/codex/.flowgraph/development.yaml", "examples/codex/agents/developer.toml", "examples/codex/agents/reviewer.toml", "dist/gui-experimental.cjs"]) {
+  for (const file of ["index.ts", "rpc.ts", "src/index.ts", "dist/core.js", "dist/runtime.js", "dist/storage.js", "dist/memory.js", "dist/harness.js", "dist/harness-opencode.js", "dist/harness-codex.js", "dist/cli.js", "dist/codex-mcp.js", "plugin.json", "mcp.json", "skills/flowgraph/SKILL.md", "skills/flowgraph-setup/SKILL.md", "assets/flowgraph-icon.png", "examples/.flowgraph/development.yaml", "examples/codex/.flowgraph/development.yaml", "examples/codex/agents/developer.toml", "examples/codex/agents/reviewer.toml", "dist/gui-experimental.cjs"]) {
     assert.ok(existsSync(path.join(installedDir, file)), `installed package is missing ${file}`)
   }
   for (const forbidden of ["spikes", "spikes/codex-m3", "spikes/codex-m4", "codex-plugin", "scripts", "scripts/install-codex-plugin.mjs"]) {
@@ -161,11 +161,16 @@ try {
   assert.equal(mcpManifest.mcpServers.flowgraph.cwd, "${PLUGIN_ROOT}")
   assert.doesNotMatch(JSON.stringify(mcpManifest), /(?:\/Users\/|\/Volumes\/|[A-Z]:\\\\)/u, "MCP config must not contain a development-machine path")
   const codexBundle = readFileSync(path.join(installedDir, "dist/codex-mcp.js"), "utf8")
-  assert.doesNotMatch(codexBundle, /(?:from\s*["']|import\s*\()["'](?:proper-lockfile|smol-toml|yaml|zod)(?:\/|["'])/u, "Codex runtime dependencies must be bundled")
+  assert.doesNotMatch(codexBundle, /(?:from\s*["']|import\s*\()["'](?:proper-lockfile|smol-toml|yaml|zod|string-width|@modelcontextprotocol\/)(?:\/|["'])/u, "Codex runtime dependencies must be bundled")
   assert.equal(existsSync(path.join(installedDir, "node_modules")), false, "the plugin bundle must not rely on an installed node_modules tree")
-  for (const entry of [".", "./rpc", "./contract", "./workflow", "./server", "./tui", "./gui-experimental", "./core", "./runtime", "./storage", "./codex"]) {
+  for (const entry of [".", "./rpc", "./contract", "./workflow", "./server", "./tui", "./gui-experimental", "./core", "./runtime", "./storage", "./memory", "./harness", "./harness/opencode", "./harness/codex", "./codex"]) {
     assert.ok(entry in installedPackage.exports, `installed package lost export ${entry}`)
   }
+  for (const file of ["dist/harness.js", "dist/harness-opencode.js", "dist/harness-codex.js"]) {
+    assert.doesNotMatch(readFileSync(path.join(installedDir, file), "utf8"), /from\s*["']@opencode\//u, `${file} must not import OpenCode`)
+  }
+  assert.doesNotMatch(readFileSync(path.join(installedDir, "dist/harness-opencode.js"), "utf8"), /codex-app-server/u, "the OpenCode harness must stay isolated from Codex")
+  assert.doesNotMatch(readFileSync(path.join(installedDir, "dist/harness.js"), "utf8"), /codex-app-server|createOpenCodeHarnessAdapter/u, "the shared harness export must stay adapter-neutral")
 
   const importCheck = path.join(project, "imports.mjs")
   writeFileSync(importCheck, `
@@ -175,11 +180,32 @@ const pkg = ${JSON.stringify(PACKAGE)}
 const core = await import(pkg + "/core")
 const runtime = await import(pkg + "/runtime")
 const storage = await import(pkg + "/storage")
+const memory = await import(pkg + "/memory")
+const harness = await import(pkg + "/harness")
+const opencode = await import(pkg + "/harness/opencode")
+const codex = await import(pkg + "/harness/codex")
 if (typeof core.parseWorkflowSource !== "function") throw new Error("core parseWorkflowSource missing")
 if (typeof core.validateWorkflowStructure !== "function") throw new Error("core validateWorkflowStructure missing")
 if (typeof runtime.createFlowgraphRuntime !== "function") throw new Error("runtime createFlowgraphRuntime missing")
 if (typeof storage.FileSystemStoragePort !== "function") throw new Error("storage FileSystemStoragePort missing")
-const resolved = ["core", "runtime", "storage"].map((entry) => require.resolve(pkg + "/" + entry))
+if (typeof memory.createMemoryStore !== "function") throw new Error("memory createMemoryStore missing")
+if (harness.NATIVE_HARNESS_CONTRACT_VERSION !== 1) throw new Error("harness contract version missing")
+if (typeof harness.HarnessCapabilitiesSchema?.parse !== "function") throw new Error("harness capabilities schema missing")
+if (typeof opencode.createOpenCodeHarnessAdapter !== "function") throw new Error("OpenCode harness factory missing")
+if (typeof codex.createCodexHarnessAdapter !== "function") throw new Error("Codex harness factory missing")
+const direct = opencode.createOpenCodeHarnessAdapter({ connection: {
+  app: { version: "2.2.5" }, location: { directory: "/workspace" },
+  agent: { list: async () => ({ data: [{ id: "developer", name: "Developer", mode: "primary", hidden: false }] }) },
+  model: { default: async () => undefined, list: async () => ({ data: [] }) },
+  session: {
+    create: async () => ({ id: "ses_1", location: { directory: "/workspace" }, time: { created: 1 } }),
+    get: async () => ({ id: "ses_1" }), prompt: async () => ({}), interrupt: async () => ({ interrupted: true }), context: async () => [],
+  },
+  permission: { list: async () => [] },
+} })
+if ((await direct.listAgents())[0]?.id !== "developer") throw new Error("direct OpenCode harness discovery failed")
+if (direct.capabilities.results.mechanism !== "none") throw new Error("direct OpenCode capabilities are not isolated from workflow results")
+const resolved = ["core", "runtime", "storage", "memory", "harness", "harness/opencode", "harness/codex"].map((entry) => require.resolve(pkg + "/" + entry))
 console.log(JSON.stringify({ resolved }))
 `)
   const importOutput = JSON.parse(run(node, [importCheck], { cwd: project, env: { NODE_PATH: "" } }))
@@ -257,6 +283,7 @@ try {
   child.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) + String.fromCharCode(10))
   const listed = await request("tools/list")
   assert.ok(listed.tools.some((tool) => tool.name === "flowgraph_run"))
+  assert.equal(listed.tools.some((tool) => tool.name === "flowgraph_memory"), false, "Codex MCP must not expose an unbound memory tool")
   const graphTool = listed.tools.find((tool) => tool.name === "flowgraph_graph")
   assert.ok(graphTool, "flowgraph_graph must be listed")
   assert.equal(graphTool.title, "FlowGraph")

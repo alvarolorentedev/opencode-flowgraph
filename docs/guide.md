@@ -137,6 +137,14 @@ nodes:
 | `max_recovery_attempts` | `3` | Restart reconciliation attempts |
 | `max_repeat_transitions` | `5` | Stops a repeated transition sequence that makes no progress |
 
+There is no application-level byte limit on the run objective or assembled node
+prompt, and FlowGraph does not truncate them. The complete objective is
+persisted and passed to every node, including nested workflows and after a
+restart; the harness/model handles context-window limits and compaction.
+Structured result summaries/feedback and evidence keep their documented bounds,
+and the filesystem state backend keeps its 16 MiB per-value infrastructure
+safeguard with an explicit rejection before admission.
+
 ## Structured outcomes
 
 V2 session prompts do not support a native response schema. The plugin registers a typed tool, `flowgraph_report`, which the node prompt asks the agent to call exactly once when finished. Human nodes submit the same shape through `respondRun`:
@@ -170,3 +178,19 @@ Runnable workflows live in [`examples/.flowgraph`](../examples/.flowgraph), with
 - `parallel-review.yaml` — parallel security and review branches with a workflow call and a join
 
 Codex profile and workflow examples are under [`examples/codex`](../examples/codex).
+
+Copilot profiles live in `.github/agents/*.agent.md` (YAML frontmatter with
+prompt body and optional description, tools, model, skills, and MCP servers).
+Agents are selected explicitly for each node session; FlowGraph registers
+`flowgraph_report` alongside the selected agent's tools and does not rely on
+Copilot's sub-agent/fleet scheduler for routing. Start the standalone CLI with:
+
+```bash
+flowgraph run development "implement it" --harness copilot
+flowgraph run development "implement it" --harness copilot --copilot-permission-policy workspace
+```
+
+The default `deny` policy rejects tool requests; the opt-in `workspace` policy
+allows only workspace file reads/writes outside protected paths. See the
+checked-in fixture under [`examples/copilot`](../examples/copilot) and
+[`docs/adapters.md`](adapters.md#github-copilot-sdk-adapter).

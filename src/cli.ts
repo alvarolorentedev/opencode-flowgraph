@@ -4,6 +4,7 @@ import { promises as fs, realpathSync } from "node:fs"
 import path from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { setTimeout as sleep } from "node:timers/promises"
+import { parseArgs as nodeParseArgs, type ParseArgsOptionsConfig } from "node:util"
 import { buildRunGraph } from "./execution/run-graph.js"
 import { activeSteps, blockersOf } from "./execution/checkpoint.js"
 import { isTerminalStatus } from "./execution/lifecycle.js"
@@ -23,7 +24,7 @@ import {
 } from "./execution/runner.js"
 import { createFlowgraphRuntime, type FlowgraphRuntime, type HarnessAdapterContext } from "./runtime/create.js"
 import { InvalidWorkflowError, WorkflowNotFoundError } from "./service.js"
-import { FileSystemStoragePort, StorageKeyError } from "./storage/index.js"
+import { FileSystemStoragePort, StorageKeyError, StorageValueTooLargeError } from "./storage/index.js"
 import {
   RevisionConflictError,
   StateCorruptionError,
@@ -60,17 +61,20 @@ Options:
   --project <directory>        Project directory (default: cwd)
   --workflow-dir <directory>   Explicit workflow directory inside the project
   --state-dir <directory>      Runtime state directory inside the project (default ".flowgraph/state"; must be a subdirectory)
+  --harness <name>             Built-in harness adapter (supported: copilot)
+  --copilot-permission-policy <policy>  Copilot permissions: deny (default) or workspace
   --adapter-module <path>      Trusted local module exporting createHarnessAdapter
   --context-id <id>            Opaque task context identity for native session reuse
   --json                       Machine-readable output
   --confirm-retry              Resume an ambiguous node after confirming it stopped
   --node <id>                  Human step to answer when several are waiting
   --feedback <text>            Feedback for a human decision
+  --memory-context-id <id>     Opaque task context identity shared across authorized runs
   -h, --help                   Show this help
   -v, --version                Show the version
 
 Exit codes: 0 ok/blocked/cancelled, 1 invalid/not-found/rejected, 2 usage, 3 adapter.
-Inspection works without an adapter. Execution commands require --adapter-module.`
+Inspection works without an adapter. Execution commands require --harness copilot or --adapter-module.`
 
 const POLL_MS = 50
 
@@ -114,11 +118,14 @@ type Flags = {
   project?: string
   workflowDir?: string
   stateDir?: string
+  harness?: string
+  copilotPermissionPolicy?: string
   adapterModule?: string
   contextId?: string
   outcome?: string
   node?: string
   feedback?: string
+  memoryContextID?: string
   json: boolean
   confirmRetry: boolean
   help: boolean
@@ -150,64 +157,83 @@ type Interrupts = {
   dispose: () => void
 }
 
-const VALUE_FLAGS = new Set(["project", "workflow-dir", "state-dir", "adapter-module", "context-id", "outcome", "node", "feedback"])
-const BOOLEAN_FLAGS = new Set(["json", "confirm-retry", "help", "version"])
+const CLI_OPTIONS = {
+  project: { type: "string" },
+  "workflow-dir": { type: "string" },
+  "state-dir": { type: "string" },
+  harness: { type: "string" },
+  "copilot-permission-policy": { type: "string" },
+  "adapter-module": { type: "string" },
+  "context-id": { type: "string" },
+  outcome: { type: "string" },
+  node: { type: "string" },
+  feedback: { type: "string" },
+  "memory-context-id": { type: "string" },
+  json: { type: "boolean" },
+  "confirm-retry": { type: "boolean" },
+  help: { type: "boolean", short: "h" },
+  version: { type: "boolean", short: "v" },
+} satisfies ParseArgsOptionsConfig
 
-function flagName(raw: string): string {
-  return raw.replace(/^--/u, "")
+function parseUsageError(error: unknown): UsageError | undefined {
+  if (!(error instanceof Error) || (error as NodeJS.ErrnoException).code?.startsWith("ERR_PARSE_ARGS_") !== true) {
+    return undefined
+  }
+  const option = /Option '([^']+)'/u.exec(error.message)?.[1]?.split(/[ =]/u)[0]
+  if (option !== undefined) {
+    const suffix = error.message.includes("does not take an argument") ? "does not take a value" : "needs a value"
+    return new UsageError(`${option} ${suffix}`)
+  }
+  const token = /Unknown option '([^']+)'/u.exec(error.message)?.[1] ?? ""
+  return new UsageError(`unknown option ${token.startsWith("--") ? token.split("=")[0] : token}`)
 }
 
 export function parseArgs(argv: string[]): Parsed {
-  const flags: Flags = { json: false, confirmRetry: false, help: false, version: false }
-  const positionals: string[] = []
-  for (let index = 0; index < argv.length; index += 1) {
-    const argument = argv[index]!
-    if (argument === "--") {
-      positionals.push(...argv.slice(index + 1))
-      break
-    }
-    if (argument === "-h") {
-      flags.help = true
-      continue
-    }
-    if (argument === "-v") {
-      flags.version = true
-      continue
-    }
-    if (!argument.startsWith("--")) {
-      if (argument.startsWith("-") && argument.length > 1) {
-        throw new UsageError(`unknown option ${argument}`)
-      }
-      positionals.push(argument)
-      continue
-    }
-
-    const [head, inline] = argument.split(/=(.*)/su, 2)
-    const name = flagName(head!)
-    if (BOOLEAN_FLAGS.has(name)) {
-      if (inline !== undefined) throw new UsageError(`--${name} does not take a value`)
-      if (name === "json") flags.json = true
-      else if (name === "confirm-retry") flags.confirmRetry = true
-      else if (name === "help") flags.help = true
-      else flags.version = true
-      continue
-    }
-    if (!VALUE_FLAGS.has(name)) throw new UsageError(`unknown option --${name}`)
-    const value = inline ?? argv[index + 1]
-    if (value === undefined || (inline === undefined && value.startsWith("--"))) {
-      throw new UsageError(`--${name} needs a value`)
-    }
-    if (inline === undefined) index += 1
-    if (name === "project") flags.project = value
-    else if (name === "workflow-dir") flags.workflowDir = value
-    else if (name === "state-dir") flags.stateDir = value
-    else if (name === "adapter-module") flags.adapterModule = value
-    else if (name === "context-id") flags.contextId = value
-    else if (name === "outcome") flags.outcome = value
-    else if (name === "node") flags.node = value
-    else if (name === "feedback") flags.feedback = value
+  let parsed
+  try {
+    parsed = nodeParseArgs({ args: argv, options: CLI_OPTIONS, allowPositionals: true })
+  } catch (error) {
+    throw parseUsageError(error) ?? error
   }
-  const [command, ...rest] = positionals
+  const values = parsed.values
+  if (values.harness !== undefined && values.harness !== "copilot") {
+    throw new UsageError(`unknown harness "${values.harness}" (supported: copilot)`)
+  }
+  if (
+    values["copilot-permission-policy"] !== undefined &&
+    values["copilot-permission-policy"] !== "deny" &&
+    values["copilot-permission-policy"] !== "workspace"
+  ) {
+    throw new UsageError(
+      `unknown Copilot permission policy "${values["copilot-permission-policy"]}" (supported: deny, workspace)`,
+    )
+  }
+  if (values.harness !== undefined && values["adapter-module"] !== undefined) {
+    throw new UsageError("--harness cannot be combined with --adapter-module")
+  }
+  if (values["copilot-permission-policy"] !== undefined && values.harness !== "copilot") {
+    throw new UsageError("--copilot-permission-policy requires --harness copilot")
+  }
+  const flags: Flags = {
+    json: values.json === true,
+    confirmRetry: values["confirm-retry"] === true,
+    help: values.help === true,
+    version: values.version === true,
+    ...(values.project === undefined ? {} : { project: values.project }),
+    ...(values["workflow-dir"] === undefined ? {} : { workflowDir: values["workflow-dir"] }),
+    ...(values["state-dir"] === undefined ? {} : { stateDir: values["state-dir"] }),
+    ...(values.harness === undefined ? {} : { harness: values.harness }),
+    ...(values["copilot-permission-policy"] === undefined
+      ? {}
+      : { copilotPermissionPolicy: values["copilot-permission-policy"] }),
+    ...(values["adapter-module"] === undefined ? {} : { adapterModule: values["adapter-module"] }),
+    ...(values["context-id"] === undefined ? {} : { contextId: values["context-id"] }),
+    ...(values.outcome === undefined ? {} : { outcome: values.outcome }),
+    ...(values.node === undefined ? {} : { node: values.node }),
+    ...(values.feedback === undefined ? {} : { feedback: values.feedback }),
+    ...(values["memory-context-id"] === undefined ? {} : { memoryContextID: values["memory-context-id"] }),
+  }
+  const [command, ...rest] = parsed.positionals
   return {
     ...(command === undefined ? {} : { command }),
     positionals: rest,
@@ -370,14 +396,35 @@ async function loadHarnessAdapter(
   return adapter
 }
 
+function adapterSelected(context: Context): boolean {
+  return context.flags.harness !== undefined || context.flags.adapterModule !== undefined
+}
+
 async function openRuntime(context: Context): Promise<FlowgraphRuntime> {
-  if (context.flags.adapterModule === undefined) {
+  if (!adapterSelected(context)) {
     throw new AdapterError(
-      `No execution adapter configured: ${context.command ?? "this command"} needs --adapter-module <path> ` +
-        "exporting createHarnessAdapter(context). Inspection commands work without an adapter.",
+      `No execution adapter configured: ${context.command ?? "this command"} needs --harness copilot ` +
+        "or --adapter-module <path> exporting createHarnessAdapter(context). Inspection commands work without an adapter.",
     )
   }
+  if (context.flags.harness === "copilot") {
+    const { CopilotHarness } = await import("./adapters/copilot/harness.js")
+    const policy = context.flags.copilotPermissionPolicy === "workspace" ? "workspace" : "deny"
+    return createFlowgraphRuntime({
+      project: context.project,
+      storage: new FileSystemStoragePort({ directory: context.stateDir }),
+      ...(context.flags.workflowDir === undefined ? {} : { workflowRoot: context.flags.workflowDir }),
+      harness: (deps) => new CopilotHarness({
+        project: context.project.canonical,
+        permissionPolicy: policy,
+        intake: deps.intake,
+        invocations: deps.invocations,
+      }),
+      options: { recoverOnStart: false, pollIntervalMs: POLL_MS },
+    })
+  }
   const modulePath = context.flags.adapterModule
+  if (modulePath === undefined) throw new AdapterError("No execution adapter configured")
   return createFlowgraphRuntime({
     project: context.project,
     storage: new FileSystemStoragePort({ directory: context.stateDir }),
@@ -431,6 +478,7 @@ function classify(error: unknown): { exitCode: number; code: string; message: st
   const name = error instanceof Error ? error.name : ""
   if (error instanceof UsageError) return { exitCode: 2, code: "usage", message }
   if (error instanceof AdapterError) return { exitCode: 3, code: "adapter", message }
+  if (error instanceof StorageValueTooLargeError) return { exitCode: 1, code: "storage_limit", message }
   if (error instanceof StorageKeyError) return { exitCode: 2, code: "invalid_key", message }
   if (error instanceof WorkflowFileError) {
     return error.code === "unsafe_path"
@@ -654,7 +702,7 @@ function renderWorkflowList(context: Context, workflows: WorkflowSummary[], dire
 }
 
 async function listWorkflows(context: Context): Promise<number> {
-  if (context.flags.adapterModule === undefined) {
+  if (!adapterSelected(context)) {
     const workflows = await listWorkflowSummaries(
       context.repo,
       (workflow, bytes) => validateWorkflowTree(context.repo, workflow, bytes),
@@ -675,7 +723,7 @@ async function validateWorkflow(context: Context): Promise<number> {
   if (workflowID === undefined) throw new UsageError("validate needs a workflow ID")
   const repo = context.repo
 
-  if (context.flags.adapterModule === undefined) {
+  if (!adapterSelected(context)) {
     const file = await repo.read(workflowID)
     if (!file.workflow) {
       const result = { valid: false, agentsChecked: false, errors: file.errors, warnings: file.warnings }
@@ -795,6 +843,10 @@ type Foreground = {
 }
 
 function adapterFlag(context: Context): string {
+  if (context.flags.harness === "copilot") {
+    const policy = context.flags.copilotPermissionPolicy === "workspace" ? "workspace" : "deny"
+    return ` --harness copilot --copilot-permission-policy ${policy}`
+  }
   if (context.flags.adapterModule === undefined) return ""
   const value = /\s/u.test(context.flags.adapterModule) ? JSON.stringify(context.flags.adapterModule) : context.flags.adapterModule
   return ` --adapter-module ${value}`
@@ -884,7 +936,7 @@ async function interruptedResult(
     write(context, "Interrupted before the action was applied; the run was not changed.")
   } else {
     write(context, "Interrupted; checkpoint saved.")
-    if (runID !== undefined) write(context, `Resume with flowgraph resume ${runID}.`)
+    if (runID !== undefined) write(context, `Resume with flowgraph resume ${runID}${adapterFlag(context)}.`)
   }
   return exitCode
 }
@@ -914,14 +966,14 @@ async function foreground(context: Context, runtime: FlowgraphRuntime, initial: 
     }
     // The pause drain is done when every branch is inactive; a "pausing" run
     // with no active step is not waiting for anything else to finish.
-    const drained = run.status === "pausing" && !run.execution?.branches.some((branch) => branch.active)
+    const drained = run.status === "pausing" && !run.execution!.branches.some((branch) => branch.active)
     if (run.status === "pausing" && !drained && blockerGuidance(run).permission) {
       return pauseDrainStopped(context, run)
     }
     const active = activeSteps(run)
     const settling = active.some((step) => step.stopRequestedAt !== undefined &&
       Date.now() - step.stopRequestedAt < STOP_RECONCILIATION_MS)
-    const reconciling = run.status === "blocked" && run.execution?.branches.some((branch) => branch.retryAt !== undefined)
+    const reconciling = run.status === "blocked" && run.execution!.branches.some((branch) => branch.retryAt !== undefined)
     const settled = isTerminalStatus(run.status) || run.status === "blocked" || run.status === "paused"
     if ((!settling && !reconciling && settled) || drained) return finishRun(context, run)
     await sleep(POLL_MS)
@@ -944,7 +996,10 @@ async function startRun(context: Context): Promise<number> {
       workflowID,
       objective,
       randomUUID(),
-      context.flags.contextId === undefined ? {} : { contextID: context.flags.contextId },
+      {
+        ...(context.flags.contextId === undefined ? {} : { contextID: context.flags.contextId }),
+        ...(context.flags.memoryContextID === undefined ? {} : { memoryContextID: context.flags.memoryContextID }),
+      },
     )
     if (context.flags.json) {
       jsonLine(context, {

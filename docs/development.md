@@ -24,7 +24,8 @@ node dist/cli.js --help
 first. That keeps the built-artifact architecture assertion and
 `test/cli/built.test.ts` meaningful in CI and on a fresh clone. `bun run check`
 runs typecheck plus the full unit suite. `bun run build` explicitly produces
-`dist/core.js`, `dist/runtime.js`, `dist/storage.js`, `dist/cli.js`, and the
+`dist/core.js`, `dist/runtime.js`, `dist/storage.js`, `dist/harness.js`,
+`dist/harness-opencode.js`, `dist/harness-codex.js`, `dist/cli.js`, and the
 experimental GUI bundle. CI, release verification, and `prepublishOnly` reuse
 the portable and CLI artifacts from the test hook, then run `bun run build:gui`.
 After `bun run check && bun run build:gui`, `bun run verify:pack` packs the
@@ -61,11 +62,43 @@ node dist/cli.js --project . validate development
 node dist/cli.js --project . runs
 ```
 
-`run`, `pause`, `resume`, `cancel`, and `respond` need
+`run`, `pause`, `resume`, `cancel`, and `respond` need either the built-in
+`--harness copilot` (optionally `--copilot-permission-policy deny|workspace`) or
 `--adapter-module <local-module>` exporting `createHarnessAdapter(context)`.
 Adapter modules are trusted local code; the CLI never downloads them. Unit
 tests use a temporary self-contained module and a hanging fixture to exercise
-foreground execution and graceful interruption.
+foreground execution and graceful interruption. The Copilot SDK dependency is
+pinned to `@github/copilot-sdk@1.0.34` and loaded only by the adapter's lazy
+dynamic import; the repository requires Node `>=22.12.0`.
+
+The opt-in authenticated Copilot smoke test uses the existing Copilot
+sign-in, copies the checked-in `examples/copilot` fixture into a disposable
+project, runs the developer/reviewer workflow with rework, parallel branches,
+and human sign-off, verifies the developer's file edit and reviewer outcome,
+and checks a denied write is not performed. It is not part of default CI:
+
+```bash
+COPILOT_SMOKE=1 bun x vitest run test/smoke/copilot-smoke.test.ts
+```
+
+**Copilot SDK verification (2026-12-15):** `@github/copilot-sdk@1.0.34`
+(bundled runtime 1.0.112; local Copilot CLI 1.0.63; Node 25.4.0) with existing
+`gh-cli` sign-in as `alvarolorentedev`. `COPILOT_SMOKE=1 bun x vitest run
+test/smoke/copilot-smoke.test.ts --disableConsoleIntercept` → 2 passed.
+The checked-in `examples/copilot` developer/reviewer fixture completed
+(`run_00mxohqyxj_865e67465ff6`): developer reported `done`, reviewer
+independently approved, parallel verification/documentation branches joined
+`integrate`, and human signoff was approved; the developer edited the requested
+file with model `gpt-5.3-codex`. The standalone CLI path
+(`--harness copilot validate development` exited 0 with agents checked) also ran
+the `denied-write` workflow with the default deny policy: exit `1`,
+`workflow_failed` because the write was denied, and `denied-write.txt` did not
+exist. This model run approved on the first review; the fixture includes the
+`changes_requested` rework route and the mocked SDK contract suite exercises
+rework cycles. The record is in
+[`verification/copilot-sdk-smoke-2026-12-15.json`](verification/copilot-sdk-smoke-2026-12-15.json).
+Smoke is opt-in, lives outside `test/integration` so the pinned OpenCode gate
+stays eleven tests, and is not run in default CI.
 
 The optional real OpenCode plugin-loading/RPC smoke test:
 
@@ -101,7 +134,7 @@ bun run test:integration:pinned
 ```
 
 It installs `@opencode/cli@2.3.2`, verifies the binary version, enables both
-integration suites, and requires all ten tests to pass with no skips. One test
+integration suites, and requires all eleven tests to pass with no skips. One test
 loads the plugin from the repository's `opencode.jsonc`. The suites use
 isolated local fixtures and a mock provider; no model credentials or paid
 inference are needed. The focused `test:smoke` and opt-in
@@ -117,7 +150,9 @@ Follow-up regression coverage: structural `list`/`validate` now walk referenced 
 
 **Parent-inference regression (2026-12-08):** OpenCode wakes a native parent after every child completion, so FlowGraph's run scope was inferring on the global default model. No supported OpenCode API disables that wake while keeping the parent link needed for grouping and conservative restart recovery. The OpenCode adapter accepts an optional `coordinatorModel` for the run scope and leaves node agents on their configured models. The model suite adds an explicit-agent workflow whose global default model fails; the run still completes with only the two agent models supplying node results.
 
-**Run-scope permission regression (2026-12-09):** OpenCode V2 child sessions inherit their parent session's permission rules. FlowGraph's run scope denied `edit`, `shell`, and `subagent`, so every workflow node inherited those denies and implementers could not modify files or run shell commands. The adapter now creates the run scope without permission rules, preserving native parent/child grouping while each node keeps its selected agent's configured permissions and the host's policy. The model suite adds an implementer allowed to write and run shell commands and a reviewer denied both: the implementer's tools complete, the reviewer's write fails, and the run scope and node sessions carry no injected permissions. The pinned gate now expects ten passing integration tests.
+**Run-scope permission regression (2026-12-09):** OpenCode V2 child sessions inherit their parent session's permission rules. FlowGraph's run scope denied `edit`, `shell`, and `subagent`, so every workflow node inherited those denies and implementers could not modify files or run shell commands. The adapter now creates the run scope without permission rules, preserving native parent/child grouping while each node keeps its selected agent's configured permissions and the host's policy. The model suite adds an implementer allowed to write and run shell commands and a reviewer denied both: the implementer's tools complete, the reviewer's write fails, and the run scope and node sessions carry no injected permissions. The pinned gate then expected ten passing integration tests.
+
+**Session-title regression (2026-12-14):** Session titles are presentation-only and no longer embed run or step IDs. The OpenCode adapter accepts an optional title, but verified released OpenCode 2.3.2 and 2.5.1 do not automatically name API-created sessions when `session.create` receives no title: after a completed child prompt the native session title remained `undefined` and the mock provider saw no title-generation request. The upstream development title generator (which requires an existing user message) is not assumed available. The runner therefore gives grouping sessions a readable title from the workflow name and objective (`Development · Implement dark mode`) and gives child sessions a concise deterministic fallback (`Analyst · Step 1`). Codex continues to ignore the title and keep its existing native thread naming. The model suite adds a real 2.3.2 run asserting parent and child titles, absent run/step IDs, parent linkage, and unchanged metadata; the pinned gate now expects eleven passing integration tests. No session update, rename, or manual-title overwrite was added.
 
 The adapter contract suite is reusable. `test/contract/harness-suite.ts` exports `describeHarnessContract`; a new adapter supplies a fixture factory and runs it without touching the core tests. `test/contract/harness-contract.test.ts` runs it on two `FakeHarness` capability variants, including a parentless-session variant, and includes capability-honesty and unknown-terminal recovery checks.
 
@@ -570,3 +605,23 @@ and the gates were rerun on the merged tree:
   paths. An out-of-scope record raises `invalid_state`, so it is never returned
   as an in-scope run and never counted as evidence that no run was admitted.
 
+## Uncapped objective verification (2026-12-14)
+
+Verified locally with Bun 1.4.5:
+
+- `bun run check` — typecheck plus 41 passed / 2 skipped test files
+  (484 passed, 11 skipped; the skipped files are the opt-in OpenCode
+  integration suites).
+- `bun run build:gui`, `bun run build:codex`, and the real npm
+  pack/install `bun run verify:pack` all passed.
+- `bun run test:integration:pinned` on OpenCode 2.3.2 passed ten tests with
+  zero skips, including the `limits.maxObjectiveBytes: null` capability and a
+  17,735-byte Unicode objective roundtrip through RPC.
+- Unit coverage includes the exact 18,937- and 17,735-byte objectives,
+  objectives above 24 KiB and 128 KiB, multibyte Unicode, complete prompt
+  forwarding through OpenCode, Codex App Server, MCP, server command, RPC, and
+  CLI adapters, nested workflow calls, restart persistence, delimiter escaping,
+  and pre-admission storage-limit rejection with no orphaned run, source,
+  harness sidecar, or idempotency entry. The companion Taskfeed repository is
+  outside this workspace; `docs/taskfeed-2.0.md` records its required schema and
+  objective-cap changes.

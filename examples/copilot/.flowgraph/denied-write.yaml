@@ -1,0 +1,17 @@
+version: 1
+name: denied-write
+description: Verifies that a denied write is not performed
+
+entry: developer
+
+limits:
+  max_steps: 2
+  timeout_seconds: 300
+  node_timeout_seconds: 180
+
+nodes:
+  developer:
+    agent: developer
+    routes:
+      done: complete
+      blocked: fail

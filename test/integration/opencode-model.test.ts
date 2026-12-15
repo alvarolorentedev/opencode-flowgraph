@@ -523,8 +523,8 @@ nodes:
       }
     })
     const providerPort = await listenLoopback(mockProvider)
-    // A long poll interval keeps the runner from routing the finished step before the kill,
-    // so restart recovery must reconcile the persisted report itself.
+    // Keep a long fallback poll interval while native completion notifications may
+    // still route promptly; restarting must preserve the completed result either way.
     const { directory, project, home } = await onceProject(providerPort, "flowgraph-report-restart-integration-", {
       pollIntervalMs: 60_000,
       allowBackgroundWork: true,
@@ -541,7 +541,7 @@ nodes:
       await waitForWorkflow(server, "once")
       const started = await route(server, "startRun", {
         workflowID: "once",
-        objective: "verify durable report recovery",
+        objective: "verify durable report across restart",
         requestID: "report-restart-start",
       })
       const runID = String(started.runID)
@@ -554,7 +554,8 @@ nodes:
       expect(reports).toBe(1)
       expect(followUpReached).toBe(true)
 
-      // The turn and its report are durable before the kill; only the routing is lost.
+      // The turn and its report are durable before the kill. Restarting must preserve
+      // the completed result, or reconcile the persisted report, without re-sending work.
       await wait(2_000)
       const beforeCrash = (await route(server, "getRun", { runID })) as {
         run: { project: { id: string; canonical: string } }
@@ -735,6 +736,56 @@ nodes:
       await fs.rm(directory, { recursive: true, force: true })
     }
   }, 180_000)
+
+  it("uses objective-based parent titles and deterministic child titles without run IDs", async () => {
+    const mockProvider = createServer(async (request, response) => {
+      try {
+        respond(await body(request), response, [])
+      } catch (error) {
+        response.writeHead(500).end(error instanceof Error ? error.message : "mock provider error")
+      }
+    })
+    const providerPort = await listenLoopback(mockProvider)
+    const { directory, project, home } = await onceProject(providerPort, "flowgraph-title-integration-")
+    const server = await serve(project, home)
+    try {
+      await waitForWorkflow(server, "once")
+      const started = await route(server, "startRun", {
+        workflowID: "once",
+        objective: "Implement dark mode\nwith a readable session title",
+        requestID: "title-integration",
+      })
+      const runID = String(started.runID)
+      let run: Record<string, unknown> | undefined
+      for (let attempt = 0; attempt < 240; attempt++) {
+        const response = await route(server, "getRun", { runID })
+        run = response.run as Record<string, unknown>
+        if (["completed", "failed", "blocked", "cancelled"].includes(String(run.status))) break
+        await wait(250)
+      }
+      expect(String(run?.status), `${JSON.stringify(run)}\n${server.logs()}`).toBe("completed")
+      const client = OpenCode.make({ baseUrl: server.baseURL, headers: { authorization: server.authorization } })
+      const scope = await client.session.get({ sessionID: String(run!.runSessionID) })
+      const step = (run!.steps as Array<{ sessionID: string; stepID: string }>)[0]!
+      const child = await client.session.get({ sessionID: step.sessionID })
+      expect(scope.title).toBe("Once · Implement dark mode with a readable session title")
+      expect(scope.title).not.toContain(runID)
+      expect(scope.metadata).toMatchObject({ plugin: "flowgraph", kind: "workflow-run", runID, workflowID: "once" })
+      expect(child.title).toBe("Alpha · Step 1")
+      expect(child.title).not.toContain(runID)
+      expect(child.title).not.toContain(step.stepID)
+      expect(child.parentID).toBe(scope.id)
+      expect(child.metadata).toMatchObject({
+        plugin: "flowgraph", kind: "workflow-node", runID, workflowID: "once", nodeID: "alpha", stepID: step.stepID,
+      })
+    } finally {
+      await server.stop().catch(() => undefined)
+      mockProvider.closeAllConnections()
+      await new Promise<void>((resolve) => mockProvider.close(() => resolve()))
+      await fs.rm(directory, { recursive: true, force: true })
+    }
+  }, 60_000)
+
 
   it("keeps each agent's configured native permissions in workflow child sessions", async () => {
     const mockProvider = createServer(async (request, response) => {

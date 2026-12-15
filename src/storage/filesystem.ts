@@ -22,6 +22,13 @@ export class StorageKeyError extends Error {
   }
 }
 
+export class StorageValueTooLargeError extends Error {
+  constructor(readonly key: string, readonly limitBytes: number) {
+    super(`stored value at ${key} exceeds the ${limitBytes} byte storage limit`)
+    this.name = "StorageValueTooLargeError"
+  }
+}
+
 type Envelope = { version: 1; key: string; value: JsonValue }
 
 function assertKey(key: string): void {
@@ -142,7 +149,7 @@ export class FileSystemStoragePort implements StoragePort {
       throw new StorageKeyError(key)
     }
     if (Buffer.byteLength(payload, "utf8") > MAX_VALUE_BYTES) {
-      throw new StorageKeyError(key)
+      throw new StorageValueTooLargeError(key, MAX_VALUE_BYTES)
     }
 
     const temp = path.join(base, `${TEMP_PREFIX}${process.pid}-${randomUUID()}`)
@@ -193,6 +200,17 @@ export class FileSystemStoragePort implements StoragePort {
       // Bound the page key to the prefix so a foreign `after` cannot reorder
       // or skip records the caller asked to page through.
       if (!options.after.startsWith(options.prefix)) throw new StorageKeyError(options.after)
+    }
+    // Read-only scan of a never-created store must not create the directory.
+    let existing
+    try {
+      existing = await fs.lstat(this.directory)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return { entries: [] }
+      throw error
+    }
+    if (existing.isSymbolicLink() || !existing.isDirectory()) {
+      throw new StateCorruptionError(this.directory, "state directory must be a real directory, not a symlink")
     }
     const base = await this.ensureBase()
     await this.cleanupTemps(base)

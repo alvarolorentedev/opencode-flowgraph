@@ -10,11 +10,9 @@ export const HARD_LIMITS = {
   maxRoutesPerNode: 16,
   maxSteps: 500,
   maxTimeoutSeconds: 86_400,
-  maxObjectiveBytes: 16 * 1024,
   maxTextResultBytes: 4 * 1024,
   maxEvidenceItems: 20,
   maxEvidenceValueBytes: 1024,
-  maxPromptBytes: 32 * 1024,
   maxRuns: 500,
 } as const
 

@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from "vitest"
 import { promises as fs } from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import { FileSystemStoragePort, StorageKeyError } from "../../src/storage/filesystem.js"
+import { FileSystemStoragePort, StorageKeyError, StorageValueTooLargeError } from "../../src/storage/filesystem.js"
 import { StateCorruptionError } from "../../src/state/store.js"
 
 const dirs: string[] = []
@@ -104,6 +104,18 @@ describe("FileSystemStoragePort", () => {
     await expect(port.set("bad\u0000key", 1)).rejects.toBeInstanceOf(StorageKeyError)
     await expect(port.remove("")).rejects.toBeInstanceOf(StorageKeyError)
     await expect(port.scan({ prefix: "bad\u0000" })).rejects.toBeInstanceOf(StorageKeyError)
+  })
+
+  it("rejects values over the storage size safeguard without writing them", async () => {
+    const directory = path.join(await tempDir(), "state")
+    const port = new FileSystemStoragePort({ directory })
+    await expect(port.set("v1/too-large", "x".repeat(16 * 1024 * 1024))).rejects.toBeInstanceOf(
+      StorageValueTooLargeError,
+    )
+    await expect(port.set("v1/too-large", "x".repeat(16 * 1024 * 1024))).rejects.toThrow(
+      /exceeds the 16777216 byte storage limit/u,
+    )
+    expect((await fs.readdir(directory)).filter((name) => name.endsWith(".json"))).toEqual([])
   })
 
   it("hashes keys so traversal strings cannot escape the state directory", async () => {

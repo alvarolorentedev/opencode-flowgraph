@@ -61,11 +61,14 @@ export type FakeHarnessOptions = {
   inspectFails?: boolean
   inspectFailsAfterCancel?: boolean
   reserveRefs?: boolean
+  /** Opt in to native session-change hints; off by default to exercise polling fallback. */
+  notifications?: boolean
 }
 
 type SessionState = {
   id: string
   parentID?: string
+  title?: string
   agent?: string
   model?: { providerID: string; id: string; variant?: string }
   outcome?: "succeeded" | "failed" | "interrupted"
@@ -102,6 +105,7 @@ export class FakeHarness implements HarnessAdapter {
   readonly permissionCalls: SessionRef[] = []
   readonly sessions = new Map<string, SessionState>()
   private readonly permissions = new Map<string, PermissionSummary[]>()
+  private readonly changeListeners = new Set<(session: SessionRef) => void>()
   private counter = 0
   private now = 10_000
 
@@ -144,6 +148,17 @@ export class FakeHarness implements HarnessAdapter {
     return this.now
   }
 
+  observeSessionChanges(listener: (session: SessionRef) => void): () => void {
+    if (this.options.notifications !== true) return () => undefined
+    this.changeListeners.add(listener)
+    return () => { this.changeListeners.delete(listener) }
+  }
+
+  emitSessionChange(sessionID: SessionRef): void {
+    if (this.options.notifications !== true) return
+    for (const listener of this.changeListeners) listener(sessionID)
+  }
+
   async listAgents() {
     return this.agents
   }
@@ -156,15 +171,22 @@ export class FakeHarness implements HarnessAdapter {
     return this.options.reserveRefs === true ? `sess_node_reserved_${++this.counter}` : undefined
   }
 
-  async createRunScope(input: { title: string; metadata: Record<string, string>; ref?: string }) {
+  async createRunScope(input: { title?: string; metadata: Record<string, string>; ref?: string }) {
     const id = input.ref ?? `sess_run_${++this.counter}`
-    this.sessions.set(id, { id, created: this.tick(), updated: this.now, messages: [], metadata: input.metadata })
+    this.sessions.set(id, {
+      id,
+      ...(input.title === undefined ? {} : { title: input.title }),
+      created: this.tick(),
+      updated: this.now,
+      messages: [],
+      metadata: input.metadata,
+    })
     return { ref: id }
   }
 
   async createSession(input: {
     agentRef: string
-    title: string
+    title?: string
     metadata: Record<string, string>
     ref?: string
     parent?: string
@@ -175,6 +197,7 @@ export class FakeHarness implements HarnessAdapter {
     this.sessions.set(id, {
       id,
       ...(input.parent === undefined ? {} : { parentID: input.parent }),
+      ...(input.title === undefined ? {} : { title: input.title }),
       agent: input.agentRef,
       model,
       created: this.tick(),
@@ -287,6 +310,7 @@ export class FakeHarness implements HarnessAdapter {
       time: { created: session.idle },
       outcome,
     })
+    this.emitSessionChange(sessionID)
   }
 
   release(sessionID: string) {
@@ -367,6 +391,7 @@ export class FakeHarness implements HarnessAdapter {
       time: { created: session.idle },
       outcome: session.outcome,
     })
+    this.emitSessionChange(sessionID)
     return true
   }
 

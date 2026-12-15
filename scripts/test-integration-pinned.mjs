@@ -31,8 +31,8 @@ try {
   }
   if (
     result.status !== 0 ||
-    resultFile?.numTotalTests !== 11 ||
-    resultFile?.numPassedTests !== 11 ||
+    resultFile?.numTotalTests !== 12 ||
+    resultFile?.numPassedTests !== 12 ||
     resultFile?.numFailedTests !== 0 ||
     resultFile?.numPendingTests !== 0
   ) {
@@ -42,12 +42,12 @@ try {
         .map((test) => `${suite.name}: ${test.fullName}\n${(test.failureMessages ?? []).join("\n")}`),
     )
     throw new Error(
-      `Expected eleven passing integration tests and no skips; got ${resultFile?.numPassedTests ?? 0} passed, ` +
+      `Expected twelve passing integration tests and no skips; got ${resultFile?.numPassedTests ?? 0} passed, ` +
         `${resultFile?.numFailedTests ?? 0} failed, ${resultFile?.numPendingTests ?? 0} skipped ` +
         `(${resultFile?.numTotalTests ?? 0} total).${failures.length ? `\n${failures.join("\n\n")}` : ""}`,
     )
   }
-  console.log("Pinned OpenCode 2.3.2 integration passed: eleven tests, zero skipped.")
+  console.log("Pinned OpenCode 2.3.2 integration passed: twelve tests, zero skipped.")
 } finally {
   await rm(directory, { recursive: true, force: true })
 }

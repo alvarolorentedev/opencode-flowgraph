@@ -8,6 +8,7 @@ import {
   BlockerSchema,
   FailureInfoSchema,
   MAX_RUN_PERMISSIONS,
+  MemoryContextIDSchema,
   PermissionSummarySchema,
   RunDetailSchema,
   RunHarnessSchema,
@@ -177,10 +178,11 @@ export const RunGraphOutputSchema = z
 export const StartRunInputSchema = z
   .object({
     workflowID: WorkflowIdSchema,
-    objective: z.string().min(1).max(16 * 1024),
+    objective: z.string().min(1),
     requestID: z.string().min(1).max(128),
     /** Opaque caller-supplied task context identity; never logged or prompted. */
     contextID: z.string().min(1).max(128).optional(),
+    memoryContextID: MemoryContextIDSchema.optional(),
   })
   .strict()
 export const RetireContextInputSchema = z.object({ contextID: z.string().min(1).max(128) }).strict()
@@ -255,7 +257,8 @@ export const CapabilitiesOutputSchema = z
         maxWorkflowBytes: z.number().int().positive(),
         maxNodes: z.number().int().positive(),
         maxSteps: z.number().int().positive(),
-        maxObjectiveBytes: z.number().int().positive(),
+        /** `null` means FlowGraph imposes no application-level objective limit. */
+        maxObjectiveBytes: z.number().int().positive().nullable(),
         maxRuns: z.number().int().positive(),
       })
       .strict(),

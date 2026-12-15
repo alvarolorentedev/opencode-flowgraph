@@ -16,12 +16,20 @@ function context(options: {
   permissions?: unknown[]
   calls?: Calls
   options?: Record<string, unknown>
+  locationDirectory?: string
+  subscribe?: (options?: { types?: readonly string[]; signal?: AbortSignal }) => AsyncIterable<unknown>
 } = {}): OpenCodePluginContext {
   const calls = options.calls ?? {}
   return {
     app: { version: "2.2.5" },
-    location: { directory: "/project", project: { id: "prj_1", canonical: "/project", directory: "/project" } },
+    location: {
+      directory: options.locationDirectory ?? "/project",
+      project: { id: "prj_1", canonical: "/project", directory: "/project" },
+    },
     options: options.options ?? {},
+    event: {
+      subscribe: options.subscribe ?? (() => (async function* () {})()),
+    },
     agent: {
       list: async () => ({
         data: [
@@ -64,6 +72,42 @@ function context(options: {
       list: async () => options.permissions ?? [],
     },
   } as unknown as OpenCodePluginContext
+}
+
+function eventFeed() {
+  const queue: unknown[] = []
+  let wait: (() => void) | undefined
+  let closed = false
+  const wake = () => {
+    const resolve = wait
+    wait = undefined
+    resolve?.()
+  }
+  return {
+    push(event: unknown) {
+      queue.push(event)
+      wake()
+    },
+    close() {
+      closed = true
+      wake()
+    },
+    async *stream(signal?: AbortSignal): AsyncIterable<unknown> {
+      while (!closed && !signal?.aborted) {
+        if (queue.length === 0) {
+          await new Promise<void>((resolve) => {
+            wait = resolve
+            signal?.addEventListener("abort", () => {
+              if (wait === resolve) wait = undefined
+              resolve()
+            }, { once: true })
+          })
+          continue
+        }
+        yield queue.shift()
+      }
+    },
+  }
 }
 
 describe("OpenCodeAdapter", () => {
@@ -155,6 +199,55 @@ describe("OpenCodeAdapter", () => {
     expect(await adapter.submissionState!(session.ref, "msg_1")).toBe("admitted")
     expect(await adapter.cancel(session.ref)).toBe(true)
     expect(calls.interrupt).toMatchObject({ sessionID: "sess_node_2", resume: false })
+  })
+
+  it("forwards long multibyte prompt text unchanged to the native session", async () => {
+    const calls: Calls = {}
+    const adapter = new OpenCodeAdapter(context({ defaultModel: { providerID: "test", id: "model" }, calls }))
+    const text = `# Workflow node: developer\n<objective>\n${"任务🙂é".repeat(10_000)}${"x".repeat(128 * 1024)}\n</objective>\n`
+    await adapter.submit({ session: "sess_node", submission: "msg_long", text })
+    expect(calls.prompt).toMatchObject({ sessionID: "sess_node", id: "msg_long", text })
+    expect((calls.prompt?.text as string).length).toBe(text.length)
+    expect(calls.prompt?.text).not.toContain("[truncated]")
+  })
+
+  it("omits title when unspecified so OpenCode can name sessions natively", async () => {
+    const calls: Calls = {}
+    const adapter = new OpenCodeAdapter(context({
+      defaultModel: { providerID: "test", id: "model" },
+      calls,
+    }))
+
+    const scope = await adapter.createRunScope!({ metadata: { runID: "run_1" } })
+    expect(calls.create).not.toHaveProperty("title")
+    await adapter.createSession({
+      parent: scope.ref,
+      agentRef: "primary",
+      metadata: { runID: "run_1" },
+    })
+    expect(calls.create).not.toHaveProperty("title")
+    expect(calls.create).toMatchObject({ parentID: scope.ref, metadata: { runSessionID: scope.ref } })
+
+    await adapter.createRunScope!({ title: "Development · Implement dark mode", metadata: {} })
+    expect(calls.create).toHaveProperty("title", "Development · Implement dark mode")
+  })
+
+  it("does not reject a recovered session whose title was changed by the user", async () => {
+    const adapter = new OpenCodeAdapter(context({
+      defaultModel: { providerID: "test", id: "model" },
+      session: {
+        id: "ses_custom",
+        title: "Renamed by user",
+        location: { directory: "/project" },
+        parentID: "ses_parent",
+        metadata: { runID: "run_1" },
+      },
+    }))
+    await expect(adapter.recoverSession({
+      ref: "ses_custom",
+      parent: "ses_parent",
+      metadata: { runID: "run_1" },
+    })).resolves.toBe("created")
   })
 
   it("uses the optional coordinator model for the run scope only", async () => {
@@ -343,6 +436,55 @@ describe("OpenCodeAdapter", () => {
       ],
     }))
     expect((await inspecting.inspect("sess_inspect")).submission).toBe("msg_current")
+  })
+
+  it("notifies session changes from terminal events in the active location and stops on unsubscribe", async () => {
+    const feed = eventFeed()
+    let subscribed: { types?: readonly string[]; signal?: AbortSignal } | undefined
+    const adapter = new OpenCodeAdapter(context({
+      subscribe: (options) => {
+        subscribed = options
+        return feed.stream(options?.signal)
+      },
+    }))
+    const seen: string[] = []
+    const unsubscribe = adapter.observeSessionChanges((session) => seen.push(session))
+    expect(subscribed?.types).toEqual([
+      "session.idle",
+      "session.status",
+      "session.execution.succeeded",
+      "session.execution.failed",
+      "session.execution.interrupted",
+    ])
+    feed.push({ type: "session.idle", location: { directory: "/project" }, data: { sessionID: "sess_idle" } })
+    feed.push({ type: "session.idle", location: { directory: "/other" }, data: { sessionID: "sess_other" } })
+    feed.push({ type: "session.execution.succeeded", location: { directory: "/project" }, data: { sessionID: "sess_ok" } })
+    feed.push({ type: "session.execution.failed", location: { directory: "/project" }, data: { sessionID: "sess_fail" } })
+    feed.push({ type: "session.execution.interrupted", location: { directory: "/project" }, data: { sessionID: "sess_stop" } })
+    feed.push({ type: "session.status", location: { directory: "/project" }, data: { sessionID: "sess_busy", status: { type: "busy" } } })
+    feed.push({ type: "session.status", location: { directory: "/project" }, data: { sessionID: "sess_ready", status: { type: "idle" } } })
+    feed.push({ type: "session.execution.started", location: { directory: "/project" }, data: { sessionID: "sess_started" } })
+    feed.push({ type: "session.text.delta", location: { directory: "/project" }, data: { sessionID: "sess_text" } })
+    await expect.poll(() => seen).toEqual(["sess_idle", "sess_ok", "sess_fail", "sess_stop", "sess_ready"])
+
+    unsubscribe()
+    expect(subscribed?.signal?.aborted).toBe(true)
+    feed.push({ type: "session.idle", location: { directory: "/project" }, data: { sessionID: "sess_late" } })
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(seen).toEqual(["sess_idle", "sess_ok", "sess_fail", "sess_stop", "sess_ready"])
+    feed.close()
+  })
+
+  it("falls back to polling when session change subscription is unavailable", async () => {
+    const adapter = new OpenCodeAdapter(context({
+      subscribe: () => { throw new Error("event stream unavailable") },
+    }))
+    const seen: string[] = []
+    const unsubscribe = adapter.observeSessionChanges((session) => seen.push(session))
+    expect(typeof unsubscribe).toBe("function")
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    unsubscribe()
+    expect(seen).toEqual([])
   })
 
   it("maps pending permissions and returns unknown when the permission query fails", async () => {

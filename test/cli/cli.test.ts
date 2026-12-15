@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto"
 import { promises as fs, readFileSync } from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import { main, parseArgs } from "../../src/cli.js"
+import { main, parseArgs, UsageError } from "../../src/cli.js"
 import { HARD_LIMITS } from "../../src/workflow/schema.js"
 
 const packageVersion = (JSON.parse(readFileSync("package.json", "utf8")) as { version: string }).version
@@ -152,6 +152,75 @@ describe("flowgraph CLI", () => {
     expect((await run(["nope"], cwd)).code).toBe(2)
     expect((await run(["--nope"], cwd)).code).toBe(2)
     expect(() => parseArgs(["--json=yes"])).toThrow(/does not take a value/)
+    expect(parseArgs(["--harness", "copilot", "--copilot-permission-policy", "workspace", "list"]).flags)
+      .toMatchObject({ harness: "copilot", copilotPermissionPolicy: "workspace" })
+    expect((await run(["--harness", "unknown", "list"], cwd)).code).toBe(2)
+    expect((await run(["--harness", "copilot", "--adapter-module", "x.mjs", "list"], cwd)).code).toBe(2)
+    expect((await run(["--copilot-permission-policy", "workspace", "list"], cwd)).code).toBe(2)
+    expect((await run(["--harness", "copilot", "--copilot-permission-policy", "approve-all", "list"], cwd)).code).toBe(2)
+  })
+
+  it("mentions the built-in Copilot harness in missing-adapter guidance and allows read-only inspection with the flag", async () => {
+    const project = await tempProject()
+    await writeWorkflow(project, ".flowgraph", "sample")
+    const missing = await run(["run", "sample", "do it"], project)
+    expect(missing.code).toBe(3)
+    expect(missing.err).toContain("--harness copilot")
+    expect(missing.err).toContain("--adapter-module")
+    const help = await run(["--help"], project)
+    expect(help.out).toContain("--harness <name>")
+    expect(help.out).toContain("--copilot-permission-policy <policy>")
+    const runs = await run(["--harness", "copilot", "runs"], project)
+    expect(runs.code).toBe(0)
+    const missingControl = await run(["--harness", "copilot", "pause", "run_missing"], project)
+    expect(missingControl.code).toBe(1)
+    expect(missingControl.err).toContain("workflow run not found in CLI state")
+  })
+
+  it("parses commands, positionals, aliases, and flag forms", () => {
+    const defaults = { json: false, confirmRetry: false, help: false, version: false }
+    expect(parseArgs([
+      "--project=proj",
+      "--feedback",
+      "ok",
+      "-h",
+      "-v",
+      "run",
+      "sample",
+      "do it",
+      "--json",
+      "--confirm-retry",
+    ])).toEqual({
+      command: "run",
+      positionals: ["sample", "do it"],
+      flags: { ...defaults, project: "proj", feedback: "ok", json: true, confirmRetry: true, help: true, version: true },
+    })
+    expect(parseArgs(["run", "--", "--json", "-h", "extra"])).toEqual({
+      command: "run",
+      positionals: ["--json", "-h", "extra"],
+      flags: defaults,
+    })
+    expect(parseArgs(["-"])).toEqual({ command: "-", positionals: [], flags: defaults })
+    expect(parseArgs(["--feedback=", "respond", "r1"]).flags.feedback).toBe("")
+    expect(parseArgs(["run", "sample", "do", "it"]).positionals).toEqual(["sample", "do", "it"])
+  })
+
+  it("maps parser failures to existing usage errors", () => {
+    const message = (argv: string[]): string => {
+      try {
+        parseArgs(argv)
+      } catch (error) {
+        expect(error).toBeInstanceOf(UsageError)
+        return (error as Error).message
+      }
+      throw new Error("expected UsageError")
+    }
+    expect(message(["--nope"])).toBe("unknown option --nope")
+    expect(message(["--nope=value"])).toBe("unknown option --nope")
+    expect(message(["-x"])).toBe("unknown option -x")
+    expect(message(["--json=yes"])).toBe("--json does not take a value")
+    expect(message(["--project"])).toBe("--project needs a value")
+    expect(message(["--project", "--json"])).toBe("--project needs a value")
   })
 
   it("lists workflows with structural validation only", async () => {
@@ -412,6 +481,97 @@ describe("flowgraph CLI", () => {
     expect(json.out).not.toContain("runSessionID")
     expect(json.out).not.toContain("promptMessageID")
   })
+
+  it("forwards and persists a complete large Unicode objective across fresh invocations", async () => {
+    const project = await tempProject()
+    await writeWorkflow(project, ".flowgraph", "sample")
+    const callsPath = path.join(project, "submitted-prompts.jsonl")
+    const module = path.join(project, "capture-adapter.mjs")
+    await fs.writeFile(module, `import { appendFileSync } from "node:fs"
+export async function createHarnessAdapter(context) {
+  const agents = [{ id: "developer", name: "Developer", selectable: true, mode: "primary", hidden: false }]
+  const sessions = new Map()
+  let counter = 0
+  return {
+    capabilities: ${ADAPTER_CAPABILITIES},
+    async listAgents() { return agents },
+    async resolveAgent(id) { return agents.find((agent) => agent.id === id) },
+    async createSession() {
+      const ref = "sess_" + (++counter)
+      sessions.set(ref, { reported: false })
+      return { ref }
+    },
+    async submit({ session, text }) {
+      appendFileSync(${JSON.stringify(callsPath)}, JSON.stringify({ text }) + "\\n")
+      setTimeout(async () => {
+        await context.intake.submit({
+          session,
+          messageRef: "msg_" + session,
+          toolCallRef: "call_" + session,
+          result: { outcome: "done", summary: "ok", feedback: "", evidence: [] },
+        })
+        sessions.get(session).reported = true
+      }, 5)
+    },
+    async inspect(session) {
+      const state = sessions.get(session)
+      return { sessionRef: session, state: state?.reported ? "succeeded" : "running" }
+    },
+    async pendingPermissions() { return { state: "none" } },
+    async cancel() { return true }
+  }
+}
+`)
+    const objective = `任务🙂é ${"x".repeat(128 * 1024)}`
+    const result = await run(["--json", "--adapter-module", module, "run", "sample", objective], project)
+    expect(result.code).toBe(0)
+    const events = result.out.trim().split("\n").map((line) => JSON.parse(line))
+    expect(events.at(-1)).toMatchObject({ type: "result", run: { status: "completed" }, exitCode: 0 })
+    const submitted = JSON.parse((await fs.readFile(callsPath, "utf8")).trim()) as { text: string }
+    expect(submitted.text).toContain(objective)
+    expect(submitted.text).toContain("</objective>")
+    expect(submitted.text).not.toContain("[truncated]")
+
+    const persisted = await run(["runs", "--json"], project)
+    expect(persisted.code).toBe(0)
+    const runs = JSON.parse(persisted.out.trim()) as { runs: Array<{ objective: string; status: string }> }
+    expect(runs.runs).toHaveLength(1)
+    expect(runs.runs[0]).toMatchObject({ objective, status: "completed" })
+  }, 15_000)
+
+  it("rejects a value over the storage limit before admission and shows no false run", async () => {
+    const project = await tempProject()
+    await writeWorkflow(project, ".flowgraph", "sample")
+    const callsPath = path.join(project, "should-not-exist")
+    const module = path.join(project, "capture-adapter.mjs")
+    await fs.writeFile(module, `import { writeFileSync } from "node:fs"
+export async function createHarnessAdapter() {
+  const agents = [{ id: "developer", name: "Developer", selectable: true, mode: "primary", hidden: false }]
+  let counter = 0
+  return {
+    capabilities: ${ADAPTER_CAPABILITIES},
+    async listAgents() { return agents },
+    async resolveAgent(id) { return agents.find((agent) => agent.id === id) },
+    async createSession() { return { ref: "sess_" + (++counter) } },
+    async submit({ text }) { writeFileSync(${JSON.stringify(callsPath)}, text) },
+    async inspect(session) { return { sessionRef: session, state: "running" } },
+    async pendingPermissions() { return { state: "none" } },
+    async cancel() { return true }
+  }
+}
+`)
+    const result = await run(
+      ["--json", "--adapter-module", module, "run", "sample", "x".repeat(16 * 1024 * 1024 + 1_024)],
+      project,
+    )
+    expect(result.code).toBe(1)
+    expect(JSON.parse(result.out.trim())).toMatchObject({
+      error: { code: "storage_limit", message: expect.stringContaining("storage limit") },
+    })
+    expect(await fs.readFile(callsPath, "utf8").catch(() => undefined)).toBeUndefined()
+    const runs = await run(["--json", "runs"], project)
+    expect(JSON.parse(runs.out.trim())).toEqual({ runs: [] })
+  }, 15_000)
 
   it("reports a failed run with a nonzero exit", async () => {
     const project = await tempProject()

@@ -6,12 +6,12 @@ For the product overview and quick start, see the [README](../README.md). For Co
 
 You bring two things:
 
-1. **Agents** — native agents owned by the active harness. OpenCode uses Markdown files in `.opencode/agents`; Codex uses TOML profiles in `.codex/agents`.
+1. **Agents** — native agents owned by the active harness. OpenCode uses Markdown files in `.opencode/agents`; Codex uses TOML profiles in `.codex/agents`; Copilot uses `.github/agents/*.agent.md` and supported native discovery locations.
 2. **A workflow** — a harness-independent YAML graph in `.flowgraph/*.yaml`. Existing workflow definitions remain reusable across OpenCode, Codex, and other supported harnesses.
 
 The plugin validates the graph, then runs one node at a time. Agent nodes use fresh native sessions from the active harness, or resume the same compatible node/agent conversation on loop revisits and later authorized runs sharing an opaque `contextID` when the harness supports safe native reuse; human nodes wait for a decision. Each node reports an outcome. The validated graph — not the agent — decides where the run goes next. State is checkpointed after every step, so runs can pause and recover without losing completed work.
 
-FlowGraph is split into a portable workflow core and a harness adapter. The core owns graphs, scheduling, checkpoints, recovery, and structured outcomes. The adapter owns native agents, sessions, models, permissions, and tools. OpenCode is the stable reference adapter; Codex Desktop is alpha. The core exposes the active adapter's capabilities and keeps runs written by another harness visible but read-only. A run's first valid structured report is canonical, so duplicate or conflicting reports cannot overwrite it. See [`docs/architecture.md`](architecture.md) and [`docs/adapters.md`](adapters.md).
+FlowGraph is split into a portable workflow core and a harness adapter. The core owns graphs, scheduling, checkpoints, recovery, and structured outcomes. The adapter owns native agents, sessions, models, permissions, and tools. OpenCode is the stable reference adapter; Codex Desktop is alpha; the GitHub Copilot SDK adapter is available through the standalone CLI (`--harness copilot`). The core exposes the active adapter's capabilities and keeps runs written by another harness visible but read-only. A run's first valid structured report is canonical, so duplicate or conflicting reports cannot overwrite it. See [`docs/architecture.md`](architecture.md) and [`docs/adapters.md`](adapters.md).
 
 ### Workflow directory
 
@@ -54,12 +54,21 @@ and falls back to a compact node list when the graph does not fit. `validate`
 reports structural validity separately from agent resolution and never claims a
 workflow is fully valid without a native agent check.
 
-Execution and run control need an explicitly configured, trusted local adapter
-module:
+Execution and run control need the built-in GitHub Copilot harness or an
+explicitly configured, trusted local adapter module:
 
 ```bash
+flowgraph run development "Add retry handling" --harness copilot
+flowgraph run development "Add retry handling" --harness copilot --copilot-permission-policy workspace
+flowgraph resume <run-id> --harness copilot --confirm-retry
+flowgraph pause <run-id> --harness copilot
+flowgraph cancel <run-id> --harness copilot
+flowgraph respond <run-id> --outcome approved --harness copilot
+
+# Trusted local adapter-module path
 flowgraph run development "Add retry handling" --adapter-module ./my-adapter.mjs
 flowgraph run development "Continue the task" --context-id task_123 --adapter-module ./my-adapter.mjs
+flowgraph run development "Add retry handling" --adapter-module ./my-adapter.mjs --memory-context-id task-42
 flowgraph retire-context task_123
 flowgraph resume <run-id> --adapter-module ./my-adapter.mjs --confirm-retry
 flowgraph respond <run-id> --outcome approved --adapter-module ./my-adapter.mjs
@@ -72,12 +81,22 @@ never logged or prompted; omitting it keeps reuse run-local. `retire-context`
 deactivates reuse for that context in this project without deleting native
 sessions or conversation history.
 
-The module must export `createHarnessAdapter(context)` returning a
-`HarnessAdapter`. Adapter modules are trusted code and run in the CLI process.
-Remote modules are rejected. The CLI does not load the OpenCode or Codex plugin
-adapters, so it cannot run a workflow until a trusted local adapter module is
-configured.
-See [`docs/adapters.md`](adapters.md#standalone-cli-adapter-provider).
+`--harness copilot` uses the official `@github/copilot-sdk` 1.0.34 with the
+existing Copilot CLI/GitHub sign-in (no second credential store) and the
+canonical project directory. It supports `.github/agents/*.agent.md` profiles,
+the native SDK `flowgraph_report` tool, structured routing, parallel branches,
+rework, human gates, and CLI controls. The default permission policy is `deny`;
+`--copilot-permission-policy workspace` is an opt-in narrow policy allowing
+one-shot workspace file reads/writes outside protected paths, never shell, URL,
+MCP, memory, or persistent approvals. For other harnesses, `--adapter-module`
+loads a trusted local module exporting `createHarnessAdapter(context)`. The two
+adapter selectors cannot be combined; unknown harnesses/policies are usage
+errors. Adapter modules are trusted code and run in the CLI process; remote
+modules are rejected. The CLI does not load the OpenCode or Codex plugin
+adapters, so it cannot run a workflow until a harness or trusted local adapter
+module is configured. See
+[`docs/adapters.md`](adapters.md#github-copilot-sdk-adapter) and
+[`docs/adapters.md`](adapters.md#standalone-cli-adapter-provider).
 
 `pause` drains active nodes before it reports `paused`, including a run whose
 previous CLI process exited. A run with any branch blocked on a native permission
@@ -90,7 +109,8 @@ active nodes, press Ctrl-C to stop waiting; the run stays `pausing` with its
 checkpoint and can be resumed.
 
 Useful flags: `--project <dir>`, `--workflow-dir <dir>`, `--state-dir <dir>`,
-`--adapter-module <path>`, `--context-id <id>`, `--json`. Human-readable output is the default;
+`--harness <copilot>`, `--copilot-permission-policy <deny|workspace>`,
+`--adapter-module <path>`, `--context-id <id>`, `--memory-context-id <id>`, `--json`. Human-readable output is the default;
 `--json` prints machine-readable JSON, or NDJSON for `run`. Exit codes are `0`
 for success, blocked, or cancelled; `1` for invalid or rejected operations; `2`
 for usage or unsafe directories; and `3` when an adapter is missing or rejected.
@@ -116,6 +136,7 @@ outside is rejected with exit code `2` rather than followed.
 @alvarolorentedev/opencode-flowgraph/core        Portable schemas, workflow loader, validator, and harness contract
 @alvarolorentedev/opencode-flowgraph/runtime     Portable runtime factory
 @alvarolorentedev/opencode-flowgraph/storage     StoragePort and FileSystemStoragePort
+@alvarolorentedev/opencode-flowgraph/memory      Standalone task-scoped shared memory module
 ```
 
 Use `/core` for workflow file loading; `/workflow` exports schema, graph,
@@ -126,12 +147,12 @@ Mermaid, and validation helpers.
 - OpenCode V2 with `@opencode/plugin` versions `>=2.0.32 <3`.
 - Agents must be visible, `mode: primary` or `mode: all`, have a model, and be able to use tools.
 - `mode: subagent` agents are not supported directly. Change them to `mode: all` if you want them in a workflow.
-- The plugin registers `flowgraph_report`, the typed tool agents use to report outcomes. You do not add it yourself.
+- The plugin registers `flowgraph_report`, the typed tool agents use to report outcomes, and `flowgraph_memory` for task-scoped shared findings. You do not add them yourself. Codex uses the bounded prompt index and report capture fallback without an MCP memory tool; see [`memory.md`](memory.md).
 
 ## Honest limits
 
-- OpenCode is the stable reference adapter. Codex Desktop is alpha; Claude Code and ACP adapters are not included.
-- The CLI can inspect and validate workflows without an adapter; it cannot run one until a trusted local adapter module is supplied.
+- OpenCode is the stable reference adapter. Codex Desktop is alpha; the GitHub Copilot SDK adapter is implemented for the standalone CLI; Claude Code and ACP adapters are not included.
+- The CLI can inspect and validate workflows without an adapter; it cannot run one until `--harness copilot` or a trusted local adapter module is supplied. Copilot active-session recovery after restart blocks conservatively in this slice.
 - CLI state (`.flowgraph/state/`) is separate from OpenCode plugin storage. The CLI cannot see or control runs started by OpenCode.
 - Parallel branches and concurrent runs share the checkout. Overlapping file writes can conflict.
 - Execution supports one OpenCode server per project database.
@@ -140,11 +161,12 @@ Mermaid, and validation helpers.
 - No hosted workflow execution, visual editor, or browser UI.
 - Exactly-once external side effects are not promised. Cost is reported, not capped.
 - Native session reuse depends on adapter proof of quiescence and compatibility. Missing/incompatible sessions use a fresh-session fallback; active or unknown native state blocks rather than starting a duplicate turn. OpenCode reused children keep their original parent/run-scope link, so finishing a turn still wakes that old run scope even though it is no longer reused as a node conversation; a fresh session is the only way to avoid that wake-up. Codex resume verifies a saved profile fingerprint and never re-consumes an old completed turn. Native conversation history remains harness-owned; FlowGraph stores only the session association and never deletes conversations.
+- FlowGraph imposes no application-level objective or prompt byte cap and never truncates task context. The filesystem state backend still rejects a single stored value over 16 MiB before admission with an explicit storage-limit error.
 - The Desktop GUI is experimental; the TUI and RPC are the stable surfaces.
 
 ## Ready-made examples
 
-[`examples/.opencode`](../examples/.opencode) contains OpenCode agent profiles, while [`examples/.flowgraph`](../examples/.flowgraph) contains reusable workflows you can copy and adapt, including `parallel-review` for forks, joins, and calls. The Codex-specific profiles and starter workflow are under [`examples/codex`](../examples/codex).
+[`examples/.opencode`](../examples/.opencode) contains OpenCode agent profiles, while [`examples/.flowgraph`](../examples/.flowgraph) contains reusable workflows you can copy and adapt, including `parallel-review` for forks, joins, and calls. The Codex-specific profiles and starter workflow are under [`examples/codex`](../examples/codex). The Copilot developer/reviewer fixture (rework route, parallel validation, human sign-off, and denied-write check) is under [`examples/copilot`](../examples/copilot).
 
 ## Documentation
 
@@ -156,8 +178,10 @@ Mermaid, and validation helpers.
 | [Interfaces](interfaces.md) | RPC, `/flowgraph` command, TUI, Desktop GUI, Mermaid |
 | [Architecture](architecture.md) | Core/adapter boundary, runtime contract, storage, recovery, security |
 | [Adapters](adapters.md) | Implementing a harness adapter, result transports, compatibility notes |
+| [Memory](memory.md) | Task-scoped shared memory module, context identity, bounds, Codex fallback |
 | [Roadmap](roadmap.md) | Harness parity status, contract, capabilities, and second-harness gates |
 | [Development](development.md) | Module map, local development, migration, releasing |
+| [Simplification](simplification.md) | Execution/state consolidation and dependency decisions |
 | [Release notes](releases/v1.0.2.md) | Portable runtime, CLI, compatibility, and 1.0.2 limitations |
 
 ## License

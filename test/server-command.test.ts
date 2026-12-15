@@ -9,7 +9,7 @@ import { RunLockManager } from "../src/state/concurrency.js"
 import { WorkflowStore } from "../src/state/store.js"
 import { createInvocationRegistry, ReportIntake } from "../src/execution/report-intake.js"
 import { FakeHarness } from "./fixtures/fake-harness.js"
-import { MemoryStorage, makeRunRecord, source } from "./fixtures/memory.js"
+import { MemoryStorage, makeRunRecord, source, waitForRun } from "./fixtures/memory.js"
 import { WorkflowRepository } from "../src/workflow/loader.js"
 
 const dirs: string[] = []
@@ -52,7 +52,7 @@ async function setup() {
     instanceID: "inst_test",
     now: () => 2_000,
   })
-  return { service, store, project }
+  return { service, store, project, native }
 }
 
 describe("runServerCommand", () => {
@@ -79,6 +79,27 @@ describe("runServerCommand", () => {
     const runs = await runServerCommand(service, "runs")
     expect(runs).toContain("sample")
     expect(runs).toContain("running")
+  })
+
+  it("forwards a complete large Unicode objective from the command to the run and harness", async () => {
+    const { service, store, project, native } = await setup()
+    await service.saveWorkflow("single", [
+      "version: 1",
+      "name: single",
+      "entry: developer",
+      "limits: { max_steps: 2 }",
+      "nodes:",
+      "  developer: { agent: developer, next: complete }",
+      "",
+    ].join("\n"), null)
+    const objective = "任务🙂é".repeat(20_000)
+    expect(Buffer.byteLength(objective, "utf8")).toBeGreaterThan(128 * 1024)
+    const started = await runServerCommand(service, `run single ${objective}`, { requestID: "long-command" })
+    expect(started).toContain("Started workflow 'single'")
+    const run = await waitForRun(store, project.id, (await service.findRun("long-command"))!.runID, (item) => item.status === "completed")
+    expect(run.objective).toBe(objective)
+    expect(native.prompts.some((prompt) => prompt.text.includes(`<objective>\n${objective}\n</objective>`))).toBe(true)
+    expect(native.prompts.every((prompt) => !prompt.text.includes("[truncated]"))).toBe(true)
   })
 
   it("describes one run for graph <runID> and hints without it", async () => {

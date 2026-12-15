@@ -12,6 +12,7 @@ import { MemoryStorage, makeRunRecord, source, waitForRun } from "../fixtures/me
 import { WorkflowRepository } from "../../src/workflow/loader.js"
 import { NotResumableError } from "../../src/execution/runner.js"
 import { HARD_LIMITS } from "../../src/workflow/schema.js"
+import { StorageValueTooLargeError } from "../../src/storage/filesystem.js"
 import { sha256 } from "../../src/util/hash.js"
 
 const dirs: string[] = []
@@ -29,6 +30,19 @@ afterEach(async () => {
 class FailingIdemStorage extends MemoryStorage {
   override async set(key: string, value: JsonValue) {
     if (key.startsWith("v1/idem/")) throw new Error("idempotency write failed")
+    return super.set(key, value)
+  }
+}
+
+class LimitedStorage extends MemoryStorage {
+  constructor(private readonly limitBytes: number) {
+    super()
+  }
+
+  override async set(key: string, value: JsonValue) {
+    if (Buffer.byteLength(JSON.stringify(value), "utf8") > this.limitBytes) {
+      throw new StorageValueTooLargeError(key, this.limitBytes)
+    }
     return super.set(key, value)
   }
 }
@@ -290,6 +304,49 @@ nodes:
     expect(secondDone.steps[0]!.sessionID).not.toBe(done.steps[0]!.sessionID)
   })
 
+  it("preserves complete objectives through admission, persistence, and harness dispatch", async () => {
+    const { service, store, project, native } = await setup()
+    await service.saveWorkflow("sample", source, null)
+    const objectives = [
+      "x".repeat(18_937),
+      "x".repeat(17_735),
+      "x".repeat(24 * 1024 + 1),
+      "x".repeat(128 * 1024 + 1),
+      `${"任务🙂é".repeat(10_000)}tail`,
+    ]
+    for (const [index, objective] of objectives.entries()) {
+      const requestID = `long-objective-${index}`
+      const started = await service.startRun("sample", objective, requestID)
+      const final = await waitForRun(store, project.id, started.runID, (run) => run.status === "completed")
+      expect(final.objective).toBe(objective)
+      expect((await service.getRun(started.runID)).run.objective).toBe(objective)
+      expect(await service.findRun(requestID)).toMatchObject({ runID: started.runID, objective })
+      expect((await service.listRuns()).find((run) => run.runID === started.runID)?.objective).toBe(objective)
+      const prompt = native.prompts.filter((item) => item.sessionID !== undefined && item.text.includes("# Workflow node")).at(-1)?.text
+      expect(prompt).toContain(objective)
+      expect(prompt).not.toContain("[truncated]")
+    }
+  }, 15_000)
+
+  it("rejects an infrastructure storage limit before admission without leaving artifacts", async () => {
+    const { service, store, project, storage, native } = await setup(undefined, new LimitedStorage(4_096))
+    await service.saveWorkflow("sample", source, null)
+    await expect(service.startRun("sample", "x".repeat(18_937), "too-large")).rejects.toBeInstanceOf(
+      StorageValueTooLargeError,
+    )
+    expect(await service.findRun("too-large")).toBeUndefined()
+    expect(await store.listRuns(project.id)).toEqual([])
+    const artifacts = [...storage.data.keys()].filter((key) =>
+      key.startsWith("v1/runs/") || key.startsWith("v1/run-sources/") ||
+      key.startsWith("v1/run-harness/") || key.startsWith("v1/idem/"))
+    expect(artifacts).toEqual([])
+    expect(native.prompts).toHaveLength(0)
+
+    const retried = await service.startRun("sample", "fits after rejection", "too-large")
+    const completed = await waitForRun(store, project.id, retried.runID, (run) => run.status === "completed")
+    expect(completed.objective).toBe("fits after rejection")
+  })
+
   it("rejects invalid workflows before saving", async () => {
     const { service } = await setup()
     const invalid = source.replace("agent: developer", "agent: does_not_exist")
@@ -427,6 +484,17 @@ nodes:
     await expect(service.findRun("dangling-request")).rejects.toMatchObject({ name: "StateCorruptionError" })
   })
 
+  it("admits a sequential run with its canonical execution frontier", async () => {
+    const { service, store, project } = await setup()
+    await service.saveWorkflow("sample", source, null)
+    const started = await service.startRun("sample", "frontier at admission", "frontier-request")
+    const admitted = await store.getRun(project.id, started.runID)
+    expect(admitted?.execution?.branches).toMatchObject([{ id: "root", nodeID: "developer" }])
+    expect(admitted?.nextNode).toBe("developer")
+    expect(admitted?.currentNode).toBe("developer")
+    expect(admitted?.activeStep).toBeNull()
+  })
+
   it("keeps the durable run and harness identity when the idempotency write fails", async () => {
     const { service, store, project } = await setup(undefined, new FailingIdemStorage())
     await service.saveWorkflow("sample", source, null)
@@ -520,6 +588,27 @@ nodes:
 `
 
 describe("workflow composition and concurrent starts", () => {
+  it("preserves the complete parent objective through nested workflow prompts", async () => {
+    const objective = `${"x".repeat(18_931)}任务`
+    expect(Buffer.byteLength(objective, "utf8")).toBe(18_937)
+    const { service, store, project, native } = await setup((input) => ({
+      report: {
+        outcome: input.nodeID === "decide" ? "approved" : "done",
+        summary: input.nodeID, feedback: "", evidence: [],
+      },
+    }))
+    await service.saveWorkflow("child", child, null)
+    await service.saveWorkflow("parent", parent, null)
+    const started = await service.startRun("parent", objective, "nested-long-objective")
+    const completed = await waitForRun(store, project.id, started.runID, (run) => run.status === "completed")
+    expect(completed.objective).toBe(objective)
+    expect(native.prompts.map((prompt) => prompt.nodeID)).toEqual(["prep", "scan", "decide", "accepted"])
+    for (const prompt of native.prompts) {
+      expect(prompt.text).toContain(objective)
+      expect(prompt.text).not.toContain("[truncated]")
+    }
+  })
+
   it("routes both child exits within the parent and snapshots child definitions at admission", async () => {
     const { service, store, project, native } = await setup((input, count) => ({
       pendingPermission: input.nodeID === "prep" && count === 1,
@@ -637,6 +726,38 @@ nodes:
     native.release(right!.activeStep!.sessionID)
     await waitForRun(store, project.id, right!.runID, (run) => run.status === "completed")
     expect((await service.getRun(left!.runID)).run.status).toBe("cancelled")
+  })
+
+  it("persists the complete objective across a service restart", async () => {
+    const objective = `${"x".repeat(18_931)}任务`
+    expect(Buffer.byteLength(objective, "utf8")).toBe(18_937)
+    const workflow = `version: 1
+name: restart-large
+entry: approve
+limits: { max_steps: 4, timeout_seconds: 60 }
+nodes:
+  approve: { human: true, routes: { approved: developer } }
+  developer: { agent: developer, next: complete }
+`
+    const { service, store, project, native, runner, newService } = await setup()
+    await service.saveWorkflow("restart-large", workflow, null)
+    const started = await service.startRun("restart-large", objective, "restart-large-objective")
+    const waiting = await waitForRun(store, project.id, started.runID, (run) => run.status === "blocked")
+    await runner.shutdown()
+
+    const { service: restarted } = newService()
+    expect((await restarted.findRun("restart-large-objective"))?.objective).toBe(objective)
+    const detail = await restarted.getRun(started.runID)
+    expect(detail.run.objective).toBe(objective)
+    await restarted.respondRun(started.runID, "approve-restart-large", waiting.revision, {
+      nodeID: "approve",
+      outcome: "approved",
+    })
+    const completed = await waitForRun(store, project.id, started.runID, (run) => run.status === "completed")
+    expect(completed.objective).toBe(objective)
+    expect(native.prompts).toHaveLength(1)
+    expect(native.prompts[0]!.text).toContain(objective)
+    expect(native.prompts[0]!.text).not.toContain("[truncated]")
   })
 
   it("recovers multiple same-checkout runs independently", async () => {
