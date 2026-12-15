@@ -256,7 +256,15 @@ async function callTool(name: string, args: Message, runtime: FlowgraphRuntime):
       })
     }
     case "flowgraph_setup": return text(await setup(runtime))
-    case "flowgraph_run": return text(await api.startRun(String(args.workflowID), String(args.objective), String(args.requestID)))
+    case "flowgraph_run": {
+      const memoryContextID = typeof args.memoryContextID === "string" ? args.memoryContextID : undefined
+      return text(await api.startRun(
+        String(args.workflowID),
+        String(args.objective),
+        String(args.requestID),
+        memoryContextID === undefined ? {} : { memoryContextID },
+      ))
+    }
     case "flowgraph_status": {
       const detail = await api.getRun(String(args.runID))
       const graph = graphSnapshot(await api.getRunGraph(String(args.runID)))
@@ -342,6 +350,7 @@ server.registerTool("flowgraph_run", {
     workflowID: z.string().describe("Workflow name shown by flowgraph_list."),
     objective: z.string().describe("The result the workflow should deliver."),
     requestID: z.string().describe("A unique value for this start request."),
+    memoryContextID: z.string().optional().describe("Optional opaque task context identity shared by authorized runs for this task."),
   },
 }, toolHandler("flowgraph_run"))
 server.registerTool("flowgraph_status", {

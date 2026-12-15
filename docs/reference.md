@@ -58,7 +58,7 @@ Execution and run control need an explicitly configured, trusted local adapter
 module:
 
 ```bash
-flowgraph run development "Add retry handling" --adapter-module ./my-adapter.mjs
+flowgraph run development "Add retry handling" --adapter-module ./my-adapter.mjs --memory-context-id task-42
 flowgraph resume <run-id> --adapter-module ./my-adapter.mjs --confirm-retry
 flowgraph respond <run-id> --outcome approved --adapter-module ./my-adapter.mjs
 flowgraph pause <run-id> --adapter-module ./my-adapter.mjs
@@ -83,7 +83,7 @@ active nodes, press Ctrl-C to stop waiting; the run stays `pausing` with its
 checkpoint and can be resumed.
 
 Useful flags: `--project <dir>`, `--workflow-dir <dir>`, `--state-dir <dir>`,
-`--adapter-module <path>`, `--json`. Human-readable output is the default;
+`--adapter-module <path>`, `--memory-context-id <id>`, `--json`. Human-readable output is the default;
 `--json` prints machine-readable JSON, or NDJSON for `run`. Exit codes are `0`
 for success, blocked, or cancelled; `1` for invalid or rejected operations; `2`
 for usage or unsafe directories; and `3` when an adapter is missing or rejected.
@@ -109,6 +109,7 @@ outside is rejected with exit code `2` rather than followed.
 @alvarolorentedev/opencode-flowgraph/core        Portable schemas, workflow loader, validator, and harness contract
 @alvarolorentedev/opencode-flowgraph/runtime     Portable runtime factory
 @alvarolorentedev/opencode-flowgraph/storage     StoragePort and FileSystemStoragePort
+@alvarolorentedev/opencode-flowgraph/memory      Standalone task-scoped shared memory module
 ```
 
 Use `/core` for workflow file loading; `/workflow` exports schema, graph,
@@ -119,7 +120,7 @@ Mermaid, and validation helpers.
 - OpenCode V2 with `@opencode/plugin` versions `>=2.0.32 <3`.
 - Agents must be visible, `mode: primary` or `mode: all`, have a model, and be able to use tools.
 - `mode: subagent` agents are not supported directly. Change them to `mode: all` if you want them in a workflow.
-- The plugin registers `flowgraph_report`, the typed tool agents use to report outcomes. You do not add it yourself.
+- The plugin registers `flowgraph_report`, the typed tool agents use to report outcomes, and `flowgraph_memory` for task-scoped shared findings. You do not add them yourself. Codex uses the bounded prompt index and report capture fallback without an MCP memory tool; see [`memory.md`](memory.md).
 
 ## Honest limits
 
@@ -149,6 +150,7 @@ Mermaid, and validation helpers.
 | [Interfaces](interfaces.md) | RPC, `/flowgraph` command, TUI, Desktop GUI, Mermaid |
 | [Architecture](architecture.md) | Core/adapter boundary, runtime contract, storage, recovery, security |
 | [Adapters](adapters.md) | Implementing a harness adapter, result transports, compatibility notes |
+| [Memory](memory.md) | Task-scoped shared memory module, context identity, bounds, Codex fallback |
 | [Roadmap](roadmap.md) | Harness parity status, contract, capabilities, and second-harness gates |
 | [Development](development.md) | Module map, local development, migration, releasing |
 | [Simplification](simplification.md) | Execution/state consolidation and dependency decisions |

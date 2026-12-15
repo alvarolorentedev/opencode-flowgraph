@@ -23,6 +23,8 @@ const started = await workflows.startRun(
     workflowID: "development",
     objective: "Implement the requested change.",
     requestID: crypto.randomUUID(),
+    // Optional trusted task identity; omit for run-local isolated memory.
+    memoryContextID: "task-42",
   },
   { location },
 )
@@ -223,7 +225,8 @@ Error data contains IDs, validation diagnostics, the current revision, or redact
 - `getRunGraph().controls.resumeRequiresConfirmation` is true when resume is available but must carry `confirmRetry: true`. Clients must use this field instead of inferring retry requirements from blocker names.
 - A `failed` run carries `failure.stepID` when an agent or human step caused the termination. An explicit `fail` terminal uses `failure.code: "workflow_failed"`. The terminating step remains a completed step record, available through `getRunStep`; do not assume the last recorded step caused the failure.
 - An idempotent retry with the same `requestID` returns the current run.
-- `startRun` uses `requestID` plus the workflow/objective hash to detect conflicting retries.
+- `startRun` uses `requestID` plus the workflow/objective hash to detect conflicting retries. An optional trusted `memoryContextID` (1-256 bytes, no control characters) joins that hash only when present; reuse with a different context conflicts. See [`memory.md`](memory.md).
+- OpenCode registers `flowgraph_memory` beside `flowgraph_report`; its scope, author, run and step are bound server-side to the active invocation. Codex deliberately has no MCP memory tool and uses the bounded prompt index plus report capture fallback.
 - A definitive pre-admission `startRun` rejection such as a filesystem storage
   size limit returns `invalid_input` and leaves no admitted run or admission
   reservation. Do not treat uncertain/transport `unavailable` errors as proven

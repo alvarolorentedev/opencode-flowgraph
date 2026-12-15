@@ -238,6 +238,14 @@ const ExecutionSchema = z.object({
 
 export const MAX_RUN_PERMISSIONS = HARD_LIMITS.maxSteps * 50
 
+export const MemoryContextIDSchema = z
+  .string()
+  .min(1)
+  .max(256)
+  .refine((value) => !/[\u0000-\u001f\u007f]/u.test(value), "memoryContextID cannot contain control characters")
+  .refine((value) => new TextEncoder().encode(value).length <= 256, "memoryContextID exceeds 256 bytes")
+export type MemoryContextID = z.infer<typeof MemoryContextIDSchema>
+
 export const RunRecordSchema = z
   .object({
     schemaVersion: z.literal(1),
@@ -245,6 +253,8 @@ export const RunRecordSchema = z
     workflowID: z.string().min(1).max(64),
     requestID: z.string().min(1).max(128),
     requestHash: z.string().length(64),
+    /** Opaque trusted caller-supplied task context identity. Absent means run-local only. */
+    memoryContextID: MemoryContextIDSchema.optional(),
 
     project: ProjectIdentitySchema,
     workflowHash: z.string().length(64),

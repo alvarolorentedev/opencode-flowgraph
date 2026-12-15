@@ -67,8 +67,12 @@ src/
   storage/
     filesystem.ts          FileSystemStoragePort
     index.ts               Public storage export
+  memory/
+    index.ts               Standalone task-scoped memory module (no Flowgraph imports)
   execution/
     harness.ts             Portable adapter contract
+    memory.ts              Flowgraph scope mapping, provenance and report capture
+    memory-tools.ts        Server-bound memory tool handler shared by adapters
     report-intake.ts       Structured-result validation and persistence
     runner.ts              Scheduler, controls, recovery
     checkpoint.ts          Portable branch/call/join state machine
@@ -90,9 +94,11 @@ src/
 ```
 
 The portable folders are `execution/`, `workflow/`, `state/`, `storage/`,
-`runtime/`, `util/`, plus `service.ts`, `contract.ts`, `command.ts`,
+`memory/`, `runtime/`, `util/`, plus `service.ts`, `contract.ts`, `command.ts`,
 `server-command.ts`, `core.ts`, and `cli.ts`. They must not import
-`@opencode/*` or `src/adapters/*`. `test/architecture/core-is-harness-agnostic.test.ts`
+`@opencode/*` or `src/adapters/*`. `src/memory/` is additionally free of all
+Flowgraph imports so it can be extracted as a standalone library; see
+[`memory.md`](memory.md). `test/architecture/core-is-harness-agnostic.test.ts`
 enforces that boundary, including the built CLI and portable bundles.
 
 `src/index.ts` is deliberately thin: it constructs the OpenCode adapter and
@@ -354,4 +360,4 @@ Permission approvals remain native/host concerns. The core only reads pending re
 
 The adapter boundary is internal. A package split would add build, release, and import complexity before a second adapter exists. The architecture test and the contract suite make a later split mechanical.
 
-The package exposes the OpenCode entries (`.`, `./rpc`, `./server`, `./tui`, `./gui-experimental`, `./workflow`, `./contract`), portable entries (`./core`, `./runtime`, `./storage`), and direct native harness entries (`./harness`, `./harness/opencode`, `./harness/codex`) built into `dist/`. The `flowgraph` bin is `dist/cli.js` with a Node shebang. Portable bundles keep `@opencode/*` out of their dependency graph. Direct harness entries are isolated Node ESM bundles; importing them does not install or require `@opencode/plugin`, `@opentui/*`, plugin UI, or the workflow engine. OpenCode plugin dependencies remain peer dependencies so an existing plugin installation keeps working; a non-OpenCode host can use the direct harness entries without importing plugin UI. A Copilot direct entry is intentionally absent until the upstream Copilot adapter lands and its tests pass.
+The package exposes the OpenCode entries (`.`, `./rpc`, `./server`, `./tui`, `./gui-experimental`, `./workflow`, `./contract`), portable entries (`./core`, `./runtime`, `./storage`, `./memory`), and direct native harness entries (`./harness`, `./harness/opencode`, `./harness/codex`) built into `dist/`. The `flowgraph` bin is `dist/cli.js` with a Node shebang. Portable bundles keep `@opencode/*` out of their dependency graph. Direct harness entries are isolated Node ESM bundles; importing them does not install or require `@opencode/plugin`, `@opentui/*`, plugin UI, or the workflow engine. OpenCode plugin dependencies remain peer dependencies so an existing plugin installation keeps working; a non-OpenCode host can use the direct harness entries without importing plugin UI, or install only the portable entries when that split is justified. A Copilot direct entry is intentionally absent until the upstream Copilot adapter lands and its tests pass.

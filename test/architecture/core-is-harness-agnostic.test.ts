@@ -8,6 +8,7 @@ const CORE_DIRECTORIES = [
   "src/state",
   "src/storage",
   "src/runtime",
+  "src/memory",
   "src/util",
 ]
 const CORE_FILES = [
@@ -64,6 +65,7 @@ describe("core / adapter boundary", () => {
     expect(pkg.exports["./core"]).toBe("./dist/core.js")
     expect(pkg.exports["./runtime"]).toBe("./dist/runtime.js")
     expect(pkg.exports["./storage"]).toBe("./dist/storage.js")
+    expect(pkg.exports["./memory"]).toBe("./dist/memory.js")
     expect(pkg.exports["./harness"]).toEqual({
       types: "./src/harness/index.ts",
       import: "./dist/harness.js",
@@ -89,6 +91,7 @@ describe("core / adapter boundary", () => {
       "dist/core.js",
       "dist/runtime.js",
       "dist/storage.js",
+      "dist/memory.js",
       "dist/harness.js",
       "dist/harness-opencode.js",
       "dist/harness-codex.js",

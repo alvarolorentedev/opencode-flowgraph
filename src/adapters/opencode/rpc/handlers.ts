@@ -52,9 +52,17 @@ export function createRpcHandlers(service: WorkflowService, capabilities: Capabi
       }
     },
 
-    startRun: async (input: { workflowID: string; objective: string; requestID: string }, context: ErrorContext) => {
+    startRun: async (
+      input: { workflowID: string; objective: string; requestID: string; memoryContextID?: string },
+      context: ErrorContext,
+    ) => {
       try {
-        const run = await service.startRun(input.workflowID, input.objective, input.requestID)
+        const run = await service.startRun(
+          input.workflowID,
+          input.objective,
+          input.requestID,
+          input.memoryContextID === undefined ? {} : { memoryContextID: input.memoryContextID },
+        )
         return { runID: run.runID, status: run.status, revision: run.revision }
       } catch (error) {
         throw toRpcError(context, error)

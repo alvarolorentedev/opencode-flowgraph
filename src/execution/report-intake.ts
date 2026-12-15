@@ -10,6 +10,7 @@ export type ActiveInvocation = {
   stepID: string
   sessionID: SessionRef
   nodeID: string
+  agentID?: string
   allowedOutcomes: string[]
   attempt: number
   reported: number

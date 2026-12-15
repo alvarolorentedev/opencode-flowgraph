@@ -65,6 +65,7 @@ Options:
   --confirm-retry              Resume an ambiguous node after confirming it stopped
   --node <id>                  Human step to answer when several are waiting
   --feedback <text>            Feedback for a human decision
+  --memory-context-id <id>     Opaque task context identity shared across authorized runs
   -h, --help                   Show this help
   -v, --version                Show the version
 
@@ -117,6 +118,7 @@ type Flags = {
   outcome?: string
   node?: string
   feedback?: string
+  memoryContextID?: string
   json: boolean
   confirmRetry: boolean
   help: boolean
@@ -156,6 +158,7 @@ const CLI_OPTIONS = {
   outcome: { type: "string" },
   node: { type: "string" },
   feedback: { type: "string" },
+  "memory-context-id": { type: "string" },
   json: { type: "boolean" },
   "confirm-retry": { type: "boolean" },
   help: { type: "boolean", short: "h" },
@@ -195,6 +198,7 @@ export function parseArgs(argv: string[]): Parsed {
     ...(values.outcome === undefined ? {} : { outcome: values.outcome }),
     ...(values.node === undefined ? {} : { node: values.node }),
     ...(values.feedback === undefined ? {} : { feedback: values.feedback }),
+    ...(values["memory-context-id"] === undefined ? {} : { memoryContextID: values["memory-context-id"] }),
   }
   const [command, ...rest] = parsed.positionals
   return {
@@ -930,7 +934,13 @@ async function startRun(context: Context): Promise<number> {
     const early = context.interrupts.signal()
     if (early !== undefined) return interruptedResult(context, undefined, early, "run-start")
     await runtime.start()
-    const started = await runtime.service.startRun(workflowID, objective, randomUUID())
+    const memoryContextID = context.flags.memoryContextID
+    const started = await runtime.service.startRun(
+      workflowID,
+      objective,
+      randomUUID(),
+      memoryContextID === undefined ? {} : { memoryContextID },
+    )
     if (context.flags.json) {
       jsonLine(context, {
         type: "started",

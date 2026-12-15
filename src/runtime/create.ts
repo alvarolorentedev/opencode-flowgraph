@@ -5,6 +5,8 @@ import { RunLockManager } from "../state/concurrency.js"
 import { createInvocationRegistry, ReportIntake, type InvocationRegistry } from "../execution/report-intake.js"
 import { WorkflowRunner, type RunUpdatedPayload, type RunnerOptions } from "../execution/runner.js"
 import { HarnessCapabilitiesSchema, type HarnessAdapter } from "../execution/harness.js"
+import { WorkflowMemory, type MemoryRevisionProvider } from "../execution/memory.js"
+import { WorkflowMemoryTools } from "../execution/memory-tools.js"
 import type { ProjectIdentity } from "../state/types.js"
 import { newInstanceID } from "../util/ids.js"
 
@@ -13,6 +15,11 @@ export type RuntimeOptions = Partial<RunnerOptions> & {
   recoverOnStart?: boolean
   /** Delay before automatic recovery so a host can finish registering. */
   recoveryDelayMs?: number
+  /** Task-scoped shared memory options. */
+  memory?: {
+    /** Inject a revision source; defaults to best-effort git HEAD in project.directory. */
+    revision?: MemoryRevisionProvider
+  }
 }
 
 export type HarnessAdapterContext = {
@@ -50,6 +57,8 @@ export type FlowgraphRuntime = {
   store: WorkflowStore
   repo: WorkflowRepository
   harness: HarnessAdapter
+  memory: WorkflowMemory
+  memoryTools: WorkflowMemoryTools
   workflowRoot: string
   start(): Promise<void>
   recover(): Promise<void>
@@ -72,6 +81,13 @@ export async function createFlowgraphRuntime(input: CreateFlowgraphRuntimeInput)
     ? await input.harness({ project: input.project, workflowRoot: repo.root, store, intake, invocations })
     : input.harness
   HarnessCapabilitiesSchema.parse(harness.capabilities)
+  const memory = new WorkflowMemory({
+    harnessID: harness.capabilities.id,
+    storage: input.storage,
+    ...(input.now === undefined ? {} : { now: input.now }),
+    revision: input.options?.memory?.revision ?? WorkflowMemory.gitRevision(input.project.directory),
+  })
+  const memoryTools = new WorkflowMemoryTools({ memory, store, invocations })
 
   const runner = new WorkflowRunner({
     store,
@@ -80,6 +96,7 @@ export async function createFlowgraphRuntime(input: CreateFlowgraphRuntimeInput)
     invocations,
     instanceID,
     emit,
+    memory,
     ...(input.now === undefined ? {} : { now: input.now }),
     ...(input.options === undefined ? {} : { options: input.options }),
   })
@@ -107,10 +124,15 @@ export async function createFlowgraphRuntime(input: CreateFlowgraphRuntimeInput)
     store,
     repo,
     harness,
+    memory,
+    memoryTools,
     workflowRoot: repo.root,
     async start() {
       if (started || closed) return
       started = true
+      await memory.prune().catch((error: unknown) => {
+        console.error("flowgraph: could not prune task memory", error instanceof Error ? error.message : "unknown error")
+      })
       if (input.options?.recoverOnStart === false) return
       recoveryTimer = setTimeout(() => {
         recoveryTimer = undefined

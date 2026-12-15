@@ -5,6 +5,7 @@ import { createRpcHandlers } from "./adapters/opencode/rpc/handlers.js"
 import { HARD_LIMITS } from "./workflow/schema.js"
 import type { StoragePort } from "./state/store.js"
 import { ReportTool } from "./adapters/opencode/report-tool.js"
+import { createOpenCodeMemoryTool } from "./adapters/opencode/memory-tool.js"
 import { registerToolHooks } from "./adapters/opencode/tool-hooks.js"
 import { OpenCodeAdapter } from "./adapters/opencode/runtime.js"
 import type { OpenCodePluginContext } from "./adapters/opencode/plugin-context.js"
@@ -56,7 +57,7 @@ export default Plugin.define({
     const { service, intake, invocations } = runtime
     if (runtime.repo.warning) console.warn(`flowgraph: ${runtime.repo.warning}`)
 
-    const reportTool = new ReportTool(ctx, intake)
+    const reportTool = new ReportTool(ctx, intake, createOpenCodeMemoryTool(runtime.memoryTools))
     await reportTool.register()
     await reportTool.requireTool()
     const protectedPaths = Array.isArray(ctx.options.protectedPaths)
