@@ -18,24 +18,46 @@ export class RunOwnershipError extends Error {
   }
 }
 
+export class SessionAdmissionBusyError extends Error {
+  constructor() {
+    super("another controller holds this session admission lock")
+    this.name = "SessionAdmissionBusyError"
+  }
+}
+
 export type RunLock = { release(): Promise<void> }
 
 export class RunLockManager {
   private readonly base = path.join(os.tmpdir(), "opencode-flowgraph", "locks")
 
+  private async acquirePath(key: string): Promise<RunLock> {
+    await fs.mkdir(this.base, { recursive: true })
+    const release = await lockfile.lock(path.join(this.base, key), {
+      realpath: false,
+      stale: 120_000,
+      update: 30_000,
+      retries: 0,
+    })
+    return { release }
+  }
+
   async acquire(projectID: string, canonical: string, runID: string): Promise<RunLock> {
     const key = sha256(`${projectID}\u0000${canonical}\u0000${runID}`).slice(0, 40)
-    await fs.mkdir(this.base, { recursive: true })
     try {
-      const release = await lockfile.lock(path.join(this.base, key), {
-        realpath: false,
-        stale: 120_000,
-        update: 30_000,
-        retries: 0,
-      })
-      return { release }
+      return await this.acquirePath(key)
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ELOCKED") throw new RunOwnershipError()
+      throw error
+    }
+  }
+
+  /** Host-local lock for one session association, shared across processes. */
+  async acquireSession(projectID: string, associationKey: string): Promise<RunLock> {
+    const key = `session-${sha256(`${projectID}\u0000${associationKey}`).slice(0, 40)}`
+    try {
+      return await this.acquirePath(key)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ELOCKED") throw new SessionAdmissionBusyError()
       throw error
     }
   }

@@ -139,7 +139,7 @@ Mermaid, and validation helpers.
 - Runs written by another harness are visible and read-only.
 - No hosted workflow execution, visual editor, or browser UI.
 - Exactly-once external side effects are not promised. Cost is reported, not capped.
-- Native session reuse depends on adapter proof of quiescence and compatibility. Missing/incompatible sessions use a fresh-session fallback; active or unknown native state blocks rather than starting a duplicate turn. OpenCode reused children keep their original parent/run-scope link (the old run scope is inert); Codex resume verifies a saved profile fingerprint and never re-consumes an old completed turn. Native conversation history remains harness-owned; FlowGraph stores only the session association and never deletes conversations.
+- Native session reuse depends on adapter proof of quiescence and compatibility. Missing/incompatible sessions use a fresh-session fallback; active or unknown native state blocks rather than starting a duplicate turn. OpenCode reused children keep their original parent/run-scope link, so finishing a turn still wakes that old run scope even though it is no longer reused as a node conversation; a fresh session is the only way to avoid that wake-up. Codex resume verifies a saved profile fingerprint and never re-consumes an old completed turn. Native conversation history remains harness-owned; FlowGraph stores only the session association and never deletes conversations.
 - The Desktop GUI is experimental; the TUI and RPC are the stable surfaces.
 
 ## Ready-made examples

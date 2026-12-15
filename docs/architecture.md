@@ -275,7 +275,8 @@ memory store.
   with the normal handover prompt and update the association.
 - `active` or `unknown` session state, unknown permissions, or ambiguous
   admission blocks without a fresh-session fallback or duplicate turn. A
-  host-local per-association lock serializes concurrent same-key admissions.
+  host-local per-association lock serializes concurrent same-key context-scoped
+  admissions (run-local reuse is already isolated by the per-run ownership lock).
 - `promptMessageID` remains the fresh per-invocation fence. The invocation
   registry only unregisters a matching fence, and stale reports or tool calls
   from an earlier turn cannot advance a newer invocation. `inspect` may report

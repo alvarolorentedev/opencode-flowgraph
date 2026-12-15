@@ -341,7 +341,7 @@ nodes:
     }))
     await service.saveWorkflow("sample", source, null)
     const started = await service.startRun("sample", "pause after restart", "pause-restart")
-    const active = await waitForRun(store, project.id, started.runID, (run) => run.activeStep !== null)
+    const active = await waitForRun(store, project.id, started.runID, (run) => run.activeStep?.phase === "prompted")
     await runner.shutdown()
 
     const { service: next } = newService()

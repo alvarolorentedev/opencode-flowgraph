@@ -1,6 +1,12 @@
+import { spawn } from "node:child_process"
+import { once } from "node:events"
+import { promises as fs } from "node:fs"
+import os from "node:os"
+import path from "node:path"
+import { pathToFileURL } from "node:url"
 import { describe, expect, it } from "vitest"
 import { WorkflowStore } from "../../src/state/store.js"
-import { RunLockManager } from "../../src/state/concurrency.js"
+import { RunLockManager, SessionAdmissionBusyError } from "../../src/state/concurrency.js"
 import { createInvocationRegistry, ReportIntake } from "../../src/execution/report-intake.js"
 import { WorkflowRunner } from "../../src/execution/runner.js"
 import { FakeHarness, type Behavior, type FakeHarnessOptions } from "../fixtures/fake-harness.js"
@@ -8,6 +14,7 @@ import { MemoryStorage, makeRunRecord, source, waitForRun } from "../fixtures/me
 import { parseWorkflowSource } from "../../src/workflow/loader.js"
 import type { RunRecord } from "../../src/state/types.js"
 import { contextHash, contextScope, sessionAssociationHash } from "../../src/state/associations.js"
+import { sha256 } from "../../src/util/hash.js"
 
 const single = `version: 1
 name: sample
@@ -70,6 +77,44 @@ async function createRun(
   }))
   if (contextID !== undefined) await store.putRunContext(run.project.id, run.runID, { schemaVersion: 1, contextID })
   return run
+}
+
+async function holdAssociationLock(projectID: string, associationKey: string) {
+  const lockKey = `session-${sha256(`${projectID}\u0000${associationKey}`).slice(0, 40)}`
+  const lockDir = path.join(os.tmpdir(), "opencode-flowgraph", "locks")
+  await fs.mkdir(lockDir, { recursive: true })
+  const target = path.join(lockDir, lockKey)
+  const moduleURL = pathToFileURL(path.resolve("node_modules/proper-lockfile/index.js")).href
+  const script = path.join(lockDir, `test-holder-${process.pid}-${Date.now()}.mjs`)
+  await fs.writeFile(script, `
+import lockfile from ${JSON.stringify(moduleURL)}
+const [target] = process.argv.slice(2)
+const release = await lockfile(target, { realpath: false, stale: 120000, update: 30000, retries: 0 })
+process.stdout.write("locked\\n")
+process.stdin.resume()
+process.stdin.on("data", async () => { await release(); process.exit(0) })
+`)
+  const child = spawn(process.execPath, [script, target], { stdio: ["pipe", "pipe", "pipe"] })
+  await new Promise<void>((resolve, reject) => {
+    let output = ""
+    child.stdout?.on("data", (chunk: Buffer) => {
+      output += chunk.toString()
+      if (output.includes("locked")) resolve()
+    })
+    child.once("exit", (code) => reject(new Error(`holder exited early (${code})`)))
+  })
+  return {
+    child,
+    async release() {
+      child.stdin?.write("release\n")
+      await once(child, "exit")
+      await fs.rm(script, { force: true })
+    },
+    cleanup() {
+      child.kill("SIGKILL")
+      void fs.rm(script, { force: true })
+    },
+  }
 }
 
 describe("native session reuse", () => {
@@ -269,7 +314,7 @@ nodes:
     }
   })
 
-  it("never interrupts or inspects an unowned session while reuse is unconfirmed", async () => {
+  it("never inspects, queries permissions of, or interrupts an unowned reuse session", async () => {
     const fixture = harnessFactory(new MemoryStorage(), () => ({
       report: { outcome: "done", summary: "done", feedback: "", evidence: [] },
     }))
@@ -280,17 +325,51 @@ nodes:
       const sessionID = done1.steps[0]!.sessionID
       const session = fixture.native.sessions.get(sessionID)!
       session.idle = undefined // still active in the run that owns it
-      const run2 = await createRun(fixture.store, single, {
-        runID: "run_0000000002_blocked", contextID: "task-blocked", nextNode: "developer", runSessionID: null,
+      const counts = () => ({
+        inspect: fixture.native.inspectCalls.filter((id) => id === sessionID).length,
+        permissions: fixture.native.permissionCalls.filter((id) => id === sessionID).length,
+        cancelled: fixture.native.cancelled.filter((id) => id === sessionID).length,
       })
+      const makeWaiting = (runID: string, requestID = `req-${runID}`) => createRun(fixture.store, single, {
+        runID, requestID, contextID: "task-blocked", nextNode: "developer", runSessionID: null,
+      })
+      const prompts = fixture.native.prompts.length
+
+      const run2 = await makeWaiting("run_0000000002_blocked")
       await fixture.runner.start("prj_1", run2.runID)
       const blocked = await waitForRun(fixture.store, "prj_1", run2.runID, (item) => item.status === "blocked")
       expect(blocked.blocker?.type).toBe("ambiguous_node")
-      const prompts = fixture.native.prompts.length
-
+      const before = counts()
       await fixture.runner.cancel("prj_1", run2.runID, blocked.revision, "cancel-reusing")
+      expect(counts()).toEqual(before)
 
-      expect(fixture.native.cancelled).not.toContain(sessionID)
+      const run3 = await makeWaiting("run_0000000003_blocked")
+      await fixture.runner.start("prj_1", run3.runID)
+      const blocked3 = await waitForRun(fixture.store, "prj_1", run3.runID, (item) => item.status === "blocked")
+      expect(await fixture.runner.livePermissions(blocked3)).toEqual([])
+      expect(counts()).toEqual(before)
+
+      const resumed = await fixture.runner.resume("prj_1", run3.runID, blocked3.revision, "resume-reusing", false)
+      expect(resumed.status).toBe("running")
+      const blockedAgain = await waitForRun(fixture.store, "prj_1", run3.runID,
+        (item) => item.status === "blocked" && item.revision > resumed.revision)
+      expect(blockedAgain.blocker?.type).toBe("ambiguous_node")
+      expect(counts()).toEqual(before)
+
+      const pausing = await fixture.runner.pause("prj_1", run3.runID, blockedAgain.revision, "pause-reusing")
+      expect(pausing.status).toBe("pausing")
+      const paused = await waitForRun(fixture.store, "prj_1", run3.runID, (item) => item.status === "paused")
+      expect(paused.activeStep).toBeNull()
+      expect(counts()).toEqual(before)
+
+      const runnerB = fixture.newRunner()
+      const run4 = await makeWaiting("run_0000000004_blocked")
+      await runnerB.start("prj_1", run4.runID)
+      await waitForRun(fixture.store, "prj_1", run4.runID, (item) => item.status === "blocked")
+      const beforeShutdown = counts()
+      await runnerB.shutdown()
+      expect(counts()).toEqual(beforeShutdown)
+
       expect(fixture.native.sessions.has(sessionID)).toBe(true)
       expect(fixture.native.prompts).toHaveLength(prompts)
     } finally {
@@ -298,7 +377,7 @@ nodes:
     }
   })
 
-  it("serializes admission across processes with the host-local association lock", async () => {
+  it("serializes admission with the host-local association lease", async () => {
     const fixture = harnessFactory(new MemoryStorage(), () => ({
       report: { outcome: "done", summary: "done", feedback: "", evidence: [] },
     }))
@@ -315,9 +394,11 @@ nodes:
         nodeID: "developer",
         agentID: "developer",
       }
-      // A second lock manager stands in for another process.
-      const held = await new RunLockManager().acquire("prj_1", "/tmp/reuse-project",
-        `session-admission:prj_1:${sessionAssociationHash(identity)}`)
+      const associationHash = sessionAssociationHash(identity)
+      const locks = new RunLockManager()
+      const held = await locks.acquireSession("prj_1", `prj_1:${associationHash}`)
+      await expect(locks.acquireSession("prj_1", `prj_1:${associationHash}`))
+        .rejects.toBeInstanceOf(SessionAdmissionBusyError)
       const run2 = await createRun(fixture.store, single, {
         runID: "run_0000000002_lease", contextID: "task-lease", nextNode: "developer", runSessionID: null,
       })
@@ -331,6 +412,75 @@ nodes:
       const done2 = await waitForRun(fixture.store, "prj_1", run2.runID, (item) => item.status === "completed")
       expect(done2.steps[0]!.sessionID).toBe(done1.steps[0]!.sessionID)
     } finally {
+      await fixture.stop()
+    }
+  })
+
+  it("serializes admission against another process holding the association lock", async () => {
+    const fixture = harnessFactory(new MemoryStorage(), () => ({
+      report: { outcome: "done", summary: "done", feedback: "", evidence: [] },
+    }))
+    let held: Awaited<ReturnType<typeof holdAssociationLock>> | undefined
+    try {
+      const run1 = await createRun(fixture.store, single, { contextID: "task-process" })
+      await fixture.runner.start("prj_1", run1.runID)
+      const done1 = await waitForRun(fixture.store, "prj_1", run1.runID, (item) => item.status === "completed")
+      const identity = {
+        scope: contextScope("task-process"),
+        project: { id: "prj_1", canonical: "/tmp/reuse-project", directory: "/tmp/reuse-project" },
+        harnessID: "fake",
+        workflowID: "sample",
+        callPath: [] as string[],
+        nodeID: "developer",
+        agentID: "developer",
+      }
+      held = await holdAssociationLock("prj_1", `prj_1:${sessionAssociationHash(identity)}`)
+      const run2 = await createRun(fixture.store, single, {
+        runID: "run_0000000002_process", contextID: "task-process", nextNode: "developer", runSessionID: null,
+      })
+      await fixture.runner.start("prj_1", run2.runID)
+      const blocked = await waitForRun(fixture.store, "prj_1", run2.runID, (item) => item.status === "blocked")
+      expect(blocked.blocker?.type).toBe("ambiguous_node")
+      expect(fixture.native.prompts).toHaveLength(1)
+      await held.release()
+      held = undefined
+      const done2 = await waitForRun(fixture.store, "prj_1", run2.runID, (item) => item.status === "completed")
+      expect(done2.steps[0]!.sessionID).toBe(done1.steps[0]!.sessionID)
+      expect(fixture.native.prompts).toHaveLength(2)
+    } finally {
+      held?.cleanup()
+      await fixture.stop()
+    }
+  })
+
+  it("holds the association lease for fresh admissions too", async () => {
+    const fixture = harnessFactory(new MemoryStorage(), () => ({
+      report: { outcome: "done", summary: "done", feedback: "", evidence: [] },
+    }))
+    let held: Awaited<ReturnType<typeof holdAssociationLock>> | undefined
+    try {
+      const identity = {
+        scope: contextScope("task-first"),
+        project: { id: "prj_1", canonical: "/tmp/reuse-project", directory: "/tmp/reuse-project" },
+        harnessID: "fake",
+        workflowID: "sample",
+        callPath: [] as string[],
+        nodeID: "developer",
+        agentID: "developer",
+      }
+      held = await holdAssociationLock("prj_1", `prj_1:${sessionAssociationHash(identity)}`)
+      const run = await createRun(fixture.store, single, { contextID: "task-first" })
+      await fixture.runner.start("prj_1", run.runID)
+      await new Promise((resolve) => setTimeout(resolve, 40))
+      expect(fixture.native.prompts).toHaveLength(0)
+      expect(Array.from(fixture.native.sessions.keys()).filter((key) => key.startsWith("sess_node_"))).toHaveLength(0)
+      await held.release()
+      held = undefined
+      const done = await waitForRun(fixture.store, "prj_1", run.runID, (item) => item.status === "completed")
+      expect(done.steps[0]?.sessionID).toMatch(/^sess_node_/)
+      expect(fixture.native.prompts).toHaveLength(1)
+    } finally {
+      held?.cleanup()
       await fixture.stop()
     }
   })

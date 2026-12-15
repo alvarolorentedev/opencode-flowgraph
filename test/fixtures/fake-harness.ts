@@ -97,6 +97,8 @@ export class FakeHarness implements HarnessAdapter {
 
   readonly capabilities: HarnessCapabilities
   readonly prompts: PromptLog[] = []
+  readonly inspectCalls: SessionRef[] = []
+  readonly permissionCalls: SessionRef[] = []
   readonly sessions = new Map<string, SessionState>()
   private readonly permissions = new Map<string, PermissionSummary[]>()
   private counter = 0
@@ -284,6 +286,7 @@ export class FakeHarness implements HarnessAdapter {
   }
 
   async inspect(sessionID: SessionRef): Promise<ExecutionSnapshot> {
+    this.inspectCalls.push(sessionID)
     const session = this.sessions.get(sessionID)
     if (!session) throw new Error("session not found")
     if (this.options.inspectFails === true || session.inspectUnavailable === true || session.behavior?.inspectFails === true) {
@@ -314,6 +317,7 @@ export class FakeHarness implements HarnessAdapter {
   }
 
   async pendingPermissions(sessionID: SessionRef): Promise<PendingPermissions> {
+    this.permissionCalls.push(sessionID)
     if (this.options.permissions === "unknown") return { state: "unknown" }
     const items = this.permissions.get(sessionID) ?? []
     return items.length === 0 ? { state: "none" } : { state: "pending", items }
