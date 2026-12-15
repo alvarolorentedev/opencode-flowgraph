@@ -23,6 +23,7 @@ import type { HarnessAdapter, HarnessCapabilities } from "./execution/harness.js
 import { HarnessCapabilitiesSchema, runHarnessAccess } from "./execution/harness.js"
 import { NotResumableError, RunNotFoundError, type HumanDecision, type WorkflowRunner } from "./execution/runner.js"
 import {
+  MemoryContextIDSchema,
   RunRecordSchema,
   summaryOf,
   type ProjectIdentity,
@@ -229,15 +230,30 @@ export class WorkflowService {
     }
   }
 
-  async startRun(workflowID: string, objective: string, requestID: string): Promise<RunSummary> {
+  async startRun(
+    workflowID: string,
+    objective: string,
+    requestID: string,
+    options: { memoryContextID?: string } = {},
+  ): Promise<RunSummary> {
     if (Buffer.byteLength(objective, "utf8") > HARD_LIMITS.maxObjectiveBytes) {
       throw new InvalidStateError(`objective exceeds ${HARD_LIMITS.maxObjectiveBytes} bytes`)
     }
     if (requestID.length === 0 || requestID.length > 128) {
       throw new InvalidStateError("requestID must be between 1 and 128 characters")
     }
+    let memoryContextID: string | undefined
+    if (options.memoryContextID !== undefined) {
+      const parsed = MemoryContextIDSchema.safeParse(options.memoryContextID)
+      if (!parsed.success) {
+        throw new InvalidStateError(parsed.error.issues[0]?.message ?? "invalid memoryContextID")
+      }
+      memoryContextID = parsed.data
+    }
 
-    const requestHash = sha256(`${workflowID}\u0000${objective}`)
+    const requestHash = memoryContextID === undefined
+      ? sha256(`${workflowID}\u0000${objective}`)
+      : sha256(`${workflowID}\u0000${objective}\u0000memoryContext\u0000${memoryContextID}`)
     const idemHash = sha256(requestID)
     const projectID = this.project.id
     const findExisting = async (runs?: RunRecord[]): Promise<RunRecord | undefined> => {
@@ -281,6 +297,7 @@ export class WorkflowService {
         workflowID,
         requestID,
         requestHash,
+        ...(memoryContextID === undefined ? {} : { memoryContextID }),
         project: this.project,
         workflowHash: workflow.hash,
         workflowSnapshot: definition,

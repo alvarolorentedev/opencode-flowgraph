@@ -16,6 +16,7 @@
     "./core": "./dist/core.js",
     "./runtime": "./dist/runtime.js",
     "./storage": "./dist/storage.js",
+    "./memory": "./dist/memory.js",
     "./codex": "./dist/codex-mcp.js"
   },
   "bin": {
@@ -45,7 +46,7 @@
     "test:integration:pinned": "node scripts/test-integration-pinned.mjs",
     "check": "bun run typecheck && bun run test",
     "test:smoke": "vitest run test/integration/opencode-smoke.test.ts",
-    "build:portable": "bun build src/core.ts --outfile dist/core.js --target node --format esm --packages external && bun build src/runtime/index.ts --outfile dist/runtime.js --target node --format esm --packages external && bun build src/storage/index.ts --outfile dist/storage.js --target node --format esm --packages external",
+    "build:portable": "bun build src/core.ts --outfile dist/core.js --target node --format esm --packages external && bun build src/runtime/index.ts --outfile dist/runtime.js --target node --format esm --packages external && bun build src/storage/index.ts --outfile dist/storage.js --target node --format esm --packages external && bun build src/memory/index.ts --outfile dist/memory.js --target node --format esm --packages external",
     "build:cli": "bun build src/cli.ts --outfile dist/cli.js --target node --format esm --packages external && chmod +x dist/cli.js",
     "build:codex": "bun build src/adapters/codex/mcp-server.ts --outfile dist/codex-mcp.js --target node --format esm --packages bundle",
     "build:gui": "vite build --config vite.gui.config.ts",

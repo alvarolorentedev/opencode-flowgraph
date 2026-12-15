@@ -8,6 +8,7 @@ const CORE_DIRECTORIES = [
   "src/state",
   "src/storage",
   "src/runtime",
+  "src/memory",
   "src/util",
 ]
 const CORE_FILES = [
@@ -63,12 +64,13 @@ describe("core / adapter boundary", () => {
     expect(pkg.exports["./core"]).toBe("./dist/core.js")
     expect(pkg.exports["./runtime"]).toBe("./dist/runtime.js")
     expect(pkg.exports["./storage"]).toBe("./dist/storage.js")
+    expect(pkg.exports["./memory"]).toBe("./dist/memory.js")
     expect(pkg.bin.flowgraph).toBe("./dist/cli.js")
     expect(pkg.files).toContain("dist")
   })
 
   it("keeps built portable entries free of OpenCode imports", () => {
-    for (const file of ["dist/cli.js", "dist/core.js", "dist/runtime.js", "dist/storage.js"]) {
+    for (const file of ["dist/cli.js", "dist/core.js", "dist/runtime.js", "dist/storage.js", "dist/memory.js"]) {
       if (!existsSync(file)) continue
       const source = readFileSync(file, "utf8")
       expect(source).not.toContain("@opencode/")

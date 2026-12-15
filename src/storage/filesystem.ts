@@ -194,6 +194,17 @@ export class FileSystemStoragePort implements StoragePort {
       // or skip records the caller asked to page through.
       if (!options.after.startsWith(options.prefix)) throw new StorageKeyError(options.after)
     }
+    // Read-only scan of a never-created store must not create the directory.
+    let existing
+    try {
+      existing = await fs.lstat(this.directory)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return { entries: [] }
+      throw error
+    }
+    if (existing.isSymbolicLink() || !existing.isDirectory()) {
+      throw new StateCorruptionError(this.directory, "state directory must be a real directory, not a symlink")
+    }
     const base = await this.ensureBase()
     await this.cleanupTemps(base)
 

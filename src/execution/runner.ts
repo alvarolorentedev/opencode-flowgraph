@@ -21,6 +21,7 @@ import type { ActiveStep, Blocker, Branch, FailureInfo, PermissionSummary, RunRe
 import { RunOwnershipError, type RunLock, type RunLockManager } from "../state/concurrency.js"
 import { runHarnessAccess, type ExecutionSnapshot, type HarnessAdapter } from "./harness.js"
 import type { InvocationRegistry } from "./report-intake.js"
+import type { WorkflowMemory } from "./memory.js"
 import { activeSteps, advance, blockersOf, definitionOf, executionBudget, executionElapsed, FrontierLimitError, initialize, MAX_WALL_TIME_MS, nodeBudget, projectCheckpoint, RepeatedTransitionError, reservedSnapshotNodeConflict, reviewGateID, trackTransition } from "./checkpoint.js"
 import { isTerminalStatus } from "./lifecycle.js"
 
@@ -63,6 +64,7 @@ export type RunnerDeps = {
   now?: () => number
   options?: Partial<RunnerOptions>
   instanceID?: string
+  memory?: WorkflowMemory
 }
 
 export class RunNotFoundError extends Error {
@@ -230,6 +232,7 @@ export class WorkflowRunner {
   private readonly store: WorkflowStore
   private readonly harness: HarnessAdapter
   private readonly invocations: InvocationRegistry
+  private readonly memory: WorkflowMemory | undefined
   private readonly now: () => number
   private readonly options: RunnerOptions
   private readonly shutdownSignal = new AbortController()
@@ -241,6 +244,7 @@ export class WorkflowRunner {
     this.store = deps.store
     this.harness = deps.harness
     this.invocations = deps.invocations
+    this.memory = deps.memory
     this.now = deps.now ?? Date.now
     this.options = {
       pollIntervalMs: deps.options?.pollIntervalMs ?? 1_000,
@@ -692,6 +696,7 @@ export class WorkflowRunner {
     const outcomes = validOutcomes(graph, nodeID)
     const previous = (await Promise.all(branch.previous.map((id) => this.store.getStep(run.project.id, run.runID, id))))
       .filter((step): step is StepRecord => step !== undefined)
+    const memory = this.memory === undefined ? [] : await this.memory.index(run, { limit: 12 })
     return buildNodePrompt({
       workflow, graph, runID: run.runID, nodeID, stepIndex: run.stepCount + 1, maxSteps: run.maxSteps,
       objective: run.objective,
@@ -704,8 +709,21 @@ export class WorkflowRunner {
         nodeID: step.nodeID, summary: step.result?.summary ?? step.error?.message ?? "no result",
         feedback: step.result?.feedback ?? "", ...(step.result && { outcome: step.result.outcome }),
       })),
+      memory,
     })
 
+  }
+
+  private async recordMemoryReport(run: RunRecord, step: StepRecord): Promise<void> {
+    if (this.memory === undefined) return
+    await this.memory.recordReport(run, step).catch((error) =>
+      console.error("flowgraph: shared memory report capture failed", errorMessage(error)))
+  }
+
+  private async recordMemoryDecision(run: RunRecord, step: StepRecord): Promise<void> {
+    if (this.memory === undefined) return
+    await this.memory.recordDecision(run, step).catch((error) =>
+      console.error("flowgraph: shared memory decision capture failed", errorMessage(error)))
   }
 
   private extendRetryBudget(run: RunRecord, branch: Branch, now: number): void {
@@ -776,7 +794,8 @@ export class WorkflowRunner {
   private register(run: RunRecord, branch: Branch, active: ActiveStep): void {
     this.invocations.register({
       runID: run.runID, projectID: run.project.id, stepID: active.stepID, sessionID: active.sessionID,
-      nodeID: active.nodeID, allowedOutcomes: validOutcomes(buildGraph(definitionOf(run, branch.workflowID)), active.nodeID),
+      nodeID: active.nodeID, agentID: active.agentID,
+      allowedOutcomes: validOutcomes(buildGraph(definitionOf(run, branch.workflowID)), active.nodeID),
       attempt: active.attempt, reported: 0,
     })
   }
@@ -1195,6 +1214,7 @@ export class WorkflowRunner {
       ? observation.step
       : { ...observation.step, ...mergedAccounting(existing, observation.step) }
     const { result } = step
+    await this.recordMemoryReport(run, step)
     const workflow = definitionOf(run, branch.workflowID)
     const deadline = checkRunDeadline(run, this.now())
     if (deadline) {
@@ -1388,6 +1408,7 @@ export class WorkflowRunner {
       if (record.status === "ambiguous" && existing?.completedAt !== undefined) record.completedAt = existing.completedAt
       const changed = JSON.stringify(existing) !== JSON.stringify(record)
       if (changed) await this.store.putStep(run.project.id, record)
+      if (record.status === "completed" && record.result !== undefined) await this.recordMemoryReport(run, record)
       return { record, blocker, changed: changed || JSON.stringify(previousBlocker) !== JSON.stringify(blocker) }
     }))
     const records = settled.map((item) => item.record)
@@ -1719,6 +1740,7 @@ export class WorkflowRunner {
         completedAt: at,
       }
       await runner.store.putStep(run.project.id, step)
+      await runner.recordMemoryDecision(run, step)
       const accounting = await runner.accountingForSteps(run, [step])
 
       const updated = await runner.update(run, (draft) => {

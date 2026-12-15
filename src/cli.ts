@@ -64,6 +64,7 @@ Options:
   --confirm-retry              Resume an ambiguous node after confirming it stopped
   --node <id>                  Human step to answer when several are waiting
   --feedback <text>            Feedback for a human decision
+  --memory-context-id <id>     Opaque task context identity shared across authorized runs
   -h, --help                   Show this help
   -v, --version                Show the version
 
@@ -116,6 +117,7 @@ type Flags = {
   outcome?: string
   node?: string
   feedback?: string
+  memoryContextID?: string
   json: boolean
   confirmRetry: boolean
   help: boolean
@@ -147,7 +149,7 @@ type Interrupts = {
   dispose: () => void
 }
 
-const VALUE_FLAGS = new Set(["project", "workflow-dir", "state-dir", "adapter-module", "outcome", "node", "feedback"])
+const VALUE_FLAGS = new Set(["project", "workflow-dir", "state-dir", "adapter-module", "outcome", "node", "feedback", "memory-context-id"])
 const BOOLEAN_FLAGS = new Set(["json", "confirm-retry", "help", "version"])
 
 function flagName(raw: string): string {
@@ -202,6 +204,7 @@ export function parseArgs(argv: string[]): Parsed {
     else if (name === "outcome") flags.outcome = value
     else if (name === "node") flags.node = value
     else if (name === "feedback") flags.feedback = value
+    else if (name === "memory-context-id") flags.memoryContextID = value
   }
   const [command, ...rest] = positionals
   return {
@@ -936,7 +939,13 @@ async function startRun(context: Context): Promise<number> {
     const early = context.interrupts.signal()
     if (early !== undefined) return interruptedResult(context, undefined, early, "run-start")
     await runtime.start()
-    const started = await runtime.service.startRun(workflowID, objective, randomUUID())
+    const memoryContextID = context.flags.memoryContextID
+    const started = await runtime.service.startRun(
+      workflowID,
+      objective,
+      randomUUID(),
+      memoryContextID === undefined ? {} : { memoryContextID },
+    )
     if (context.flags.json) {
       jsonLine(context, {
         type: "started",
