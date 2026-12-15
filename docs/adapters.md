@@ -43,43 +43,76 @@ Node `>=22.12.0` to match the pinned SDK runtime.
   This prevents Copilot's own sub-agent/fleet scheduler from choosing graph
   routes.
 - Sessions use the canonical worktree directory and
-  `trustWorkingDirectory: "session"`, honor a runner-supplied ref as the native
-  `sessionId` (bounded to 128 characters), pass a sanitized optional session
-  name, ignore `parent` (no run scope), and never prompt during creation.
+  `trustWorkingDirectory: "session"`, always allocate a bounded
+  `reserveSessionRef()` (`copilot_<uuid>`) or honor a runner-supplied ref as
+  the native `sessionId` (bounded to 128 characters), pass a sanitized name
+  (with a fallback derived from the ref so the SDK persists the session before
+  its first turn), ignore `parent` (no run scope), and never prompt during
+  creation.
+- Durable adapter state uses the existing `StoragePort` under
+  `v1/copilot-sessions/<project-hash>/<ref>` for the canonical project. Records
+  bind ref, project/workspace, metadata, agent/profile fingerprint, model,
+  submission admission evidence, terminal observations, and bounded per-turn
+  usage/audit accounting. They never store prompts, transcripts, or secrets.
+  Corrupt, unreadable, or mismatched records fail closed as `unknown`.
 
 ### Sessions, events, and concurrency
 
-- `submit()` subscribes before sending, passes the complete assembled prompt
-  verbatim with `clientTurnId: submission`, and resolves only after the SDK
-  returns the admitted message id or a matching `user.message` event proves
-  admission. A pre-SDK auth/subscription failure records `not_admitted`; a
-  failed send after invocation leaves admission `unknown` unless events or
-  `getEvents()` prove the matching user message. Unknown/untracked sessions
-  always return `unknown` and are never resumed.
+- `createSession()` writes the durable identity record before calling the
+  native create API. It never sends a prompt.
+- `recoverSession()` verifies the durable record (project, workspace, metadata,
+  agent/profile fingerprint, and model) plus native session metadata, then
+  lazily reattaches with the public SDK `resumeSession()` using
+  `continuePendingWork: false` and re-supplies non-persisted configuration
+  (tools, permission handler, custom agents, agent, model, skills). It never
+  sends. `created` requires verified local and native binding; `missing` is
+  returned only when the record proves no submission attempt and native
+  metadata proves absence. Any admission attempt with absent native state is
+  `unknown`.
+- `submit()` subscribes and checks authentication before persisting an
+  admission intent strictly before the native send, then passes the complete
+  assembled prompt verbatim with `clientTurnId: submission`. Pre-send
+  auth/subscription failures record `not_admitted`. A returned message id or a
+  matching root `user.message` (including via `getEvents()` when a send throws
+  after acceptance) records `admitted`. A persisted intent/unknown without
+  native proof stays `unknown`, and an empty transcript after a restart never
+  turns a recorded attempt into `not_admitted`. Unknown/untracked sessions are
+  never resumed or implicitly resubmitted.
 - Only one active turn is allowed per native session; a second submission is
-  rejected without queueing. Parallel branches use independent native sessions.
-- Inspect is event-only and cheap. Success requires a correlated root
-  `session.idle` (non-aborted) after an admitted submission was consumed; an
-  assistant message, report, or uncorrelated idle never proves terminal success
-  and resolves to `unknown` instead. `session.error` fails an active turn;
-  aborted idle becomes cancelled/interrupted; shutdown errors fail and
-  unexpected routine shutdowns become `unknown`. `finishedAt` comes from the
-  event timestamp.
-- Same-session correction is allowed only after a terminal success with no
-  active turn; the adapter resets the turn state and sends only the correction
-  prompt, never replaying the original. Active restart recovery, session
-  adoption, and run-scope creation are intentionally absent in this slice.
-- `cancel()` calls `session.abort()` only for a tracked active turn and returns
-  `true` only when the abort was accepted. Termination is confirmed only by an
-  aborted idle or terminal event; unknown/untracked/terminal sessions return
-  `false`. `pendingPermissions()` combines live `permission.requested` events
-  with `session.rpc.permissions.pendingRequests()`; query failure or unknown
-  state returns `unknown`, never `none`.
-- Usage comes from `assistant.usage` receipts deduplicated by usage/api-call id
-  into per-turn `turnAccounting`; completeness stays false unless every model
-  call is accounted for, and no cost is claimed. Tool start/complete events
-  produce audit entries with native id, status, and mutating classification.
-  Background work is honestly reported as `unobservable`.
+  rejected without queueing. Parallel branches use independent native sessions
+  and isolated durable records. Same-session correction is allowed only after a
+  persisted terminal success; it sends only the correction prompt.
+- `inspect()` lazily reattaches once after a restart and replays native history
+  idempotently. Live success requires a correlated root `session.idle`
+  (non-aborted) after an admitted submission was consumed; the terminal
+  observation is persisted immediately. An assistant message, report, prose, or
+  uncorrelated idle never proves completion; a report-before-idle crash, routine
+  shutdown, or unsettled restart is `unknown` and blocks instead of duplicating
+  work. Persisted current-submission `session.error` or error shutdown becomes
+  `failed`; aborted idle becomes `cancelled`/`interrupted`. A cold restart
+  reports a persisted terminal only when native binding is verified and no
+  newer or foreign submission/active client is observed. Query or connection
+  failures return `unknown`, never a stale `running`.
+- `cancel()` reattaches when needed and calls `session.abort()` only for a
+  tracked active turn, returning `true` only when the abort was accepted. Stop
+  confirmation comes only from an inspected terminal `cancelled`/`interrupted`
+  state for that submission; abort acceptance, connection loss, or a
+  never-terminal turn is not stop proof and returns `false` on later checks.
+  Background cleanup is never inferred from abort acceptance; background work
+  remains honestly `unobservable`.
+- `pendingPermissions()` combines live `permission.requested` events with
+  `session.rpc.permissions.pendingRequests()` and reports `unknown` when the
+  query fails and no local pending item is known. Permissions survive restart
+  is reported as `false`: CLI has no interactive approval surface, and this
+  slice does not claim durable approval state across restart even though
+  unresolved requests can be reconstructed from native history after a resume.
+- Usage comes from `assistant.usage` receipts deduplicated by usage/api-call,
+  event, or content identity into persisted per-turn `turnAccounting`; replay,
+  restarts, and corrections do not double count. A public usage-metrics read is
+  used only when a single terminal turn has no event receipts and the metric is
+  attributable; missing data stays incomplete/omitted and no cost is claimed.
+  Tool start/complete events produce audit entries with native id, status, and
+  mutating classification.
 
 ### Structured result tool
 
@@ -105,6 +138,17 @@ It always rejects shell, URL, MCP, memory, hook, other custom tools, managed
 approval requirements, and sandbox-bypass/escalation requests, and never stores
 persistent approvals or calls `approveAll`.
 
+An embedding host can supply `permissionDecision` for explicit per-request
+host-authorized decisions (`approve-once`, `reject`, or `pending` to defer);
+undefined falls back to the configured policy and handler errors deny. The
+adapter also exposes `resolvePermission(ref, requestID, "approve-once"|"reject")`
+which resolves exactly one pending request through the public SDK
+`rpc.permissions.handlePendingPermissionRequest` API. Only one-shot approval or
+rejection is possible: session/location/permanent approvals are never offered
+or persisted, and managed-approval or sandbox-escalation requests are always
+rejected even if the host asks to approve them. The CLI has no interactive
+approval command, so it relies on the deny/workspace policy.
+
 ### Capabilities
 
 ```json
@@ -114,16 +158,21 @@ persistent approvals or calls `approveAll`.
   "agents": { "discovery": "native | configured" },
   "sessions": { "runScope": false, "adoptLegacyRuns": false },
   "results": { "mechanism": "native_tool", "corrections": true },
-  "permissions": { "survivesRestart": false, "approval": "none" },
+  "permissions": { "survivesRestart": false, "approval": "none | host" },
   "security": { "nativePermissions": true, "protectedPaths": "none", "backgroundWork": "unobservable" },
   "usage": { "tokens": true, "cost": false },
   "audit": true
 }
 ```
 
-`protectedPaths: "none"` is conservative: the workspace policy enforces its path
-rules through the SDK permission callback, but the adapter does not claim a
-general sandbox or protected-path guarantee beyond native permission requests.
+`approval` is `host` only when the embedding host supplies `permissionDecision`;
+the CLI reports `none`. `survivesRestart: false` is intentional honesty: the CLI
+has no interactive approval surface and real restart approval resolution is not
+claimed. `protectedPaths: "none"` is conservative: the workspace policy enforces
+its path rules through the SDK permission callback, but the adapter does not
+claim a general sandbox or protected-path guarantee beyond native permission
+requests. `backgroundWork: "unobservable"` is never upgraded from abort
+acceptance or connection loss.
 
 ## Implement `HarnessAdapter`
 
@@ -221,15 +270,17 @@ A provider receives the portable components an adapter legitimately needs:
 const runtime = await createFlowgraphRuntime({
   project,
   storage,
-  harness: async ({ project, workflowRoot, store, intake, invocations }) => {
-    return createMyAdapter({ project, workflowRoot, store, intake, invocations })
+  harness: async ({ project, workflowRoot, store, storage, intake, invocations }) => {
+    return createMyAdapter({ project, workflowRoot, store, storage, intake, invocations })
   },
 })
 ```
 
 `intake` is the canonical way to transport a native structured result. The
-adapter must not write `ReportRecord`s directly. The runtime factory does not
-import any harness-specific module.
+adapter must not write `ReportRecord`s directly; adapter-local durable records
+such as Copilot session identity use the supplied `storage` port under their
+own bounded prefix. The runtime factory does not import any harness-specific
+module.
 
 ## Direct native harness use (without the workflow engine)
 

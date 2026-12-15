@@ -247,6 +247,7 @@ Session titles are presentation-only. The grouping session uses a readable title
 - Permission pending: blocked, never auto-approved.
 - Human step pending: blocked with `human_input`, never auto-answered.
 - Ambiguous active node after restart: blocked, never automatically re-prompted.
+- Ambiguous Copilot session/admission or connection loss after restart: blocked as `unknown`; durable records that cannot be read, parsed, or bound are fail-closed.
 - Storage corruption: invalid state, fail closed.
 - Duplicate runners are excluded by the per-run ownership lock.
 
@@ -255,7 +256,8 @@ Session titles are presentation-only. The grouping session uses a readable title
 - Native permissions are respected.
 - Pending permission requests are surfaced through `getRun` and native sessions.
 - The plugin never auto-approves a permission.
-- The Copilot CLI adapter denies every tool request by default. Its opt-in `--copilot-permission-policy workspace` approves only one-shot symlink-safe canonical workspace reads/writes outside FlowGraph/harness protected paths, and rejects shell, URL, MCP, memory, hooks, other custom tools, managed approvals, sandbox bypasses, and persistent approvals. `flowgraph_report` remains available as the structured result tool.
+- The Copilot CLI adapter denies every tool request by default. Its opt-in `--copilot-permission-policy workspace` approves only one-shot symlink-safe canonical workspace reads/writes outside FlowGraph/harness protected paths, and rejects shell, URL, MCP, memory, hooks, other custom tools, managed approvals, sandbox bypasses, and persistent approvals. `flowgraph_report` remains available as the structured result tool. Pending approvals are listed from native events plus `pendingRequests`; query failure is `unknown`, never `none`. An embedding host may supply explicit per-request `approve-once`/`reject` decisions through `permissionDecision` or `resolvePermission`; the CLI has no interactive approval command, and durable permission survival across restart is not claimed (`permissions.survivesRestart: false`).
+- Copilot sessions persist bounded adapter records via the shared storage port (`v1/copilot-sessions/...`) with native session/submission identity, admission evidence, terminal observations, and per-turn usage/audit, never prompts or transcripts. After a restart, `recoverSession`/`inspect` lazily reattach with SDK `resumeSession` (`continuePendingWork: false`), re-supply non-persisted configuration, and never send. Crash before intent or a proven absence remains `not_admitted`; recorded intents/admitted turns without terminal proof, report-before-idle crashes, routine shutdowns, and lost connections block as `unknown` instead of re-prompting. Persisted terminal evidence is restored only after binding is verified with no newer submission. Abort acceptance is not stop confirmation; only an inspected terminal `cancelled`/`interrupted` proves cancellation. Copilot background work remains `unobservable`, so cleanup is never inferred from abort acceptance or lost connection.
 - The plugin adds no Git side effects: no branches, commits, pushes, pull requests, worktrees, or release process.
 - Agents may use Git under their own native permissions and project policy.
 - Background `subagent` and `shell` calls are rejected inside workflow sessions by default because they would outlive the agent step. Set the plugin option `allowBackgroundWork: true` to opt out; the reported `security.backgroundWork` then becomes `unobservable` and the TUI/GUI show the background-work warning.

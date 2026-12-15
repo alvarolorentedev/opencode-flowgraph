@@ -60,8 +60,8 @@ src/
   adapters/copilot/        GitHub Copilot SDK adapter (lazy SDK loader)
     sdk.ts                 Dynamic import boundary for @github/copilot-sdk
     profiles.ts            Native Markdown profile discovery/mapping
-    permissions.ts         Deny/workspace permission policy
-    harness.ts             HarnessAdapter implementation
+    permissions.ts         Deny/workspace plus host per-request permission policy
+    harness.ts             HarnessAdapter implementation with durable session recovery
   harness/
     index.ts               Public NativeHarnessAdapter contract/version/types
     opencode.ts            Direct OpenCode factory over runtime.ts
@@ -332,7 +332,7 @@ legacy runs keep their existing payloads. An unadopted legacy run adds
 permissions; the engine never queries that harness’s live native session, and all
 four graph controls plus `resumable` are false.
 
-Harness-specific session reconciliation belongs in the adapter. For example, an adapter whose native SDK does not reveal a session ID until the first message may keep an adapter-local durable mapping. If that mapping is missing after a crash, the adapter returns `unknown` and the engine blocks.
+Harness-specific session reconciliation belongs in the adapter. For example, an adapter whose native SDK does not reveal a session ID until the first message may keep an adapter-local durable mapping. If that mapping is missing after a crash, the adapter returns `unknown` and the engine blocks. The Copilot adapter keeps bounded records under `v1/copilot-sessions/...` in the shared `StoragePort` (identity, admission evidence, terminal observations, per-turn accounting) and uses the public SDK `resumeSession` with `continuePendingWork: false`; it never sends a prompt during recovery, inspection, permission queries, or cancellation, and unknown admission or terminal state blocks instead of duplicating work.
 
 ## Standalone CLI
 

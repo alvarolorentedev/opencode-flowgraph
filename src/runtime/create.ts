@@ -26,6 +26,7 @@ export type HarnessAdapterContext = {
   project: ProjectIdentity
   workflowRoot: string
   store: WorkflowStore
+  storage: StoragePort
   intake: ReportIntake
   invocations: InvocationRegistry
 }
@@ -78,7 +79,7 @@ export async function createFlowgraphRuntime(input: CreateFlowgraphRuntimeInput)
   const invocations = createInvocationRegistry()
   const intake = new ReportIntake(store, invocations)
   const harness = typeof input.harness === "function"
-    ? await input.harness({ project: input.project, workflowRoot: repo.root, store, intake, invocations })
+    ? await input.harness({ project: input.project, workflowRoot: repo.root, store, storage: input.storage, intake, invocations })
     : input.harness
   HarnessCapabilitiesSchema.parse(harness.capabilities)
   const memory = new WorkflowMemory({

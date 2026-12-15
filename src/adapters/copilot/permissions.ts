@@ -5,6 +5,36 @@ import { isInside, resolvePhysicalPath } from "../../workflow/root.js"
 
 export type CopilotPermissionPolicy = "deny" | "workspace"
 
+export type CopilotPermissionDecision = "approve-once" | "reject" | "pending"
+
+export type CopilotPermissionDecisionInput = {
+  session: string
+  request: Record<string, unknown>
+  toolCallId?: string
+  agentId?: string
+}
+
+export type CopilotPermissionDecisionHandler = (
+  input: CopilotPermissionDecisionInput,
+) => CopilotPermissionDecision | undefined | Promise<CopilotPermissionDecision | undefined>
+
+export function isElevatedPermissionRequest(
+  request: Record<string, unknown>,
+  invocation?: { promptRequest?: unknown },
+): boolean {
+  const managed = request.managedApprovalRequired === true ||
+    (invocation?.promptRequest as { managedApprovalRequired?: boolean } | undefined)?.managedApprovalRequired === true
+  if (managed) return true
+  const elevated = request as {
+    requestSandboxBypass?: boolean
+    requestSandboxPermissive?: boolean
+    sandboxPathGrant?: unknown
+  }
+  return elevated.requestSandboxBypass === true ||
+    elevated.requestSandboxPermissive === true ||
+    elevated.sandboxPathGrant !== undefined
+}
+
 const PROTECTED_PATHS = [
   ".flowgraph",
   ".github/agents",
@@ -49,23 +79,37 @@ async function checkWorkspacePath(project: string, raw: string): Promise<{ allow
  * FlowGraph/harness protected paths. Shell, URL, MCP, memory, hooks and other
  * custom tools are always denied, as are managed/sandbox-bypass escalations.
  */
-export function createCopilotPermissionHandler(policy: CopilotPermissionPolicy, project: string): PermissionHandler {
+export function createCopilotPermissionHandler(
+  policy: CopilotPermissionPolicy,
+  project: string,
+  decide?: CopilotPermissionDecisionHandler,
+): PermissionHandler {
   return async (request: PermissionRequest, invocation): Promise<PermissionRequestResult> => {
-    if (policy === "deny") {
-      return reject("FlowGraph's Copilot permission policy is deny-by-default; no tool permission was approved.")
-    }
-    const managed = request.managedApprovalRequired === true ||
-      (invocation.promptRequest as { managedApprovalRequired?: boolean } | undefined)?.managedApprovalRequired === true
-    if (managed) {
+    const raw = request as unknown as Record<string, unknown>
+    if (raw.managedApprovalRequired === true ||
+        (invocation.promptRequest as { managedApprovalRequired?: boolean } | undefined)?.managedApprovalRequired === true) {
       return reject("Managed approval is required for this request; FlowGraph will not auto-approve it.")
     }
-    const elevated = request as {
-      requestSandboxBypass?: boolean
-      requestSandboxPermissive?: boolean
-      sandboxPathGrant?: unknown
-    }
-    if (elevated.requestSandboxBypass === true || elevated.requestSandboxPermissive === true || elevated.sandboxPathGrant !== undefined) {
+    if (isElevatedPermissionRequest(raw, { promptRequest: invocation.promptRequest })) {
       return reject("Sandbox bypass and path escalation requests are not approved by FlowGraph.")
+    }
+    if (decide) {
+      let decision: CopilotPermissionDecision | undefined
+      try {
+        decision = await decide({
+          session: invocation.sessionId,
+          request: raw,
+          ...(typeof invocation.programToolCallId === "string" ? { toolCallId: invocation.programToolCallId } : {}),
+        })
+      } catch {
+        return reject("Host permission decision failed; request denied by default.")
+      }
+      if (decision === "approve-once") return { kind: "approve-once" }
+      if (decision === "reject") return reject("The host denied this permission request.")
+      if (decision === "pending") return { kind: "no-result" }
+    }
+    if (policy === "deny") {
+      return reject("FlowGraph's Copilot permission policy is deny-by-default; no tool permission was approved.")
     }
     if (request.kind === "read" || request.kind === "write") {
       const candidate = request.kind === "read" ? request.path : request.fileName

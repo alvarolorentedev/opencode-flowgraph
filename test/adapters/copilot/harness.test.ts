@@ -76,14 +76,16 @@ function makeHarness(
     }],
     ...runtimeConfig,
   })
+  const storage = new MemoryStorage()
   const harness = new CopilotHarness({
     project,
     intake,
     invocations,
     sdk,
+    storage,
     permissionPolicy,
   })
-  return { store, invocations, intake, sdk, runtime, harness }
+  return { store, invocations, intake, sdk, runtime, harness, storage }
 }
 
 function event(time: FakeEvent, timestamp = Date.now()): FakeEvent {
@@ -99,6 +101,7 @@ describe("Copilot harness", () => {
       project,
       intake: new ReportIntake(new WorkflowStore(new MemoryStorage()), createInvocationRegistry()),
       invocations: createInvocationRegistry(),
+      storage: new MemoryStorage(),
       loadSdk: async () => { loads += 1; return sdk },
     })
     expect(harness.capabilities).toMatchObject({
@@ -501,8 +504,9 @@ describe("Copilot harness", () => {
       data: { clientTurnId: "sub_history", messageId: "msg_history" },
     })]
     await expect(harness.submit({ session: third.ref, submission: "sub_history", text: "prompt" }))
-      .rejects.toThrow(/admission could not be confirmed/)
+      .resolves.toBeUndefined()
     expect(await harness.submissionState(third.ref, "sub_history")).toBe("admitted")
+    expect((await harness.inspect(third.ref)).state).toBe("running")
   })
 
   it("validates existing YAML unchanged with matching Copilot profiles and denies writes by default", async () => {

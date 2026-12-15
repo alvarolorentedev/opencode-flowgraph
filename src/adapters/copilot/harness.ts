@@ -1,9 +1,12 @@
+import { randomUUID } from "node:crypto"
 import { promises as fs } from "node:fs"
 import path from "node:path"
+import { z } from "zod"
 import type {
   CopilotClient,
   CopilotSession,
   PermissionRequestResult,
+  ResumeSessionConfig,
   SessionConfig,
 } from "@github/copilot-sdk"
 import { NodeResultJsonSchema, NodeResultSchema } from "../../workflow/schema.js"
@@ -13,28 +16,50 @@ import type {
   ExecutionState,
   HarnessAdapter,
   PendingPermissions,
+  SessionRecoveryState,
   SessionRef,
   SubmissionState,
 } from "../../execution/harness.js"
-import type { PermissionSummary, ToolAudit, ToolAuditEntry, TurnAccounting, UsageEstimate } from "../../state/types.js"
+import {
+  PermissionSummarySchema,
+  ToolAuditEntrySchema,
+  UsageEstimateSchema,
+  type PermissionSummary,
+  type ToolAudit,
+  type ToolAuditEntry,
+  type TurnAccounting,
+  type UsageEstimate,
+} from "../../state/types.js"
+import type { StoragePort } from "../../state/store.js"
 import type { AgentDescriptor } from "../../workflow/validator.js"
 import { PLUGIN_VERSION } from "../../version.js"
 import { sha256 } from "../../util/hash.js"
+import { safeSegment } from "../../util/ids.js"
 import { mergeAudit, mergeUsage, reconcileUsage, zeroUsage } from "../../execution/results.js"
 import { loadCopilotSdk, type CopilotSdk } from "./sdk.js"
-import { createCopilotPermissionHandler, type CopilotPermissionPolicy } from "./permissions.js"
+import {
+  createCopilotPermissionHandler,
+  isElevatedPermissionRequest,
+  type CopilotPermissionDecisionHandler,
+  type CopilotPermissionPolicy,
+} from "./permissions.js"
 import { discoverProjectProfiles, profilesFromDiscoveredAgents, type CopilotProfile } from "./profiles.js"
 
 export type CopilotHarnessOptions = {
   project: string
   intake: ReportIntake
   invocations: InvocationRegistry
+  storage: StoragePort
   permissionPolicy?: CopilotPermissionPolicy
+  /** Explicit host per-request permission decision; undefined falls back to the policy. */
+  permissionDecision?: CopilotPermissionDecisionHandler
   sdk?: CopilotSdk
   loadSdk?: () => Promise<CopilotSdk>
   /** Contract-test capability variants only; production defaults to corrections=true. */
   corrections?: boolean
 }
+
+export type CopilotPermissionResolution = "approve-once" | "reject"
 
 type RawEvent = {
   type?: string
@@ -64,11 +89,113 @@ type TurnRecord = {
 
 type PermissionRecord = PermissionSummary
 
+type StoredError = {
+  message: string
+  type?: string
+  retryAfterMs?: number
+}
+
+const STORED_TERMINAL_STATES = ["succeeded", "failed", "interrupted", "cancelled"] as const
+type StoredTerminalState = (typeof STORED_TERMINAL_STATES)[number]
+
+const StoredErrorSchema: z.ZodType<StoredError> = z
+  .object({
+    message: z.string().min(1).max(1_000),
+    type: z.string().min(1).max(120).optional(),
+    retryAfterMs: z.number().nonnegative().optional(),
+  })
+  .strict()
+
+const StoredTerminalSchema = z
+  .object({
+    state: z.enum(STORED_TERMINAL_STATES),
+    finishedAt: z.number().int().nonnegative(),
+    eventId: z.string().min(1).max(256).optional(),
+    aborted: z.boolean().optional(),
+    error: StoredErrorSchema.optional(),
+  })
+  .strict()
+type StoredTerminal = z.infer<typeof StoredTerminalSchema>
+
+const StoredSubmissionSchema = z
+  .object({
+    submission: z.string().min(1).max(128),
+    turnID: z.string().min(1).max(128),
+    state: z.enum(["intent", "admitted", "not_admitted", "unknown"]),
+    startedAt: z.number().int().nonnegative().optional(),
+    intentAt: z.number().int().nonnegative().optional(),
+    admittedAt: z.number().int().nonnegative().optional(),
+    messageId: z.string().min(1).max(512).optional(),
+    terminal: StoredTerminalSchema.optional(),
+  })
+  .strict()
+type StoredSubmission = z.infer<typeof StoredSubmissionSchema>
+
+const StoredUsageReceiptSchema = z
+  .object({
+    key: z.string().min(1).max(512),
+    usage: UsageEstimateSchema,
+    complete: z.boolean(),
+    apiCallId: z.string().min(1).max(512).optional(),
+  })
+  .strict()
+
+const StoredTurnSchema = z
+  .object({
+    turnID: z.string().min(1).max(128),
+    submission: z.string().min(1).max(128),
+    startedAt: z.number().int().nonnegative(),
+    finishedAt: z.number().int().nonnegative().optional(),
+    terminal: z.boolean(),
+    usageReceipts: z.array(StoredUsageReceiptSchema).max(200),
+    expectedCalls: z.array(z.string().min(1).max(512)).max(200),
+    audit: z.array(z.object({ key: z.string().min(1).max(1_024), entry: ToolAuditEntrySchema }).strict()).max(200),
+    mutatingKeys: z.array(z.string().min(1).max(1_024)).max(500),
+  })
+  .strict()
+type StoredTurn = z.infer<typeof StoredTurnSchema>
+
+const StoredAgentSchema = z
+  .object({
+    id: z.string().min(1).max(128),
+    selectName: z.string().min(1).max(128),
+    model: z.string().min(1).max(256).optional(),
+    profileHash: z.string().length(64),
+  })
+  .strict()
+
+const StoredSessionSchema = z
+  .object({
+    schemaVersion: z.literal(1),
+    ref: z.string().min(1).max(128),
+    project: z.string().min(1).max(4_096),
+    workspace: z.string().min(1).max(4_096),
+    metadata: z.record(z.string(), z.string()),
+    parent: z.string().min(1).max(128).optional(),
+    sessionName: z.string().min(1).max(100).optional(),
+    agent: StoredAgentSchema,
+    activeSubmission: z.string().min(1).max(128).optional(),
+    submissions: z.record(z.string(), StoredSubmissionSchema),
+    turns: z.array(StoredTurnSchema).max(8),
+  })
+  .strict()
+type StoredSession = z.infer<typeof StoredSessionSchema>
+
+type PendingRequestDetail = {
+  summary: PermissionRecord
+  request: Record<string, any>
+}
+
 type SessionRecord = {
   ref: string
+  project: string
+  workspace: string
   native: CopilotSession
   profile: CopilotProfile
   metadata: Record<string, string>
+  parent?: string
+  sessionName?: string
+  agent: StoredSession["agent"]
   state: ExecutionState
   activeTurn: boolean
   submission?: string
@@ -78,18 +205,41 @@ type SessionRecord = {
   cancelRequested: boolean
   abortObserved: boolean
   finishedAt?: number
-  error?: { message: string; type?: string; retryAfterMs?: number }
-  admissions: Map<string, SubmissionState>
-  uncertainSubmission?: string
+  error?: StoredError
+  submissions: Map<string, StoredSubmission>
   pendingPermissions: Map<string, PermissionRecord>
+  pendingRequestDetails: Map<string, PendingRequestDetail>
   subscribed: boolean
   unsubscribe?: () => void
   turns: Map<string, TurnRecord>
   currentTurn?: TurnRecord
+  replayTurn?: TurnRecord
+  persistChain: Promise<void>
+  persistFailed: boolean
+  seenEvents: Set<string>
+  foreignNewerActivity: boolean
+  alreadyInUse: boolean
 }
+
+type AttachResult =
+  | { status: "ok"; session: SessionRecord }
+  | { status: "missing" }
+  | { status: "unknown" }
+
+type LoadedRecord =
+  | { status: "ok"; record: StoredSession }
+  | { status: "missing" }
+  | { status: "unknown" }
 
 const TERMINAL_STATES: ReadonlySet<ExecutionState> = new Set(["succeeded", "failed", "interrupted", "cancelled"])
 const REPORT_TOOL = "flowgraph_report"
+const STORAGE_ROOT = "v1/copilot-sessions"
+const MAX_SUBMISSIONS = 100
+const MAX_TURNS = 8
+const MAX_ACCOUNTING_RECEIPTS = 200
+const MAX_AUDIT_ENTRIES = 200
+const MAX_MUTATING_KEYS = 500
+const MAX_SEEN_EVENTS = 2_000
 
 function messageOf(error: unknown, fallback = "unknown error"): string {
   if (error instanceof Error) return (error.message || fallback).slice(0, 1_000)
@@ -130,6 +280,10 @@ function isUnsupportedMethod(error: unknown): boolean {
   return /-32601|method not found|not supported|unsupported|unknown method|not implemented/iu.test(messageOf(error))
 }
 
+function isNotFoundError(error: unknown): boolean {
+  return /not found|does not exist|no such (?:session|thread)|unknown session|session not found/iu.test(messageOf(error))
+}
+
 function isTerminal(state: ExecutionState): boolean {
   return TERMINAL_STATES.has(state)
 }
@@ -146,6 +300,46 @@ function toolMutating(name: string, readOnly: unknown, fileEdits: unknown): bool
 
 function textField(value: unknown): string | undefined {
   return typeof value === "string" && value.trim().length > 0 ? value : undefined
+}
+
+function stableSort(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(stableSort)
+  if (value && typeof value === "object") {
+    const out: Record<string, unknown> = {}
+    for (const key of Object.keys(value as Record<string, unknown>).sort()) {
+      const child = (value as Record<string, unknown>)[key]
+      if (child !== undefined) out[key] = stableSort(child)
+    }
+    return out
+  }
+  return value
+}
+
+function stableHash(value: unknown): string {
+  return sha256(JSON.stringify(stableSort(value)))
+}
+
+function profileFingerprint(profile: CopilotProfile): string {
+  return stableHash({
+    id: profile.descriptor.id,
+    selectName: profile.selectName,
+    descriptor: {
+      name: profile.descriptor.name,
+      selectable: profile.descriptor.selectable,
+      mode: profile.descriptor.mode,
+      hidden: profile.descriptor.hidden,
+      ...(profile.descriptor.description === undefined ? {} : { description: profile.descriptor.description }),
+    },
+    config: profile.config,
+  })
+}
+
+function metadataMatches(left: Record<string, string>, right: Record<string, string>): boolean {
+  const keys = new Set([...Object.keys(left), ...Object.keys(right)])
+  for (const key of keys) {
+    if (left[key] !== right[key]) return false
+  }
+  return true
 }
 
 function summarizePermission(requestID: string, request: Record<string, any>): PermissionRecord {
@@ -213,19 +407,47 @@ function summarizePermission(requestID: string, request: Record<string, any>): P
       }
       message = textField(request.intention) ?? textField(request.message)
   }
-  return {
+  return PermissionSummarySchema.parse({
     requestID: boundedRef(requestID, "flowgraph:permission:"),
     action: (action || "permission").slice(0, 120),
     resources: [...new Set(resources)].slice(0, 20).map((item) => item.slice(0, 500)),
     ...(message === undefined ? {} : { message: message.slice(0, 500) }),
+  })
+}
+
+type SessionBaseConfig = Omit<
+  SessionConfig,
+  "sessionId" | "name" | "trustWorkingDirectory" | "refreshCustomInstructions" | "cloud"
+>
+
+function matchingUserMessage(
+  events: unknown[],
+  submission: string,
+  messageId?: string,
+): { event: RawEvent; data: Record<string, any> } | undefined {
+  for (const raw of events) {
+    const event = raw as RawEvent
+    if (event.type !== "user.message" || (event.agentId !== undefined && event.agentId.length > 0)) continue
+    const data = event.data ?? {}
+    if (data.clientTurnId === submission || data.messageId === submission ||
+        (messageId !== undefined && data.messageId === messageId)) {
+      return { event, data }
+    }
   }
+  return undefined
+}
+
+function storedTerminalFor(state: StoredTerminalState): ExecutionState {
+  return state
 }
 
 export class CopilotHarness implements HarnessAdapter {
   private discoveryMode: "native" | "configured" = "configured"
   private readonly sessions = new Map<string, SessionRecord>()
+  private readonly attaching = new Map<string, Promise<AttachResult>>()
   private readonly changeListeners = new Set<(session: SessionRef) => void>()
   private clientState?: Promise<{ client: CopilotClient; sdk: CopilotSdk }>
+  private projectState?: Promise<string>
   private closed = false
   private readonly policy: CopilotPermissionPolicy
 
@@ -241,7 +463,7 @@ export class CopilotHarness implements HarnessAdapter {
       agents: { discovery: this.discoveryMode },
       sessions: { runScope: false, adoptLegacyRuns: false },
       results: { mechanism: "native_tool" as const, corrections: this.input.corrections ?? true },
-      permissions: { survivesRestart: false, approval: "none" as const },
+      permissions: { survivesRestart: false, approval: this.input.permissionDecision === undefined ? "none" as const : "host" as const },
       security: { nativePermissions: true, protectedPaths: "none" as const, backgroundWork: "unobservable" as const },
       usage: { tokens: true, cost: false },
       audit: true,
@@ -260,7 +482,106 @@ export class CopilotHarness implements HarnessAdapter {
   }
 
   private async canonicalProject(): Promise<string> {
-    return await fs.realpath(this.input.project)
+    this.projectState ??= fs.realpath(this.input.project)
+    return await this.projectState
+  }
+
+  reserveSessionRef(): SessionRef {
+    return `copilot_${randomUUID().replaceAll("-", "")}`
+  }
+
+  private async storageKey(ref: string): Promise<string> {
+    const project = await this.canonicalProject()
+    return `${STORAGE_ROOT}/${safeSegment(sha256(project))}/${safeSegment(ref)}`
+  }
+
+  private async loadStoredRecord(ref: string): Promise<LoadedRecord> {
+    if (typeof ref !== "string" || ref.length < 1 || ref.length > 128) return { status: "unknown" }
+    let raw: unknown
+    try {
+      raw = await this.input.storage.get(await this.storageKey(ref))
+    } catch {
+      return { status: "unknown" }
+    }
+    if (raw === undefined) return { status: "missing" }
+    const parsed = StoredSessionSchema.safeParse(raw)
+    if (!parsed.success) return { status: "unknown" }
+    let project: string
+    try {
+      project = await this.canonicalProject()
+    } catch {
+      return { status: "unknown" }
+    }
+    if (parsed.data.ref !== ref || parsed.data.project !== project || parsed.data.workspace !== project) {
+      return { status: "unknown" }
+    }
+    for (const [key, value] of Object.entries(parsed.data.submissions)) {
+      if (value.submission !== key) return { status: "unknown" }
+    }
+    return { status: "ok", record: parsed.data }
+  }
+
+  private snapshotSession(session: SessionRecord): StoredSession {
+    const allSubmissions = [...session.submissions.values()].map((entry) => structuredClone(entry))
+    const kept = allSubmissions.slice(-MAX_SUBMISSIONS)
+    if (session.submission !== undefined && !kept.some((entry) => entry.submission === session.submission)) {
+      const active = allSubmissions.find((entry) => entry.submission === session.submission)
+      if (active) kept.push(active)
+    }
+    const turns: StoredTurn[] = [...session.turns.values()].slice(-MAX_TURNS).map((turn) => ({
+      turnID: turn.turnID,
+      submission: turn.submission,
+      startedAt: turn.startedAt,
+      ...(turn.finishedAt === undefined ? {} : { finishedAt: turn.finishedAt }),
+      terminal: turn.terminal,
+      usageReceipts: [...turn.usageReceipts.entries()].slice(-MAX_ACCOUNTING_RECEIPTS).map(([key, receipt]) => ({
+        key: key.slice(0, 512),
+        usage: receipt.usage,
+        complete: receipt.complete,
+        ...(receipt.apiCallId === undefined ? {} : { apiCallId: receipt.apiCallId.slice(0, 512) }),
+      })),
+      expectedCalls: [...turn.expectedCalls].slice(-MAX_ACCOUNTING_RECEIPTS).map((item) => item.slice(0, 512)),
+      audit: [...turn.audit.entries()].slice(-MAX_AUDIT_ENTRIES).map(([key, entry]) => ({
+        key: key.slice(0, 1_024),
+        entry,
+      })),
+      mutatingKeys: [...turn.mutatingKeys].slice(-MAX_MUTATING_KEYS).map((key) => key.slice(0, 1_024)),
+    }))
+    return StoredSessionSchema.parse({
+      schemaVersion: 1,
+      ref: session.ref,
+      project: session.project,
+      workspace: session.workspace,
+      metadata: session.metadata,
+      ...(session.parent === undefined ? {} : { parent: session.parent }),
+      ...(session.sessionName === undefined ? {} : { sessionName: session.sessionName }),
+      agent: session.agent,
+      ...(session.submission === undefined ? {} : { activeSubmission: session.submission }),
+      submissions: Object.fromEntries(kept.map((entry) => [entry.submission, entry])),
+      turns,
+    })
+  }
+
+  private persistSession(session: SessionRecord, snapshot = this.snapshotSession(session)): Promise<void> {
+    const run = async () => {
+      const key = await this.storageKey(session.ref)
+      await this.input.storage.set(key, snapshot as never)
+    }
+    const next = (session.persistChain ?? Promise.resolve()).catch(() => undefined).then(run)
+    session.persistChain = next.then(() => undefined, () => undefined)
+    return next
+  }
+
+  private persistLater(session: SessionRecord): void {
+    void this.persistSession(session).catch(() => {
+      session.persistFailed = true
+      session.state = "unknown"
+      session.activeTurn = false
+    })
+  }
+
+  private async flush(session: SessionRecord): Promise<void> {
+    await session.persistChain.catch(() => undefined)
   }
 
   private async getClient(): Promise<{ client: CopilotClient; sdk: CopilotSdk }> {
@@ -340,30 +661,13 @@ export class CopilotHarness implements HarnessAdapter {
     return matches[0]?.descriptor
   }
 
-  async createSession(input: {
-    ref?: SessionRef
-    agentRef: string
-    title?: string
-    metadata: Record<string, string>
-    parent?: SessionRef
-  }): Promise<{ ref: SessionRef }> {
-    if (input.ref !== undefined && (input.ref.length < 1 || input.ref.length > 128)) {
-      throw new Error("Copilot session reference must be 1-128 characters")
-    }
-    const profiles = await this.listProfiles()
-    const matches = profiles.filter((profile) => profile.descriptor.id === input.agentRef || profile.selectName === input.agentRef)
-    if (matches.length === 0) throw new Error(`Copilot agent "${input.agentRef}" was not found`)
-    if (matches.length > 1) throw new Error(`ambiguous Copilot agent identity: "${input.agentRef}"`)
-    const profile = matches[0]!
-    if (!profile.descriptor.selectable) {
-      throw new Error(profile.descriptor.reason?.message ?? `Copilot agent "${input.agentRef}" is not selectable`)
-    }
-    if (!profile.config.prompt.trim()) {
-      throw new Error(`Copilot agent "${input.agentRef}" has no prompt and cannot be selected`)
-    }
-    const { client, sdk } = await this.getClient()
-    await this.requireAuth()
-    const project = await this.canonicalProject()
+  private async sessionBaseConfig(
+    client: CopilotClient,
+    sdk: CopilotSdk,
+    profiles: CopilotProfile[],
+    profile: CopilotProfile,
+    project: string,
+  ): Promise<SessionBaseConfig> {
     const customAgents = profiles
       .filter((candidate) => candidate.descriptor.selectable && candidate.config.prompt.trim().length > 0)
       .map((candidate) => candidate.config)
@@ -392,23 +696,128 @@ export class CopilotHarness implements HarnessAdapter {
       }
       skillDirectories = [...directories]
     }
-    const reportTool = this.reportTool(sdk)
-    const permissionHandler = createCopilotPermissionHandler(this.policy, project)
-    const name = safeSessionName(input.title)
-    const config: SessionConfig = {
+    return {
       workingDirectory: project,
-      trustWorkingDirectory: "session",
       agent: profile.selectName,
       ...(profile.config.model === undefined ? {} : { model: profile.config.model }),
       customAgents,
-      tools: [reportTool],
-      onPermissionRequest: permissionHandler,
+      tools: [this.reportTool(sdk)],
+      onPermissionRequest: createCopilotPermissionHandler(this.policy, project, this.input.permissionDecision),
       customAgentsLocalOnly: true,
       includedBuiltinAgents: [],
       autopilot: { continuationEnabled: false, maxContinues: 0 },
       ...(skillDirectories === undefined ? {} : { skillDirectories, enableSkills: true }),
+    }
+  }
+
+  private async verifyAgentBinding(
+    native: CopilotSession,
+    profile: CopilotProfile,
+    model: string | undefined,
+    select: boolean,
+  ): Promise<void> {
+    const agentRpc = (native as unknown as { rpc?: { agent?: { select?: unknown; getCurrent?: unknown } } }).rpc?.agent
+    if (typeof agentRpc?.select !== "function" || typeof agentRpc?.getCurrent !== "function") {
+      throw new Error("Copilot runtime does not expose session agent selection and verification")
+    }
+    if (select) {
+      await (agentRpc.select as (params: { name: string }) => Promise<unknown>)({ name: profile.selectName })
+    }
+    const currentResult = await (agentRpc.getCurrent as () => Promise<{ agent?: { id?: string; name?: string } | null }>)()
+    const current = currentResult?.agent
+    if (!current || (current.id === undefined && current.name === undefined)) {
+      throw new Error("Copilot reported no selected agent after selection")
+    }
+    if (current.id !== undefined && current.id !== profile.descriptor.id) {
+      throw new Error(`Copilot selected a different agent identity (${current.id})`)
+    }
+    if (current.name !== undefined && current.name !== profile.selectName) {
+      throw new Error(`Copilot selected a different agent name (${current.name})`)
+    }
+    if (model !== undefined) {
+      const modelRpc = (native as unknown as {
+        rpc?: { model?: { getCurrent?: () => Promise<{ modelId?: unknown }> } }
+      }).rpc?.model?.getCurrent
+      if (typeof modelRpc !== "function") {
+        throw new Error("Copilot runtime does not expose model verification")
+      }
+      const currentModel = await modelRpc.call(
+        (native as unknown as { rpc: { model: unknown } }).rpc.model,
+      )
+      if (typeof currentModel?.modelId !== "string" || currentModel.modelId !== model) {
+        throw new Error(`Copilot selected a different model (${String(currentModel?.modelId ?? "unknown")})`)
+      }
+    }
+  }
+
+  async createSession(input: {
+    ref?: SessionRef
+    agentRef: string
+    title?: string
+    metadata: Record<string, string>
+    parent?: SessionRef
+    workspace?: string
+  }): Promise<{ ref: SessionRef }> {
+    const ref = input.ref ?? this.reserveSessionRef()
+    if (ref.length < 1 || ref.length > 128) {
+      throw new Error("Copilot session reference must be 1-128 characters")
+    }
+    if (input.workspace !== undefined) {
+      const requested = await fs.realpath(input.workspace).catch(() => path.resolve(input.workspace!))
+      const project = await this.canonicalProject()
+      if (requested !== project) {
+        throw new Error("Copilot sessions must use the open project workspace")
+      }
+    }
+    const profiles = await this.listProfiles()
+    const matches = profiles.filter((profile) => profile.descriptor.id === input.agentRef || profile.selectName === input.agentRef)
+    if (matches.length === 0) throw new Error(`Copilot agent "${input.agentRef}" was not found`)
+    if (matches.length > 1) throw new Error(`ambiguous Copilot agent identity: "${input.agentRef}"`)
+    const profile = matches[0]!
+    if (!profile.descriptor.selectable) {
+      throw new Error(profile.descriptor.reason?.message ?? `Copilot agent "${input.agentRef}" is not selectable`)
+    }
+    if (!profile.config.prompt.trim()) {
+      throw new Error(`Copilot agent "${input.agentRef}" has no prompt and cannot be selected`)
+    }
+    const { client, sdk } = await this.getClient()
+    await this.requireAuth()
+    const project = await this.canonicalProject()
+    const base = await this.sessionBaseConfig(client, sdk, profiles, profile, project)
+    const agentRecord: StoredSession["agent"] = {
+      id: profile.descriptor.id,
+      selectName: profile.selectName,
+      ...(profile.config.model === undefined ? {} : { model: profile.config.model }),
+      profileHash: profileFingerprint(profile),
+    }
+    const name = safeSessionName(input.title) ?? safeSessionName(`flowgraph-${ref.slice(-16)}`)
+    const sequence = async () => {
+      const record = StoredSessionSchema.parse({
+        schemaVersion: 1,
+        ref,
+        project,
+        workspace: project,
+        metadata: input.metadata,
+        ...(input.parent === undefined ? {} : { parent: input.parent }),
+        ...(name === undefined ? {} : { sessionName: name }),
+        agent: agentRecord,
+        submissions: {},
+        turns: [],
+      })
+      const key = await this.storageKey(ref)
+      await this.input.storage.set(key, record as never)
+    }
+    try {
+      await sequence()
+    } catch (error) {
+      throw new Error(`Could not persist Copilot session identity before creation: ${messageOf(error)}`)
+    }
+    const config: SessionConfig = {
+      ...base,
+      workingDirectory: project,
+      trustWorkingDirectory: "session",
       ...(name === undefined ? {} : { name }),
-      ...(input.ref === undefined ? {} : { sessionId: input.ref }),
+      sessionId: ref,
     }
     let native: CopilotSession
     try {
@@ -416,32 +825,17 @@ export class CopilotHarness implements HarnessAdapter {
     } catch (error) {
       throw new Error(`Could not create Copilot session for agent "${profile.descriptor.id}": ${messageOf(error)}`)
     }
-    const ref = native?.sessionId
-    if (typeof ref !== "string" || ref.length < 1 || ref.length > 128) {
+    const returnedRef = native?.sessionId
+    if (typeof returnedRef !== "string" || returnedRef.length < 1 || returnedRef.length > 128) {
       try { await native?.disconnect?.() } catch { /* best effort cleanup */ }
       throw new Error("Copilot returned an invalid session reference")
     }
-    if (input.ref !== undefined && ref !== input.ref) {
+    if (returnedRef !== ref) {
       try { await native.disconnect?.() } catch { /* best effort cleanup */ }
       throw new Error("Copilot changed the requested session identity")
     }
     try {
-      const agentRpc = (native as unknown as { rpc?: { agent?: { select?: unknown; getCurrent?: unknown } } }).rpc?.agent
-      if (typeof agentRpc?.select !== "function" || typeof agentRpc?.getCurrent !== "function") {
-        throw new Error("Copilot runtime does not expose session agent selection and verification")
-      }
-      await (agentRpc.select as (params: { name: string }) => Promise<unknown>)({ name: profile.selectName })
-      const currentResult = await (agentRpc.getCurrent as () => Promise<{ agent?: { id?: string; name?: string } | null }>)()
-      const current = currentResult?.agent
-      if (!current || (current.id === undefined && current.name === undefined)) {
-        throw new Error("Copilot reported no selected agent after selection")
-      }
-      if (current.id !== undefined && current.id !== profile.descriptor.id) {
-        throw new Error(`Copilot selected a different agent identity (${current.id})`)
-      }
-      if (current.name !== undefined && current.name !== profile.selectName) {
-        throw new Error(`Copilot selected a different agent name (${current.name})`)
-      }
+      await this.verifyAgentBinding(native, profile, profile.config.model, true)
     } catch (error) {
       try { await native.disconnect?.() } catch { /* best effort cleanup */ }
       throw new Error(`Could not select Copilot agent "${profile.descriptor.id}": ${messageOf(error)}`)
@@ -449,18 +843,29 @@ export class CopilotHarness implements HarnessAdapter {
 
     const session: SessionRecord = {
       ref,
+      project,
+      workspace: project,
       native,
       profile,
-      metadata: input.metadata,
+      metadata: { ...input.metadata },
+      ...(input.parent === undefined ? {} : { parent: input.parent }),
+      ...(name === undefined ? {} : { sessionName: name }),
+      agent: agentRecord,
       state: "starting",
       activeTurn: false,
       consumed: false,
       cancelRequested: false,
       abortObserved: false,
-      admissions: new Map(),
+      submissions: new Map(),
       pendingPermissions: new Map(),
+      pendingRequestDetails: new Map(),
       subscribed: false,
       turns: new Map(),
+      persistChain: Promise.resolve(),
+      persistFailed: false,
+      seenEvents: new Set(),
+      foreignNewerActivity: false,
+      alreadyInUse: false,
     }
     this.sessions.set(ref, session)
     try {
@@ -472,6 +877,293 @@ export class CopilotHarness implements HarnessAdapter {
     }
     this.notifySession(ref)
     return { ref }
+  }
+
+  private findProfileForRecord(profiles: CopilotProfile[], record: StoredSession): CopilotProfile | undefined {
+    const matches = profiles.filter((profile) =>
+      profile.descriptor.id === record.agent.id && profile.selectName === record.agent.selectName)
+    if (matches.length !== 1) return undefined
+    const profile = matches[0]!
+    if (!profile.descriptor.selectable || !profile.config.prompt.trim()) return undefined
+    if (profile.config.model !== record.agent.model) return undefined
+    if (profileFingerprint(profile) !== record.agent.profileHash) return undefined
+    return profile
+  }
+
+  private async recordMatchesInput(
+    record: StoredSession,
+    input: { ref: SessionRef; metadata: Record<string, string>; parent?: SessionRef; workspace?: string },
+  ): Promise<boolean> {
+    let project: string
+    try {
+      project = await this.canonicalProject()
+    } catch {
+      return false
+    }
+    if (record.project !== project || record.workspace !== project || record.ref !== input.ref) return false
+    if (input.workspace !== undefined) {
+      const resolved = await fs.realpath(input.workspace).catch(() => path.resolve(input.workspace!))
+      if (resolved !== record.workspace) return false
+    }
+    if ((input.parent ?? undefined) !== (record.parent ?? undefined)) return false
+    if (!metadataMatches(record.metadata, input.metadata)) return false
+    return true
+  }
+
+  private async nativeMetadata(client: CopilotClient, ref: string): Promise<{ status: "ok" | "unknown"; metadata?: unknown }> {
+    const opts = client as unknown as {
+      getSessionMetadata?: (id: string) => Promise<unknown>
+      listSessions?: () => Promise<unknown[]>
+    }
+    try {
+      if (typeof opts.getSessionMetadata === "function") {
+        return { status: "ok", metadata: await opts.getSessionMetadata(ref) }
+      }
+      if (typeof opts.listSessions === "function") {
+        const listed = await opts.listSessions()
+        if (!Array.isArray(listed)) return { status: "unknown" }
+        return { status: "ok", metadata: listed.find((item) => (item as { sessionId?: unknown })?.sessionId === ref) }
+      }
+      return { status: "unknown" }
+    } catch {
+      return { status: "unknown" }
+    }
+  }
+
+  private hydrateSession(record: StoredSession, native: CopilotSession, profile: CopilotProfile): SessionRecord {
+    const submissions = new Map<string, StoredSubmission>()
+    for (const [key, value] of Object.entries(record.submissions)) {
+      submissions.set(key, structuredClone(value))
+    }
+    const turns = new Map<string, TurnRecord>()
+    for (const stored of record.turns) {
+      const usageReceipts = new Map<string, UsageReceipt>()
+      for (const receipt of stored.usageReceipts) {
+        usageReceipts.set(receipt.key, {
+          usage: receipt.usage,
+          complete: receipt.complete,
+          ...(receipt.apiCallId === undefined ? {} : { apiCallId: receipt.apiCallId }),
+        })
+      }
+      const audit = new Map<string, ToolAuditEntry>()
+      for (const item of stored.audit) audit.set(item.key, item.entry)
+      turns.set(stored.turnID, {
+        turnID: stored.turnID,
+        submission: stored.submission,
+        startedAt: stored.startedAt,
+        ...(stored.finishedAt === undefined ? {} : { finishedAt: stored.finishedAt }),
+        terminal: stored.terminal,
+        usageReceipts,
+        expectedCalls: new Set(stored.expectedCalls),
+        audit,
+        mutatingKeys: new Set(stored.mutatingKeys),
+      })
+    }
+    const session: SessionRecord = {
+      ref: record.ref,
+      project: record.project,
+      workspace: record.workspace,
+      native,
+      profile,
+      metadata: { ...record.metadata },
+      ...(record.parent === undefined ? {} : { parent: record.parent }),
+      ...(record.sessionName === undefined ? {} : { sessionName: record.sessionName }),
+      agent: record.agent,
+      state: "unknown",
+      activeTurn: false,
+      consumed: false,
+      cancelRequested: false,
+      abortObserved: false,
+      submissions,
+      pendingPermissions: new Map(),
+      pendingRequestDetails: new Map(),
+      subscribed: false,
+      turns,
+      persistChain: Promise.resolve(),
+      persistFailed: false,
+      seenEvents: new Set(),
+      foreignNewerActivity: false,
+      alreadyInUse: false,
+    }
+    if (record.activeSubmission !== undefined) {
+      session.submission = record.activeSubmission
+      const latest = submissions.get(record.activeSubmission)
+      if (latest?.messageId !== undefined) session.messageId = latest.messageId
+      if (latest) {
+        session.currentTurn = turns.get(latest.turnID) ?? this.ensureTurn(session, latest.submission, latest.startedAt ?? Date.now())
+      }
+    }
+    return session
+  }
+
+  private async attachRecord(record: StoredSession): Promise<AttachResult> {
+    const live = this.sessions.get(record.ref)
+    if (live) return { status: "ok", session: live }
+    const pending = this.attaching.get(record.ref)
+    if (pending) return await pending
+    const promise = this.attachRecordInner(record)
+      .finally(() => {
+        if (this.attaching.get(record.ref) === promise) this.attaching.delete(record.ref)
+      })
+    this.attaching.set(record.ref, promise)
+    return await promise
+  }
+
+  private async attachRecordInner(record: StoredSession): Promise<AttachResult> {
+    if (this.closed) return { status: "unknown" }
+    let project: string
+    try {
+      project = await this.canonicalProject()
+    } catch {
+      return { status: "unknown" }
+    }
+    if (record.project !== project || record.workspace !== project) return { status: "unknown" }
+    let client: CopilotClient
+    let sdk: CopilotSdk
+    try {
+      const state = await this.getClient()
+      client = state.client
+      sdk = state.sdk
+    } catch {
+      return { status: "unknown" }
+    }
+    let profiles: CopilotProfile[]
+    try {
+      profiles = await this.listProfiles()
+    } catch {
+      return { status: "unknown" }
+    }
+    const profile = this.findProfileForRecord(profiles, record)
+    if (!profile) return { status: "unknown" }
+
+    const metadataCheck = await this.nativeMetadata(client, record.ref)
+    if (metadataCheck.status !== "ok") return { status: "unknown" }
+    const metadata = metadataCheck.metadata as {
+      sessionId?: unknown
+      context?: { workingDirectory?: unknown }
+    } | undefined
+    if (metadata === undefined) return { status: "missing" }
+    if (metadata.sessionId !== record.ref) return { status: "unknown" }
+    if (metadata.context?.workingDirectory !== record.workspace) return { status: "unknown" }
+
+    let base: SessionBaseConfig
+    try {
+      base = await this.sessionBaseConfig(client, sdk, profiles, profile, record.workspace)
+    } catch {
+      return { status: "unknown" }
+    }
+    const resumeConfig: ResumeSessionConfig = { ...base, continuePendingWork: false }
+    let native: CopilotSession
+    try {
+      native = await client.resumeSession(record.ref, resumeConfig)
+    } catch (error) {
+      if (isNotFoundError(error) && Object.keys(record.submissions).length === 0) return { status: "missing" }
+      return { status: "unknown" }
+    }
+    if (!native || native.sessionId !== record.ref) {
+      try { await native?.disconnect?.() } catch { /* best effort cleanup */ }
+      return { status: "unknown" }
+    }
+    try {
+      await this.verifyAgentBinding(native, profile, record.agent.model, false)
+    } catch {
+      try { await native.disconnect?.() } catch { /* best effort cleanup */ }
+      return { status: "unknown" }
+    }
+
+    const session = this.hydrateSession(record, native, profile)
+    this.sessions.set(session.ref, session)
+    try {
+      this.subscribe(session)
+    } catch {
+      this.sessions.delete(session.ref)
+      try { await native.disconnect?.() } catch { /* best effort cleanup */ }
+      return { status: "unknown" }
+    }
+    if (typeof native.getEvents !== "function") {
+      this.sessions.delete(session.ref)
+      try { session.unsubscribe?.(); await native.disconnect?.() } catch { /* best effort cleanup */ }
+      return { status: "unknown" }
+    }
+    let events: unknown[]
+    try {
+      events = (await native.getEvents()) as unknown[]
+    } catch {
+      this.sessions.delete(session.ref)
+      try { session.unsubscribe?.(); await native.disconnect?.() } catch { /* best effort cleanup */ }
+      return { status: "unknown" }
+    }
+    session.replayTurn = undefined
+    for (const event of events) {
+      this.handleEvent(session, event as RawEvent, true)
+    }
+    session.replayTurn = undefined
+    this.finalizeRecoveredState(session)
+    try {
+      await this.persistSession(session)
+    } catch {
+      session.persistFailed = true
+      session.state = "unknown"
+      session.activeTurn = false
+    }
+    return { status: "ok", session }
+  }
+
+  private finalizeRecoveredState(session: SessionRecord): void {
+    const latest = session.submission === undefined ? undefined : session.submissions.get(session.submission)
+    if (!latest) {
+      session.state = "starting"
+      session.activeTurn = false
+      delete session.finishedAt
+      delete session.error
+      return
+    }
+    session.currentTurn = session.turns.get(latest.turnID) ?? session.currentTurn
+    if (latest.messageId !== undefined) session.messageId = latest.messageId
+    const terminal = latest.terminal
+    if (terminal && !session.foreignNewerActivity && !session.alreadyInUse) {
+      session.state = storedTerminalFor(terminal.state)
+      session.finishedAt = terminal.finishedAt
+      session.activeTurn = false
+      session.consumed = true
+      if (terminal.error === undefined) delete session.error
+      else session.error = terminal.error
+      if (session.currentTurn) {
+        session.currentTurn.terminal = true
+        session.currentTurn.finishedAt = terminal.finishedAt
+      }
+      return
+    }
+    session.state = "unknown"
+    session.activeTurn = false
+    delete session.finishedAt
+    delete session.error
+  }
+
+  private async attachByRef(ref: string): Promise<SessionRecord | undefined> {
+    const live = this.sessions.get(ref)
+    if (live) return live
+    const loaded = await this.loadStoredRecord(ref)
+    if (loaded.status !== "ok") return undefined
+    const attached = await this.attachRecord(loaded.record)
+    return attached.status === "ok" ? attached.session : undefined
+  }
+
+  async recoverSession(input: {
+    ref: SessionRef
+    metadata: Record<string, string>
+    parent?: SessionRef
+    workspace?: string
+  }): Promise<SessionRecoveryState> {
+    const loaded = await this.loadStoredRecord(input.ref)
+    if (loaded.status !== "ok") return "unknown"
+    if (!await this.recordMatchesInput(loaded.record, input)) return "unknown"
+    const attached = await this.attachRecord(loaded.record)
+    if (attached.status === "ok") return "created"
+    if (attached.status === "missing") {
+      return Object.keys(loaded.record.submissions).length === 0 ? "missing" : "unknown"
+    }
+    return "unknown"
   }
 
   private subscribe(session: SessionRecord): void {
@@ -531,13 +1223,52 @@ export class CopilotHarness implements HarnessAdapter {
     })
   }
 
+  private ensureTurn(session: SessionRecord, submission: string, at: number): TurnRecord {
+    const turnID = boundedRef(submission, "flowgraph:turn:")
+    const existing = session.turns.get(turnID)
+    if (existing) return existing
+    const turn: TurnRecord = {
+      turnID,
+      submission,
+      startedAt: at,
+      terminal: false,
+      usageReceipts: new Map(),
+      expectedCalls: new Set(),
+      audit: new Map(),
+      mutatingKeys: new Set(),
+    }
+    session.turns.set(turnID, turn)
+    while (session.turns.size > MAX_TURNS) {
+      const oldest = session.turns.keys().next().value
+      if (oldest === undefined) break
+      session.turns.delete(oldest)
+    }
+    return turn
+  }
+
+  private pruneSubmissions(session: SessionRecord): void {
+    while (session.submissions.size > MAX_SUBMISSIONS) {
+      const oldest = session.submissions.keys().next().value
+      if (oldest === undefined) break
+      if (oldest === session.submission) break
+      session.submissions.delete(oldest)
+    }
+  }
+
+  private startTurnIfNeeded(session: SessionRecord, at: number): TurnRecord | undefined {
+    if (session.currentTurn) return session.currentTurn
+    if (!session.submission) return undefined
+    return this.ensureTurn(session, session.submission, at)
+  }
+
   async submit(input: {
     session: SessionRef
     submission: string
     text: string
     metadata?: Record<string, string>
+    workspace?: string
   }): Promise<void> {
-    const session = this.sessions.get(input.session)
+    const session = await this.attachByRef(input.session)
     if (!session) {
       throw new Error("Copilot session is unknown; refusing to submit without a live native session")
     }
@@ -556,17 +1287,25 @@ export class CopilotHarness implements HarnessAdapter {
       await this.requireAuth()
     } catch (error) {
       session.activeTurn = false
-      session.admissions.set(input.submission, "not_admitted")
+      const at = Date.now()
+      session.submissions.set(input.submission, {
+        submission: input.submission,
+        turnID: boundedRef(input.submission, "flowgraph:turn:"),
+        state: "not_admitted",
+        startedAt: at,
+      })
+      this.pruneSubmissions(session)
+      await this.persistSession(session).catch(() => undefined)
       throw new Error(`Copilot prompt was not admitted: ${messageOf(error)}`)
     }
 
-    const currentTurn = session.currentTurn
-    if (currentTurn && !currentTurn.terminal) currentTurn.terminal = true
+    const at = Date.now()
+    if (session.currentTurn && !session.currentTurn.terminal) session.currentTurn.terminal = true
     const turnID = boundedRef(input.submission, "flowgraph:turn:")
     const turn: TurnRecord = {
       turnID,
       submission: input.submission,
-      startedAt: Date.now(),
+      startedAt: at,
       terminal: false,
       usageReceipts: new Map(),
       expectedCalls: new Set(),
@@ -574,6 +1313,11 @@ export class CopilotHarness implements HarnessAdapter {
       mutatingKeys: new Set(),
     }
     session.turns.set(turnID, turn)
+    while (session.turns.size > MAX_TURNS) {
+      const oldest = session.turns.keys().next().value
+      if (oldest === undefined) break
+      session.turns.delete(oldest)
+    }
     session.currentTurn = turn
     session.currentTurnMessageId = undefined
     session.submission = input.submission
@@ -581,103 +1325,253 @@ export class CopilotHarness implements HarnessAdapter {
     session.consumed = false
     session.cancelRequested = false
     session.abortObserved = false
-    session.finishedAt = undefined
-    session.error = undefined
-    session.uncertainSubmission = undefined
+    delete session.finishedAt
+    delete session.error
     session.state = "starting"
-    session.admissions.delete(input.submission)
+    const submissionRecord: StoredSubmission = {
+      submission: input.submission,
+      turnID,
+      state: "intent",
+      startedAt: at,
+      intentAt: at,
+    }
+    session.submissions.set(input.submission, submissionRecord)
+    this.pruneSubmissions(session)
+
+    // Persist intent strictly before the native send so a crash before this
+    // point provably never admitted the prompt.
+    try {
+      await this.persistSession(session)
+    } catch (error) {
+      submissionRecord.state = "unknown"
+      session.activeTurn = false
+      session.state = "unknown"
+      throw new Error(`Copilot prompt was not admitted: could not persist admission intent: ${messageOf(error)}`)
+    }
 
     let messageId: string
     try {
       messageId = await session.native.send({ prompt: input.text, clientTurnId: input.submission })
     } catch (error) {
-      if (session.admissions.get(input.submission) === "admitted") {
+      if (submissionRecord.state === "admitted") {
         if (!isTerminal(session.state)) session.activeTurn = true
         return
       }
-      session.uncertainSubmission = input.submission
+      if (typeof session.native.getEvents === "function") {
+        try {
+          const events = await session.native.getEvents()
+          const match = matchingUserMessage(
+            events as unknown[],
+            input.submission,
+            submissionRecord.messageId ?? session.messageId,
+          )
+          if (match) {
+            const matchMessageId = typeof match.data.messageId === "string" && match.data.messageId.length > 0
+              ? match.data.messageId
+              : undefined
+            submissionRecord.state = "admitted"
+            submissionRecord.admittedAt = eventTime(match.event)
+            if (matchMessageId !== undefined) {
+              submissionRecord.messageId = matchMessageId
+              session.messageId = matchMessageId
+              session.currentTurnMessageId = matchMessageId
+            }
+            session.consumed = true
+            if (session.state === "starting" || session.state === "unknown") session.state = "running"
+            session.activeTurn = true
+            await this.persistSession(session).catch(() => {
+              session.persistFailed = true
+              session.state = "unknown"
+              session.activeTurn = false
+            })
+            this.notifySession(session.ref)
+            return
+          }
+        } catch { /* Unconfirmed history remains unknown. */ }
+      }
+      submissionRecord.state = "unknown"
       session.activeTurn = false
       if (!isTerminal(session.state)) session.state = "unknown"
+      await this.persistSession(session).catch(() => undefined)
       this.notifySession(session.ref)
       throw new Error(`Copilot prompt admission could not be confirmed: ${messageOf(error)}`)
     }
     if (typeof messageId !== "string" || messageId.length === 0) {
-      session.uncertainSubmission = input.submission
+      submissionRecord.state = "unknown"
       session.activeTurn = false
       if (!isTerminal(session.state)) session.state = "unknown"
+      await this.persistSession(session).catch(() => undefined)
       this.notifySession(session.ref)
       throw new Error("Copilot SDK send() returned no admission message ID")
     }
     session.messageId = messageId
-    session.admissions.set(input.submission, "admitted")
-    if (session.uncertainSubmission === input.submission) session.uncertainSubmission = undefined
+    submissionRecord.state = "admitted"
+    submissionRecord.admittedAt = Date.now()
+    submissionRecord.messageId = messageId
     if (session.state === "starting") session.state = "running"
+    try {
+      await this.persistSession(session)
+    } catch (error) {
+      session.persistFailed = true
+      session.state = "unknown"
+      session.activeTurn = false
+      this.notifySession(session.ref)
+      throw new Error(`Copilot prompt admission could not be persisted: ${messageOf(error)}`)
+    }
     this.notifySession(session.ref)
   }
 
   async submissionState(ref: string, submission: string): Promise<SubmissionState> {
-    const session = this.sessions.get(ref)
-    if (!session) return "unknown"
-    const recorded = session.admissions.get(submission)
-    if (recorded) return recorded
-    if (session.submission === submission && session.messageId) return "admitted"
+    if (submission.length < 1 || submission.length > 128) return "unknown"
+    let session = this.sessions.get(ref)
+    if (!session) {
+      const loaded = await this.loadStoredRecord(ref)
+      if (loaded.status !== "ok") return "unknown"
+      const stored = loaded.record.submissions[submission]
+      if (stored?.state === "admitted") return "admitted"
+      if (stored?.state === "not_admitted") return "not_admitted"
+      const attached = await this.attachRecord(loaded.record)
+      if (attached.status !== "ok") return "unknown"
+      session = attached.session
+    }
+    const recorded = session.submissions.get(submission)
+    if (recorded?.state === "admitted") return "admitted"
+    if (recorded?.state === "not_admitted") return "not_admitted"
     if (session.activeTurn) return "unknown"
-    if (typeof session.native.getEvents === "function") {
-      try {
-        const events = await session.native.getEvents()
-        const found = events.some((raw) => {
-          const event = raw as unknown as RawEvent
-          if (event.type !== "user.message" || (event.agentId !== undefined && event.agentId.length > 0)) return false
-          const data = event.data ?? {}
-          return data.clientTurnId === submission || data.messageId === submission
-        })
-        if (found) return "admitted"
-        if (historyProvesAbsence(session, events)) return "not_admitted"
-      } catch {
-        return "unknown"
-      }
-    } else {
+    if (typeof session.native.getEvents !== "function") return "unknown"
+    let events: unknown[]
+    try {
+      events = (await session.native.getEvents()) as unknown[]
+    } catch {
       return "unknown"
     }
+    const match = matchingUserMessage(events, submission, recorded?.messageId ?? session.messageId)
+    if (match) {
+      if (recorded) {
+        recorded.state = "admitted"
+        recorded.admittedAt ??= eventTime(match.event)
+        if (typeof match.data.messageId === "string" && match.data.messageId.length > 0 && recorded.messageId === undefined) {
+          recorded.messageId = match.data.messageId
+        }
+        this.persistLater(session)
+        this.notifySession(session.ref)
+      }
+      return "admitted"
+    }
+    // A durable submission entry (intent/unknown) may still be in flight; an
+    // empty transcript after a restart never turns it into not_admitted.
+    if (recorded) return "unknown"
+    if (historyProvesAbsence(session, events)) return "not_admitted"
     return "unknown"
   }
 
   async pendingPermissions(ref: string): Promise<PendingPermissions> {
-    const session = this.sessions.get(ref)
-    if (!session || session.state === "unknown") return { state: "unknown" }
-    let rpcItems: PermissionRecord[] | undefined
+    const session = await this.attachByRef(ref)
+    if (!session) return { state: "unknown" }
     const permissionsRpc = (session.native as unknown as {
       rpc?: { permissions?: { pendingRequests?: () => Promise<{ items?: Array<{ requestId?: string; request?: Record<string, any> }> }> } }
     }).rpc?.permissions?.pendingRequests
-    if (typeof permissionsRpc !== "function") {
-      return session.pendingPermissions.size > 0
-        ? { state: "pending", items: [...session.pendingPermissions.values()].slice(0, 50) }
-        : { state: "unknown" }
-    }
+    const localItems = () => session.pendingPermissions.size > 0
+      ? { state: "pending" as const, items: [...session.pendingPermissions.values()].slice(0, 50) }
+      : { state: "unknown" as const }
+    if (typeof permissionsRpc !== "function") return localItems()
+    let rpcItems: Array<{ nativeId: string; request: Record<string, any>; summary: PermissionRecord }>
     try {
-      const result = await permissionsRpc()
-      if (!result || !Array.isArray(result.items)) return { state: "unknown" }
-      rpcItems = result.items.map((item) =>
-        summarizePermission(
-          typeof item.requestId === "string" && item.requestId ? item.requestId : "permission",
-          item.request && typeof item.request === "object" ? item.request : {},
-        ))
+      const result = await permissionsRpc.call(
+        (session.native as unknown as { rpc: { permissions: unknown } }).rpc.permissions,
+      )
+      if (!result || !Array.isArray(result.items)) return localItems()
+      rpcItems = result.items.map((item) => {
+        const nativeId = typeof item.requestId === "string" && item.requestId ? item.requestId : "permission"
+        const request = item.request && typeof item.request === "object" ? item.request : {}
+        const summary = summarizePermission(nativeId, request)
+        session.pendingRequestDetails.set(nativeId, { summary, request })
+        return { nativeId, request, summary }
+      })
     } catch {
-      return session.pendingPermissions.size > 0
-        ? { state: "pending", items: [...session.pendingPermissions.values()].slice(0, 50) }
-        : { state: "unknown" }
+      return localItems()
     }
     const combined = new Map<string, PermissionRecord>()
-    for (const item of rpcItems) combined.set(item.requestID, item)
-    for (const [id, item] of session.pendingPermissions) {
-      if (!combined.has(id) && !combined.has(item.requestID)) combined.set(id, item)
+    for (const item of rpcItems) combined.set(item.summary.requestID, item.summary)
+    for (const item of session.pendingPermissions.values()) {
+      if (!combined.has(item.requestID)) combined.set(item.requestID, item)
     }
     if (combined.size === 0) return { state: "none" }
     return { state: "pending", items: [...combined.values()].slice(0, 50) }
   }
 
+  async resolvePermission(
+    ref: string,
+    requestID: string,
+    decision: CopilotPermissionResolution,
+    feedback?: string,
+  ): Promise<boolean> {
+    if (decision !== "approve-once" && decision !== "reject") return false
+    if (typeof requestID !== "string" || requestID.length < 1 || requestID.length > 256) return false
+    const session = await this.attachByRef(ref)
+    if (!session) return false
+    const permissionsRpc = (session.native as unknown as {
+      rpc?: {
+        permissions?: {
+          pendingRequests?: () => Promise<{ items?: Array<{ requestId?: string; request?: Record<string, any> }> }>
+          handlePendingPermissionRequest?: (params: {
+            requestId: string
+            result: PermissionRequestResult
+          }) => Promise<{ success?: boolean } | undefined>
+        }
+      }
+    }).rpc?.permissions
+    if (typeof permissionsRpc?.handlePendingPermissionRequest !== "function") return false
+    let nativeId = [...session.pendingRequestDetails.values()].find((item) => item.summary.requestID === requestID)
+      ? [...session.pendingRequestDetails.entries()].find(([, item]) => item.summary.requestID === requestID)?.[0]
+      : undefined
+    if (nativeId === undefined && session.pendingRequestDetails.has(requestID)) nativeId = requestID
+    if (nativeId === undefined && session.pendingPermissions.has(requestID)) nativeId = requestID
+    let requestDetail = nativeId === undefined ? undefined : session.pendingRequestDetails.get(nativeId)?.request
+    if (nativeId === undefined && typeof permissionsRpc.pendingRequests === "function") {
+      try {
+        const listed = await permissionsRpc.pendingRequests.call(permissionsRpc)
+        const item = listed?.items?.find((entry) => {
+          const id = typeof entry.requestId === "string" && entry.requestId ? entry.requestId : "permission"
+          return id === requestID || boundedRef(id, "flowgraph:permission:") === requestID
+        })
+        if (item) {
+          nativeId = typeof item.requestId === "string" && item.requestId ? item.requestId : "permission"
+          requestDetail = item.request && typeof item.request === "object" ? item.request : {}
+          session.pendingRequestDetails.set(nativeId, {
+            summary: summarizePermission(nativeId, requestDetail),
+            request: requestDetail,
+          })
+        }
+      } catch {
+        return false
+      }
+    }
+    if (nativeId === undefined) return false
+    if (requestDetail && isElevatedPermissionRequest(requestDetail)) {
+      decision = "reject"
+      feedback = "Managed approval and sandbox escalation requests cannot be approved by a host decision."
+    }
+    const result: PermissionRequestResult = decision === "approve-once"
+      ? { kind: "approve-once" }
+      : { kind: "reject", feedback: (feedback ?? "The host denied this permission request.").slice(0, 500) }
+    try {
+      const applied = await permissionsRpc.handlePendingPermissionRequest.call(permissionsRpc, {
+        requestId: nativeId,
+        result,
+      })
+      if (applied?.success !== true) return false
+      session.pendingPermissions.delete(nativeId)
+      session.pendingRequestDetails.delete(nativeId)
+      this.notifySession(session.ref)
+      return true
+    } catch {
+      return false
+    }
+  }
+
   async cancel(ref: string): Promise<boolean> {
-    const session = this.sessions.get(ref)
+    const session = await this.attachByRef(ref)
     if (!session) return false
     if (isTerminal(session.state) || session.state === "unknown") return false
     if (!session.activeTurn) return false
@@ -693,15 +1587,18 @@ export class CopilotHarness implements HarnessAdapter {
   }
 
   async inspect(ref: string): Promise<ExecutionSnapshot> {
-    const session = this.sessions.get(ref)
+    const session = await this.attachByRef(ref)
     if (!session) {
       return { sessionRef: ref, state: "unknown", backgroundWork: { state: "unknown" } }
     }
+    await this.flush(session)
+    await this.captureUsageMetrics(session)
+    const state = session.state
     const accounting = this.accountingSnapshot(session)
     return {
       sessionRef: ref,
-      state: session.state,
-      ...(isTerminal(session.state) && session.finishedAt !== undefined ? { finishedAt: session.finishedAt } : {}),
+      state,
+      ...(isTerminal(state) && session.finishedAt !== undefined ? { finishedAt: session.finishedAt } : {}),
       ...(accounting.usage === undefined ? {} : { usage: accounting.usage }),
       ...(accounting.audit === undefined ? {} : { audit: accounting.audit }),
       ...(accounting.turns.length === 0 ? {} : { turnAccounting: accounting.turns }),
@@ -710,12 +1607,72 @@ export class CopilotHarness implements HarnessAdapter {
     }
   }
 
+  private async captureUsageMetrics(session: SessionRecord): Promise<void> {
+    const turn = session.currentTurn
+    if (!turn || !turn.terminal || turn.usageReceipts.size > 0 || session.turns.size !== 1) return
+    const usageRpc = (session.native as unknown as {
+      rpc?: { usage?: { getMetrics?: () => Promise<unknown> } }
+    }).rpc?.usage
+    if (typeof usageRpc?.getMetrics !== "function") return
+    let result: {
+      modelMetrics?: Record<string, { usage?: Record<string, unknown> } | undefined>
+    } | undefined
+    try {
+      result = await usageRpc.getMetrics.call(usageRpc) as typeof result
+    } catch {
+      return
+    }
+    if (!result || !result.modelMetrics || typeof result.modelMetrics !== "object") return
+    let input = 0
+    let output = 0
+    let reasoning = 0
+    let cacheRead = 0
+    let cacheWrite = 0
+    let observed = false
+    for (const metric of Object.values(result.modelMetrics)) {
+      const usage = metric?.usage
+      if (!usage) continue
+      const values = [
+        finiteNumber(usage.inputTokens),
+        finiteNumber(usage.outputTokens),
+        finiteNumber(usage.reasoningTokens) ?? 0,
+        finiteNumber(usage.cacheReadTokens),
+        finiteNumber(usage.cacheWriteTokens),
+      ]
+      if (values[0] === undefined || values[1] === undefined || values[3] === undefined || values[4] === undefined) continue
+      input += values[0]
+      output += values[1]
+      reasoning += values[2]!
+      cacheRead += values[3]
+      cacheWrite += values[4]
+      observed = true
+    }
+    if (!observed) return
+    const receipt: UsageReceipt = {
+      usage: {
+        input,
+        output,
+        reasoning,
+        cacheRead,
+        cacheWrite,
+        costUSD: 0,
+        estimated: true,
+        enforced: false,
+        source: "provider_reported",
+        complete: true,
+      },
+      complete: true,
+    }
+    turn.usageReceipts.set("session-metrics", receipt)
+    this.persistLater(session)
+  }
+
   private accountingSnapshot(session: SessionRecord): {
     usage?: UsageEstimate
     audit?: ToolAudit
     turns: TurnAccounting[]
   } {
-    const records = [...session.turns.values()].slice(-8)
+    const records = [...session.turns.values()].slice(-MAX_TURNS)
     if (records.length === 0) return { turns: [] }
     const turns: TurnAccounting[] = []
     let aggregateUsage: UsageEstimate | undefined
@@ -768,81 +1725,175 @@ export class CopilotHarness implements HarnessAdapter {
 
   private turnAudit(record: TurnRecord): ToolAudit {
     const entries = [...record.audit.values()]
-    const retained = entries.slice(-200)
+    const retained = entries.slice(-MAX_AUDIT_ENTRIES)
     return {
       toolCalls: retained,
       mutatingToolCalls: record.mutatingKeys.size,
     }
   }
 
-  private startTurnIfNeeded(session: SessionRecord, at: number): TurnRecord | undefined {
-    if (session.currentTurn) return session.currentTurn
-    if (!session.submission) return undefined
-    const turnID = boundedRef(session.submission, "flowgraph:turn:")
-    const turn: TurnRecord = {
-      turnID,
-      submission: session.submission,
-      startedAt: at,
-      terminal: false,
-      usageReceipts: new Map(),
-      expectedCalls: new Set(),
-      audit: new Map(),
-      mutatingKeys: new Set(),
-    }
-    session.turns.set(turnID, turn)
-    session.currentTurn = turn
-    return turn
+  private currentSubmissionRecord(session: SessionRecord): StoredSubmission | undefined {
+    if (session.submission === undefined) return undefined
+    return session.submissions.get(session.submission)
   }
 
-  private handleEvent(session: SessionRecord, event: RawEvent): void {
+  private findSubmissionForMessage(
+    session: SessionRecord,
+    clientTurnId: string | undefined,
+    messageId: string | undefined,
+  ): StoredSubmission | undefined {
+    if (clientTurnId !== undefined) {
+      const direct = session.submissions.get(clientTurnId)
+      if (direct) return direct
+    }
+    if (messageId !== undefined) {
+      for (const record of session.submissions.values()) {
+        if (record.messageId === messageId || record.submission === messageId) return record
+      }
+    }
+    return undefined
+  }
+
+  private setTerminal(
+    session: SessionRecord,
+    submission: string,
+    state: StoredTerminalState,
+    at: number,
+    options: { eventId?: string; aborted?: boolean; error?: StoredError } = {},
+  ): void {
+    const record = session.submissions.get(submission)
+    if (!record) return
+    record.terminal = {
+      state,
+      finishedAt: at,
+      ...(options.eventId === undefined ? {} : { eventId: options.eventId }),
+      ...(options.aborted === undefined ? {} : { aborted: options.aborted }),
+      ...(options.error === undefined ? {} : { error: options.error }),
+    }
+    const turn = session.turns.get(record.turnID)
+    if (turn) {
+      turn.terminal = true
+      turn.finishedAt = at
+    }
+  }
+
+  private handleEvent(session: SessionRecord, event: RawEvent, replay = false): void {
     const type = event.type
     if (!type) return
+    const eventId = typeof event.id === "string" && event.id.length > 0 ? event.id : undefined
+    if (eventId !== undefined) {
+      if (session.seenEvents.has(eventId)) return
+      session.seenEvents.add(eventId)
+      if (session.seenEvents.size > MAX_SEEN_EVENTS) {
+        const first = session.seenEvents.values().next().value
+        if (first !== undefined) session.seenEvents.delete(first)
+      }
+    }
     const root = event.agentId === undefined || event.agentId.length === 0
     const data = event.data ?? {}
     const at = eventTime(event)
     let changed = true
     switch (type) {
+      case "session.resume": {
+        if (replay && data.alreadyInUse === true) session.alreadyInUse = true
+        changed = false
+        break
+      }
       case "user.message": {
-        if (!root) break
+        if (!root) { changed = false; break }
         const clientTurnId = typeof data.clientTurnId === "string" ? data.clientTurnId : undefined
-        const messageId = typeof data.messageId === "string" ? data.messageId : undefined
-        if (clientTurnId !== undefined) session.admissions.set(clientTurnId, "admitted")
+        const messageId = typeof data.messageId === "string" && data.messageId.length > 0 ? data.messageId : undefined
+        if (replay) {
+          const record = this.findSubmissionForMessage(session, clientTurnId, messageId)
+          if (!record) {
+            const latest = this.currentSubmissionRecord(session)
+            if (latest) {
+              const latestTerminalAt = latest.terminal?.finishedAt ?? latest.startedAt
+              if (latestTerminalAt !== undefined && at > latestTerminalAt) session.foreignNewerActivity = true
+            }
+            changed = false
+            break
+          }
+          if (record.state === "intent" || record.state === "unknown") {
+            record.state = "admitted"
+            record.admittedAt ??= at
+          }
+          if (messageId !== undefined && record.messageId === undefined) record.messageId = messageId
+          const turn = this.ensureTurn(session, record.submission, record.startedAt ?? at)
+          session.replayTurn = turn
+          if (record.submission === session.submission) {
+            session.consumed = true
+            if (messageId !== undefined) {
+              session.currentTurnMessageId = messageId
+              session.messageId ??= messageId
+            }
+          } else if (record.startedAt !== undefined) {
+            const latest = this.currentSubmissionRecord(session)
+            if (latest?.startedAt !== undefined && record.startedAt > latest.startedAt) session.foreignNewerActivity = true
+          }
+          break
+        }
+        if (clientTurnId !== undefined) {
+          const recorded = session.submissions.get(clientTurnId)
+          if (recorded) {
+            if (recorded.state === "intent" || recorded.state === "unknown") {
+              recorded.state = "admitted"
+              recorded.admittedAt ??= at
+            }
+            if (messageId !== undefined && recorded.messageId === undefined) recorded.messageId = messageId
+          }
+        }
         const matches = session.submission !== undefined &&
-          (clientTurnId === session.submission || (messageId !== undefined && messageId === session.messageId))
+          (clientTurnId === session.submission || (messageId !== undefined && (messageId === session.messageId || messageId === session.currentTurnMessageId)))
         if (matches) {
           session.consumed = true
           if (messageId !== undefined) {
             session.currentTurnMessageId = messageId
             if (session.messageId === undefined) session.messageId = messageId
           }
-          session.admissions.set(session.submission!, "admitted")
-          if (session.uncertainSubmission === session.submission) session.uncertainSubmission = undefined
+          const recorded = session.submissions.get(session.submission!)
+          if (recorded) {
+            recorded.state = "admitted"
+            recorded.admittedAt ??= at
+            if (messageId !== undefined && recorded.messageId === undefined) recorded.messageId = messageId
+          }
           if (session.state === "starting") session.state = "running"
           if (!isTerminal(session.state)) session.activeTurn = true
           this.startTurnIfNeeded(session, at)
+        } else if (clientTurnId !== undefined && !session.submissions.has(clientTurnId)) {
+          changed = false
         }
         break
       }
       case "assistant.message": {
-        const turn = this.startTurnIfNeeded(session, at)
+        if (!replay && data.originatingMessageId !== undefined && session.messageId !== undefined &&
+            data.originatingMessageId !== session.messageId) {
+          changed = false
+          break
+        }
+        const turn = replay ? session.replayTurn : this.startTurnIfNeeded(session, at)
+        if (!turn) { changed = false; break }
         const apiCallId = typeof data.apiCallId === "string" && data.apiCallId ? data.apiCallId : undefined
-        if (turn && apiCallId !== undefined) turn.expectedCalls.add(apiCallId)
+        if (apiCallId !== undefined) turn.expectedCalls.add(apiCallId)
         break
       }
       case "assistant.usage": {
-        const turn = this.startTurnIfNeeded(session, at)
-        if (!turn) break
+        const turn = replay ? session.replayTurn : this.startTurnIfNeeded(session, at)
+        if (!turn) { changed = false; break }
         const input = finiteNumber(data.inputTokens)
         const output = finiteNumber(data.outputTokens)
         const reasoning = finiteNumber(data.reasoningTokens)
         const cacheRead = finiteNumber(data.cacheReadTokens)
         const cacheWrite = finiteNumber(data.cacheWriteTokens)
         if (input === undefined && output === undefined && reasoning === undefined && cacheRead === undefined && cacheWrite === undefined) {
+          changed = false
           break
         }
         const complete = input !== undefined && output !== undefined
         const apiCallId = typeof data.apiCallId === "string" && data.apiCallId ? data.apiCallId : undefined
-        const key = (typeof data.accounting?.usageId === "string" && data.accounting.usageId) || apiCallId || event.id || `${turn.turnID}:usage:${turn.usageReceipts.size}`
+        const usageId = typeof data.accounting?.usageId === "string" && data.accounting.usageId ? data.accounting.usageId : undefined
+        const contentKey = `content:${sha256(JSON.stringify(stableSort({ agentId: event.agentId ?? "", timestamp: event.timestamp ?? "", data })))}`
+        const key = usageId || apiCallId || (eventId === undefined ? contentKey : `event:${eventId}`)
         const incoming: UsageEstimate = {
           input: input ?? 0,
           output: output ?? 0,
@@ -868,16 +1919,16 @@ export class CopilotHarness implements HarnessAdapter {
       case "assistant.turn_end":
       case "assistant.idle":
       case "session.start":
-      case "session.resume":
       case "tool.execution_partial_result":
       case "tool.execution_progress":
       case "tool.shell_output":
+        changed = false
         break
       case "tool.execution_start": {
         const toolCallId = typeof data.toolCallId === "string" && data.toolCallId ? data.toolCallId : undefined
-        if (!toolCallId) break
-        const turn = this.startTurnIfNeeded(session, at)
-        if (!turn) break
+        if (!toolCallId) { changed = false; break }
+        const turn = replay ? session.replayTurn : this.startTurnIfNeeded(session, at)
+        if (!turn) { changed = false; break }
         const key = `${event.agentId ?? ""}:${toolCallId}`
         const name = textField(data.toolName) ?? "tool"
         const mutating = toolMutating(name, data.readOnly, undefined)
@@ -894,9 +1945,9 @@ export class CopilotHarness implements HarnessAdapter {
       }
       case "tool.execution_complete": {
         const toolCallId = typeof data.toolCallId === "string" && data.toolCallId ? data.toolCallId : undefined
-        if (!toolCallId) break
-        const turn = this.startTurnIfNeeded(session, at)
-        if (!turn) break
+        if (!toolCallId) { changed = false; break }
+        const turn = replay ? session.replayTurn : this.startTurnIfNeeded(session, at)
+        if (!turn) { changed = false; break }
         const key = `${event.agentId ?? ""}:${toolCallId}`
         const existing = turn.audit.get(key)
         const name = existing?.name ?? textField(data.toolName) ?? "tool"
@@ -913,39 +1964,53 @@ export class CopilotHarness implements HarnessAdapter {
         break
       }
       case "permission.requested": {
-        if (data.resolvedByHook === true) break
+        if (data.resolvedByHook === true) { changed = false; break }
         const requestId = typeof data.requestId === "string" && data.requestId ? data.requestId : undefined
-        if (!requestId) break
+        if (!requestId) { changed = false; break }
         const request = data.promptRequest && typeof data.promptRequest === "object"
           ? data.promptRequest as Record<string, any>
           : data.permissionRequest && typeof data.permissionRequest === "object"
             ? data.permissionRequest as Record<string, any>
             : {}
-        session.pendingPermissions.set(requestId, summarizePermission(requestId, request))
+        const summary = summarizePermission(requestId, request)
+        session.pendingPermissions.set(requestId, summary)
+        session.pendingRequestDetails.set(requestId, { summary, request })
         break
       }
       case "permission.completed": {
-        if (typeof data.requestId === "string" && data.requestId) session.pendingPermissions.delete(data.requestId)
+        const requestId = typeof data.requestId === "string" && data.requestId ? data.requestId : undefined
+        if (requestId === undefined) { changed = false; break }
+        session.pendingPermissions.delete(requestId)
+        session.pendingRequestDetails.delete(requestId)
         break
       }
       case "session.idle": {
-        if (!root) { changed = false; break }
-        if (isTerminal(session.state)) break
+        if (replay || !root) { changed = false; break }
+        if (isTerminal(session.state)) { changed = false; break }
         if (!session.submission) {
           session.state = "unknown"
           session.activeTurn = false
           break
         }
-        const admitted = session.admissions.get(session.submission) === "admitted"
+        const current = this.currentSubmissionRecord(session)
+        if (session.currentTurn && at < session.currentTurn.startedAt) {
+          changed = false
+          break
+        }
+        const admitted = current?.state === "admitted"
         if (data.aborted === true) {
           if (!admitted && !session.consumed) {
             session.state = "unknown"
           } else {
             session.state = session.cancelRequested || session.abortObserved ? "cancelled" : "interrupted"
+            session.finishedAt = at
+            session.activeTurn = false
+            this.finishCurrentTurn(session, at)
+            this.setTerminal(session, session.submission, session.state, at, {
+              ...(eventId === undefined ? {} : { eventId }),
+              aborted: true,
+            })
           }
-          session.finishedAt = at
-          session.activeTurn = false
-          this.finishCurrentTurn(session, at)
           break
         }
         if (!admitted || !session.consumed) {
@@ -957,18 +2022,40 @@ export class CopilotHarness implements HarnessAdapter {
         session.finishedAt = at
         session.activeTurn = false
         this.finishCurrentTurn(session, at)
+        this.setTerminal(session, session.submission, "succeeded", at, eventId === undefined ? {} : { eventId })
         break
       }
       case "abort": {
-        if (!root) break
+        if (replay || !root) { changed = false; break }
         session.abortObserved = true
         break
       }
       case "session.error": {
-        if (!root) break
-        if (isTerminal(session.state)) break
-        const originating = typeof data.originatingMessageId === "string" ? data.originatingMessageId : undefined
-        if (originating !== undefined && session.messageId !== undefined && originating !== session.messageId) break
+        if (!root) { changed = false; break }
+        const current = this.currentSubmissionRecord(session)
+        if (replay) {
+          if (!current || current.terminal) { changed = false; break }
+          const originating = typeof data.originatingMessageId === "string" ? data.originatingMessageId : undefined
+          if (originating !== undefined && (current.messageId === undefined || originating !== current.messageId)) {
+            changed = false
+            break
+          }
+          if (originating === undefined && current.startedAt !== undefined && at < current.startedAt) {
+            changed = false
+            break
+          }
+        } else {
+          if (isTerminal(session.state)) { changed = false; break }
+          const originating = typeof data.originatingMessageId === "string" ? data.originatingMessageId : undefined
+          if (originating !== undefined && session.messageId !== undefined && originating !== session.messageId) {
+            changed = false
+            break
+          }
+          if (session.currentTurn && at < session.currentTurn.startedAt) {
+            changed = false
+            break
+          }
+        }
         const errorType = textField(data.errorType) ?? "copilot_error"
         const errorCode = textField(data.errorCode)
         const base = textField(data.message) ?? "Copilot execution failed"
@@ -977,38 +2064,76 @@ export class CopilotHarness implements HarnessAdapter {
           .join(", ")
         const retryAfterMs = finiteNumber(data.retryAfterMs) ??
           (finiteNumber(data.retryAfterSeconds) === undefined ? undefined : Math.ceil(finiteNumber(data.retryAfterSeconds)! * 1_000))
-        session.error = {
+        const error: StoredError = {
           message: (suffix ? `${base} [${suffix}]` : base).slice(0, 1_000),
           type: errorType.slice(0, 120),
           ...(retryAfterMs === undefined ? {} : { retryAfterMs }),
         }
+        session.error = error
         session.state = "failed"
         session.finishedAt = at
         session.activeTurn = false
         this.finishCurrentTurn(session, at)
+        if (session.submission !== undefined) {
+          this.setTerminal(session, session.submission, "failed", at, {
+            ...(eventId === undefined ? {} : { eventId }),
+            error,
+          })
+        }
         break
       }
       case "session.shutdown": {
         if (!root) { changed = false; break }
-        if (isTerminal(session.state)) break
-        if (session.state === "starting" || session.state === "running") {
-          if (data.shutdownType === "error") {
-            const reason = textField(data.errorReason) ?? "Copilot session shut down with an error"
-            session.error = { message: reason.slice(0, 1_000), type: "copilot_shutdown" }
-            session.state = "failed"
-          } else {
-            session.state = "unknown"
-          }
+        const current = this.currentSubmissionRecord(session)
+        if (replay) {
+          if (!current || current.terminal) { changed = false; break }
+          if (current.startedAt !== undefined && at < current.startedAt) { changed = false; break }
+          if (data.shutdownType !== "error") { changed = false; break }
+          const reason = textField(data.errorReason) ?? "Copilot session shut down with an error"
+          const error: StoredError = { message: reason.slice(0, 1_000), type: "copilot_shutdown" }
+          session.error = error
+          session.state = "failed"
           session.finishedAt = at
           session.activeTurn = false
           this.finishCurrentTurn(session, at)
+          this.setTerminal(session, current.submission, "failed", at, {
+            ...(eventId === undefined ? {} : { eventId }),
+            error,
+          })
+          break
+        }
+        if (isTerminal(session.state)) { changed = false; break }
+        if (session.state === "starting" || session.state === "running") {
+          if (data.shutdownType === "error") {
+            const reason = textField(data.errorReason) ?? "Copilot session shut down with an error"
+            const error: StoredError = { message: reason.slice(0, 1_000), type: "copilot_shutdown" }
+            session.error = error
+            session.state = "failed"
+            this.finishCurrentTurn(session, at)
+            if (session.submission !== undefined) {
+              this.setTerminal(session, session.submission, "failed", at, {
+                ...(eventId === undefined ? {} : { eventId }),
+                error,
+              })
+            }
+          } else {
+            session.state = "unknown"
+            this.finishCurrentTurn(session, at)
+          }
+          session.finishedAt = at
+          session.activeTurn = false
+        } else {
+          changed = false
         }
         break
       }
       default:
         changed = false
     }
-    if (changed) this.notifySession(session.ref)
+    if (changed && !replay) {
+      this.persistLater(session)
+      this.notifySession(session.ref)
+    }
   }
 
   private finishCurrentTurn(session: SessionRecord, at: number): void {
@@ -1024,6 +2149,7 @@ export class CopilotHarness implements HarnessAdapter {
     for (const session of this.sessions.values()) {
       try { session.unsubscribe?.() } catch { /* best effort */ }
     }
+    await Promise.all([...this.sessions.values()].map((session) => this.flush(session)))
     const state = await this.clientState?.catch(() => undefined)
     if (!state) return
     try {
@@ -1045,7 +2171,9 @@ export class CopilotHarness implements HarnessAdapter {
 }
 
 function historyProvesAbsence(session: SessionRecord, events: unknown[]): boolean {
-  if (session.activeTurn || session.uncertainSubmission !== undefined) return false
+  if (session.activeTurn) return false
+  const current = session.submission === undefined ? undefined : session.submissions.get(session.submission)
+  if (current?.state === "intent" || current?.state === "unknown") return false
   return events.every((raw) => {
     const event = raw as RawEvent
     return event.type !== "user.message"

@@ -75,7 +75,10 @@ The opt-in authenticated Copilot smoke test uses the existing Copilot
 sign-in, copies the checked-in `examples/copilot` fixture into a disposable
 project, runs the developer/reviewer workflow with rework, parallel branches,
 and human sign-off, verifies the developer's file edit and reviewer outcome,
-and checks a denied write is not performed. It is not part of default CI:
+checks a denied write is not performed, and exercises direct-harness restart
+after a terminal turn (no resubmission) and live cancellation confirmation
+(terminal cancelled/interrupted, background work still unknown). It is not part
+of default CI:
 
 ```bash
 COPILOT_SMOKE=1 bun x vitest run test/smoke/copilot-smoke.test.ts
@@ -99,6 +102,16 @@ rework cycles. The record is in
 [`verification/copilot-sdk-smoke-2026-12-15.json`](verification/copilot-sdk-smoke-2026-12-15.json).
 Smoke is opt-in, lives outside `test/integration` so the pinned OpenCode gate
 stays eleven tests, and is not run in default CI.
+
+**Copilot durable recovery smoke (2026-12-15, issue #29):** the same
+authenticated command above passed 4 tests (`--disableConsoleIntercept`):
+the developer/reviewer fixture completed again (`run_00mxokocjp_48d56532ae54`),
+the default-deny denied-write CLI path still failed without creating the file,
+a direct harness restarted after a terminal turn with the same `finishedAt` and
+one stored submission entry, and a live turn was cancelled only after
+`inspect()` confirmed terminal `cancelled`/`interrupted` while background work
+remained `unknown`. The record is in
+[`verification/copilot-durable-smoke-2026-12-15.json`](verification/copilot-durable-smoke-2026-12-15.json).
 
 The optional real OpenCode plugin-loading/RPC smoke test:
 

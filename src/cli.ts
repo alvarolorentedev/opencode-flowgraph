@@ -402,18 +402,20 @@ async function openRuntime(context: Context): Promise<FlowgraphRuntime> {
         "or --adapter-module <path> exporting createHarnessAdapter(context). Inspection commands work without an adapter.",
     )
   }
+  const storage = new FileSystemStoragePort({ directory: context.stateDir })
   if (context.flags.harness === "copilot") {
     const { CopilotHarness } = await import("./adapters/copilot/harness.js")
     const policy = context.flags.copilotPermissionPolicy === "workspace" ? "workspace" : "deny"
     return createFlowgraphRuntime({
       project: context.project,
-      storage: new FileSystemStoragePort({ directory: context.stateDir }),
+      storage,
       ...(context.flags.workflowDir === undefined ? {} : { workflowRoot: context.flags.workflowDir }),
       harness: (deps) => new CopilotHarness({
         project: context.project.canonical,
         permissionPolicy: policy,
         intake: deps.intake,
         invocations: deps.invocations,
+        storage: deps.storage,
       }),
       options: { recoverOnStart: false, pollIntervalMs: POLL_MS },
     })
@@ -422,7 +424,7 @@ async function openRuntime(context: Context): Promise<FlowgraphRuntime> {
   if (modulePath === undefined) throw new AdapterError("No execution adapter configured")
   return createFlowgraphRuntime({
     project: context.project,
-    storage: new FileSystemStoragePort({ directory: context.stateDir }),
+    storage,
     ...(context.flags.workflowDir === undefined ? {} : { workflowRoot: context.flags.workflowDir }),
     harness: (deps) => loadHarnessAdapter(modulePath, context.cwd, deps),
     options: { recoverOnStart: false, pollIntervalMs: POLL_MS },
