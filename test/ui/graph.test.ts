@@ -348,6 +348,11 @@ describe("renderRunGraphDiagram", () => {
     expect(textWidth("审查")).toBe(4)
     expect(textWidth("✓")).toBe(1)
     expect(textWidth("e\u0301")).toBe(1)
+    expect(textWidth("a\u0300\u0301")).toBe(1)
+    expect(textWidth("👨‍👩‍👧‍👦")).toBe(2)
+    expect(textWidth("🇺🇸")).toBe(2)
+    expect(textWidth("a\u200bb")).toBe(2)
+    expect(textWidth("\u0001\u007f")).toBe(0)
   })
 
   it("renders wide labels without overflowing the reported width", () => {

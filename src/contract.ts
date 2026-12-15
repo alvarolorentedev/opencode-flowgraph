@@ -8,6 +8,7 @@ import {
   BlockerSchema,
   FailureInfoSchema,
   MAX_RUN_PERMISSIONS,
+  MemoryContextIDSchema,
   PermissionSummarySchema,
   RunDetailSchema,
   RunHarnessSchema,
@@ -179,6 +180,7 @@ export const StartRunInputSchema = z
     workflowID: WorkflowIdSchema,
     objective: z.string().min(1),
     requestID: z.string().min(1).max(128),
+    memoryContextID: MemoryContextIDSchema.optional(),
   })
   .strict()
 export const StartRunOutputSchema = z

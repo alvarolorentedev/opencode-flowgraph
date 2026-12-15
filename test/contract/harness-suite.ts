@@ -421,10 +421,8 @@ nodes:
       await waitFor(async () => (await harness.inspect(session.ref)).state === "succeeded")
       await store.mutateRun("prj_1", run.runID, null, (draft) => {
         draft.runSessionID = scope?.ref ?? null
-        draft.currentNode = "a"
-        draft.nextNode = "a"
         draft.stepCount = 1
-        draft.activeStep = {
+        draft.execution!.branches[0]!.active = {
           stepID, stepIndex: 1, attempt: 1, nodeID: "a", agentID: "developer",
           sessionID: session.ref, promptMessageID: "msg_1", phase: "prompted",
           startedAt: 1_000, promptedAt: 1_000, resultAttempts: 0,
@@ -455,10 +453,8 @@ nodes:
       await waitFor(async () => (await harness.inspect(session.ref)).state === "unknown")
       const stepID = "step_000001_a001"
       await store.mutateRun("prj_1", run.runID, null, (draft) => {
-        draft.currentNode = "a"
-        draft.nextNode = "a"
         draft.stepCount = 1
-        draft.activeStep = {
+        draft.execution!.branches[0]!.active = {
           stepID, stepIndex: 1, attempt: 1, nodeID: "a", agentID: "developer",
           sessionID: session.ref, promptMessageID: "msg_1", phase: "prompted",
           startedAt: 1_000, promptedAt: 1_000, resultAttempts: 0,
@@ -481,10 +477,8 @@ nodes:
       const session = await harness.createSession({ agentRef: "developer", title: "a", metadata: {} })
       const stepID = "step_000001_a001"
       await store.mutateRun("prj_1", run.runID, null, (draft) => {
-        draft.currentNode = "a"
-        draft.nextNode = "a"
         draft.stepCount = 1
-        draft.activeStep = {
+        draft.execution!.branches[0]!.active = {
           stepID, stepIndex: 1, attempt: 1, nodeID: "a", agentID: "developer",
           sessionID: session.ref, promptMessageID: "msg_unproven", phase: "session_created",
           startedAt: 1_000, resultAttempts: 0,
@@ -521,10 +515,8 @@ nodes:
       const session = await harness.createSession({ agentRef: "developer", title: "a", metadata: {} })
       const stepID = "step_000001_a001"
       await store.mutateRun("prj_1", run.runID, null, (draft) => {
-        draft.currentNode = "a"
-        draft.nextNode = "a"
         draft.stepCount = 1
-        draft.activeStep = {
+        draft.execution!.branches[0]!.active = {
           stepID, stepIndex: 1, attempt: 1, nodeID: "a", agentID: "developer",
           sessionID: session.ref, promptMessageID: "msg_unproven", phase: "session_created",
           startedAt: 1_000, resultAttempts: 0,
@@ -549,10 +541,8 @@ nodes:
       }))
       const session = await harness.createSession({ agentRef: "developer", title: "a", metadata: {} })
       await store.mutateRun("prj_1", run.runID, null, (draft) => {
-        draft.currentNode = "a"
-        draft.nextNode = "a"
         draft.stepCount = 1
-        draft.activeStep = {
+        draft.execution!.branches[0]!.active = {
           stepID: "step_000001_a001", stepIndex: 1, attempt: 1, nodeID: "a", agentID: "developer",
           sessionID: session.ref, promptMessageID: "msg_unproven", phase: "prompting",
           startedAt: 1_000, resultAttempts: 0,

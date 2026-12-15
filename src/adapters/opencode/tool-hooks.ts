@@ -1,5 +1,5 @@
 import path from "node:path"
-import type { OpenCodePluginContext } from "./runtime.js"
+import type { OpenCodePluginContext } from "./plugin-context.js"
 import type { InvocationRegistry } from "../../execution/report-intake.js"
 
 export type ToolHookOptions = {

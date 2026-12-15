@@ -13,7 +13,7 @@ import { WorkflowStore, RevisionConflictError, StateCorruptionError } from "./st
 import { StorageKeys } from "./state/keys.js"
 import { RunOwnershipError } from "./state/concurrency.js"
 import { KeyedMutex } from "./util/mutex.js"
-import { activeSteps, blockersOf, definitionOf, executionBudget, executionElapsed, reviewGateID } from "./execution/checkpoint.js"
+import { activeSteps, blockersOf, definitionOf, executionBudget, executionElapsed, initialize, projectCheckpoint, reviewGateID } from "./execution/checkpoint.js"
 import { recoveryCheckpointRequiresConfirmation, runControls } from "./execution/lifecycle.js"
 import { newRunID } from "./util/ids.js"
 import { sha256 } from "./util/hash.js"
@@ -23,6 +23,7 @@ import type { HarnessAdapter, HarnessCapabilities } from "./execution/harness.js
 import { HarnessCapabilitiesSchema, runHarnessAccess } from "./execution/harness.js"
 import { NotResumableError, RunNotFoundError, type HumanDecision, type WorkflowRunner } from "./execution/runner.js"
 import {
+  MemoryContextIDSchema,
   RunRecordSchema,
   summaryOf,
   type ProjectIdentity,
@@ -229,12 +230,27 @@ export class WorkflowService {
     }
   }
 
-  async startRun(workflowID: string, objective: string, requestID: string): Promise<RunSummary> {
+  async startRun(
+    workflowID: string,
+    objective: string,
+    requestID: string,
+    options: { memoryContextID?: string } = {},
+  ): Promise<RunSummary> {
     if (requestID.length === 0 || requestID.length > 128) {
       throw new InvalidStateError("requestID must be between 1 and 128 characters")
     }
+    let memoryContextID: string | undefined
+    if (options.memoryContextID !== undefined) {
+      const parsed = MemoryContextIDSchema.safeParse(options.memoryContextID)
+      if (!parsed.success) {
+        throw new InvalidStateError(parsed.error.issues[0]?.message ?? "invalid memoryContextID")
+      }
+      memoryContextID = parsed.data
+    }
 
-    const requestHash = sha256(`${workflowID}\u0000${objective}`)
+    const requestHash = memoryContextID === undefined
+      ? sha256(`${workflowID}\u0000${objective}`)
+      : sha256(`${workflowID}\u0000${objective}\u0000memoryContext\u0000${memoryContextID}`)
     const idemHash = sha256(requestID)
     const projectID = this.project.id
     const findExisting = async (runs?: RunRecord[]): Promise<RunRecord | undefined> => {
@@ -278,6 +294,7 @@ export class WorkflowService {
         workflowID,
         requestID,
         requestHash,
+        ...(memoryContextID === undefined ? {} : { memoryContextID }),
         project: this.project,
         workflowHash: workflow.hash,
         workflowSnapshot: definition,
@@ -309,6 +326,8 @@ export class WorkflowService {
         recovery: { attempts: 0 },
         recentControlRequests: {},
       }
+      initialize(run)
+      projectCheckpoint(run, now)
 
       const harness = {
         id: this.harness.capabilities.id,
@@ -443,7 +462,7 @@ export class WorkflowService {
     const currentSteps = (await Promise.all(steps.map((step) => this.store.getStep(this.project.id, run.runID, step.stepID))))
       .filter((step): step is StepRecord => step !== undefined)
     const blockers = await Promise.all(blockersOf(run).map(async (blocker) => {
-      const branch = run.execution?.branches.find((item) => item.blocker === blocker)
+      const branch = run.execution!.branches.find((item) => item.blocker === blocker)
       if (!branch) return blocker
       const node = definitionOf(run, branch.workflowID).nodes[branch.nodeID]
       if (!node || !("human" in node) || !node.review) return blocker

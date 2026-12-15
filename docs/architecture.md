@@ -1,6 +1,6 @@
 # Architecture
 
-Flowgraph is a workflow engine with a harness adapter. OpenCode is the reference adapter; the Codex App Server and GitHub Copilot SDK adapters are also implemented. The core owns the graph, the scheduler, durable state, recovery, and observability. The adapter owns native agents, sessions, models, tools, permissions, and structured-result transport.
+Flowgraph is a workflow engine with a harness adapter. OpenCode is the reference adapter; the Codex App Server and GitHub Copilot SDK adapters are also implemented. The core owns the graph, the scheduler, durable state, recovery, and observability. The adapter owns native agents, sessions, models, tools, permissions, and structured-result transport. The same native adapters are also exposed directly to hosts that do not run a workflow, under `./harness`, `./harness/opencode`, and `./harness/codex`.
 
 ## Ownership
 
@@ -45,25 +45,39 @@ resumable pause. See [`operations.md`](operations.md#upgrading-to-flowgraph-20-t
 ```text
 src/
   adapters/opencode/       OpenCode plugin adapter
-    runtime.ts             HarnessAdapter implementation
+    runtime.ts             Structural connection + HarnessAdapter implementation
+    plugin-context.ts      Plugin-only Context type (tool/storage/RPC/UI surfaces)
     report-tool.ts         OpenCode flowgraph_report tool
     tool-hooks.ts          Protected paths and background-work policy
     results.ts             OpenCode usage/audit normalization
     rpc/                   OpenCode Rpc.define surface and error mapping
   adapters/codex/          Codex App Server adapter
+    native.ts              Shared native session core (no workflow/result imports)
+    app-server.ts          App-server process transport
+    harness.ts             Workflow result/correction wrapper over native.ts
+    mcp-server.ts          Codex MCP plugin composition
+    graph-view.ts          Read-only MCP Apps graph UI
   adapters/copilot/        GitHub Copilot SDK adapter (lazy SDK loader)
     sdk.ts                 Dynamic import boundary for @github/copilot-sdk
     profiles.ts            Native Markdown profile discovery/mapping
     permissions.ts         Deny/workspace permission policy
     harness.ts             HarnessAdapter implementation
+  harness/
+    index.ts               Public NativeHarnessAdapter contract/version/types
+    opencode.ts            Direct OpenCode factory over runtime.ts
+    codex.ts               Direct Codex factory over adapters/codex/native.ts
   runtime/
     create.ts              Harness-independent runtime factory and lifecycle
     index.ts               Public runtime export
   storage/
     filesystem.ts          FileSystemStoragePort
     index.ts               Public storage export
+  memory/
+    index.ts               Standalone task-scoped memory module (no Flowgraph imports)
   execution/
     harness.ts             Portable adapter contract
+    memory.ts              Flowgraph scope mapping, provenance and report capture
+    memory-tools.ts        Server-bound memory tool handler shared by adapters
     report-intake.ts       Structured-result validation and persistence
     runner.ts              Scheduler, controls, recovery
     checkpoint.ts          Portable branch/call/join state machine
@@ -85,14 +99,16 @@ src/
 ```
 
 The portable folders are `execution/`, `workflow/`, `state/`, `storage/`,
-`runtime/`, `util/`, plus `service.ts`, `contract.ts`, `command.ts`,
+`memory/`, `runtime/`, `util/`, plus `service.ts`, `contract.ts`, `command.ts`,
 `server-command.ts`, `core.ts`, and `cli.ts`. They must not import
-`@opencode/*` or `src/adapters/*`. The built-in CLI harness adapter is loaded
-only by one lazy `await import("./adapters/copilot/harness.js")` when
-`--harness copilot` is selected, and the SDK remains a dynamic import-only
-dependency. `test/architecture/core-is-harness-agnostic.test.ts` enforces that
-boundary, including the built CLI (allowlisting only that lazy CLI import and
-forbidding static SDK imports) and the SDK/OpenCode-free portable bundles.
+`@opencode/*` or `src/adapters/*`. `src/memory/` is additionally free of all
+Flowgraph imports so it can be extracted as a standalone library; see
+[`memory.md`](memory.md). The built-in CLI harness adapter is loaded only by one
+lazy `await import("./adapters/copilot/harness.js")` when `--harness copilot` is
+selected, and the SDK remains a dynamic import-only dependency.
+`test/architecture/core-is-harness-agnostic.test.ts` enforces that boundary,
+including the built CLI (allowlisting only that lazy CLI import and forbidding
+static SDK imports) and the SDK/OpenCode-free portable bundles.
 
 `src/index.ts` is deliberately thin: it constructs the OpenCode adapter and
 storage bridge, creates the runtime, registers the native report tool, hooks,
@@ -103,7 +119,12 @@ The OpenCode RPC entry (`src/rpc.ts`) is a re-export of the adapter’s RPC defi
 
 ## Runtime contract
 
-`src/execution/harness.ts` defines one `HarnessAdapter` interface:
+`src/execution/harness.ts` defines one `HarnessAdapter` interface (session
+inputs accept an optional `workspace`, and terminal snapshots may carry an
+observation-only `summary`). `src/harness/index.ts` exports the direct
+`NativeHarnessAdapter` contract: it omits workflow-only `completionInstruction`,
+requires `recoverSession` and `submissionState`, and publishes
+`NATIVE_HARNESS_CONTRACT_VERSION`:
 
 - `listAgents` / `resolveAgent`
 - `createRunScope` (optional)
@@ -353,4 +374,4 @@ Permission approvals remain native/host concerns. The core only reads pending re
 
 The adapter boundary is internal. A package split would add build, release, and import complexity before a second adapter exists. The architecture test and the contract suite make a later split mechanical.
 
-The package exposes the OpenCode entries (`.`, `./rpc`, `./server`, `./tui`, `./gui-experimental`, `./workflow`, `./contract`) and portable entries (`./core`, `./runtime`, `./storage`) built into `dist/`. The `flowgraph` bin is `dist/cli.js` with a Node shebang. Portable bundles keep `@opencode/*` out of their dependency graph. OpenCode plugin dependencies remain peer dependencies so an existing plugin installation keeps working; a future non-OpenCode host can install only the portable entries when that split is justified.
+The package exposes the OpenCode entries (`.`, `./rpc`, `./server`, `./tui`, `./gui-experimental`, `./workflow`, `./contract`), portable entries (`./core`, `./runtime`, `./storage`, `./memory`), and direct native harness entries (`./harness`, `./harness/opencode`, `./harness/codex`) built into `dist/`. The `flowgraph` bin is `dist/cli.js` with a Node shebang. Portable bundles keep `@opencode/*` out of their dependency graph. Direct harness entries are isolated Node ESM bundles; importing them does not install or require `@opencode/plugin`, `@opentui/*`, plugin UI, or the workflow engine. OpenCode plugin dependencies remain peer dependencies so an existing plugin installation keeps working; a non-OpenCode host can use the direct harness entries without importing plugin UI, or install only the portable entries when that split is justified. A Copilot direct entry is intentionally absent until the upstream Copilot adapter lands and its tests pass.

@@ -24,7 +24,8 @@ node dist/cli.js --help
 first. That keeps the built-artifact architecture assertion and
 `test/cli/built.test.ts` meaningful in CI and on a fresh clone. `bun run check`
 runs typecheck plus the full unit suite. `bun run build` explicitly produces
-`dist/core.js`, `dist/runtime.js`, `dist/storage.js`, `dist/cli.js`, and the
+`dist/core.js`, `dist/runtime.js`, `dist/storage.js`, `dist/harness.js`,
+`dist/harness-opencode.js`, `dist/harness-codex.js`, `dist/cli.js`, and the
 experimental GUI bundle. CI, release verification, and `prepublishOnly` reuse
 the portable and CLI artifacts from the test hook, then run `bun run build:gui`.
 After `bun run check && bun run build:gui`, `bun run verify:pack` packs the

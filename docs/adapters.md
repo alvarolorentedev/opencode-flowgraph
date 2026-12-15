@@ -159,6 +159,13 @@ export interface HarnessAdapter {
   pendingPermissions(session: SessionRef): Promise<PendingPermissions>
   cancel(session: SessionRef): Promise<boolean>
 
+  recoverSession?(input: {
+    ref: SessionRef
+    metadata: Record<string, string>
+    parent?: SessionRef
+    workspace?: string
+  }): Promise<"created" | "missing" | "unknown">
+
   completionInstruction?(input: {
     nodeID: string
     allowedOutcomes: string[]
@@ -180,11 +187,12 @@ export interface HarnessAdapter {
 - `listAgents` returns descriptors. Set `selectable: false` and a `reason` for agents the workflow must not use. If the harness has no native agent catalog, map configured profiles and report `agents.discovery: "configured"`.
 - `resolveAgent` re-checks at admission time. Agent configuration may change after validation.
 - `createRunScope` is optional. Use it only if the harness has a real grouping session. Otherwise leave `runSessionID` null; the engine supports that.
-- `createSession` must not prompt. Parent is optional and may be ignored. `title` is an optional readable fallback: adapters with native session naming may ignore it (the Codex adapter keeps native thread naming), while harnesses without supported native naming use it. The engine never puts internal run or step IDs in visible titles. Naming is presentation-only and must not block, fail, or retry execution.
+- `createSession` must not prompt. Parent is optional and may be ignored. `title` is an optional readable fallback: adapters with native session naming may ignore it (the Codex adapter keeps native thread naming), while harnesses without supported native naming use it. The engine never puts internal run or step IDs in visible titles. Naming is presentation-only and must not block, fail, or retry execution. Session inputs accept an optional `workspace` for hosts that supply a workspace per session.
+- `ExecutionSnapshot.summary` is optional terminal native text for direct observation only. Workflow nodes still complete only through the canonical structured report; the engine never parses `summary` as a result.
 - `submit` receives the complete assembled prompt verbatim; FlowGraph does not truncate objectives, handoffs, or prompts. Pass the text unchanged to the native harness and let the harness/model manage context windows and compaction. If a transport or harness limit rejects a submission, surface an accurate error rather than silently rewriting content. `submit` resolves after admission proof, not completion. If the harness cannot prove admission after a crash, return `unknown` from `submissionState`.
 - `inspect` must be cheap. Fetch messages/audit only when the native work is terminal. Use `finishedAt` when the harness exposes an idle/completion timestamp. It may lazily reattach/read a native session after a restart, but must never submit work. It may return per-turn `turnAccounting`, cumulative `usage`/`audit`, and a `backgroundWork` observation.
 - `pendingPermissions` must return `unknown` if absence cannot be proven. Never return `none` by default after a restart.
-- `cancel` returns `true` only when the harness confirmed the stop.
+- `cancel` returns `true` only when the harness accepted the interrupt request. Acceptance is not stop confirmation: callers inspect until a terminal state proves termination. Unknown states and errors are never stop proof.
 - `completionInstruction` must tell the agent exactly how to return the structured result. It is static adapter text, never derived from agent output.
 - `observeSessionChanges` is an optional wake hint for native session state or terminal changes. Call `listener(session)` for relevant sessions in the active location and return an unsubscribe function that aborts the subscription. The engine only uses the hint to re-inspect through the normal observation and durability path; it never treats a hint as completion proof, and subscribes only once per runner. Subscription failures must fall back to bounded polling.
 
@@ -222,6 +230,132 @@ const runtime = await createFlowgraphRuntime({
 `intake` is the canonical way to transport a native structured result. The
 adapter must not write `ReportRecord`s directly. The runtime factory does not
 import any harness-specific module.
+
+## Direct native harness use (without the workflow engine)
+
+A non-FlowGraph caller can construct a supported native adapter directly, run a
+single-agent session, observe it, cancel it, and recover it after a restart
+without starting the workflow engine or importing plugin UI. The workflow engine
+remains the owner of workflows, graph state, structured result tools, and
+`ReportIntake`.
+
+### Public entry points
+
+```ts
+import {
+  NATIVE_HARNESS_CONTRACT_VERSION,
+  type NativeHarnessAdapter,
+} from "@alvarolorentedev/opencode-flowgraph/harness"
+import { createOpenCodeHarnessAdapter } from "@alvarolorentedev/opencode-flowgraph/harness/opencode"
+import { createCodexHarnessAdapter } from "@alvarolorentedev/opencode-flowgraph/harness/codex"
+```
+
+- `./harness` is the typed contract and exports `NATIVE_HARNESS_CONTRACT_VERSION`,
+  `NativeHarnessAdapter`, `SessionRecoveryState`, `HarnessCapabilitiesSchema`,
+  `runHarnessAccess`, and the existing snapshot, permission, submission,
+  session, and `AgentDescriptor` types. It imports no harness SDK or plugin UI.
+- `./harness/opencode` and `./harness/codex` are separate built Node ESM entries
+  with typed source declarations. They stay isolated from each other and from
+  `@opencode/plugin`, `@opentui/*`, and plugin UI code. Importing one does not
+  load the other harness or its dependencies.
+- The package remains one package with the existing `@next` release policy and
+  no manual version bump. The Copilot adapter is available as the built-in CLI
+  harness (`--harness copilot`) but is not exported under the direct `./harness`
+  boundary yet. Do not claim direct-boundary Copilot readiness from the
+  interface alone.
+
+`NativeHarnessAdapter` is the `HarnessAdapter` contract without the
+workflow-only `completionInstruction` method, with `recoverSession` and
+`submissionState` required:
+
+```ts
+const adapter: NativeHarnessAdapter = createOpenCodeHarnessAdapter({
+  connection: {
+    app: { version: openCodeVersion },
+    location: { directory: workspace },
+    agent: { list: () => client.agent.list() },
+    model: { default: () => client.model.default(), list: () => client.model.list() },
+    session: {
+      create: (input) => client.session.create(input),
+      get: (input) => client.session.get(input),
+      prompt: (input) => client.session.prompt(input),
+      interrupt: (input) => client.session.interrupt(input),
+      context: (input) => client.session.context(input),
+    },
+    permission: { list: (input) => client.permission.list(input) },
+  },
+  workspace,
+})
+```
+
+### Host requirements
+
+- **OpenCode:** supply a structural native connection `{ connection, workspace?,
+  options? }`. The connection is the used subset of the OpenCode plugin
+  context: `app.version`, optional `location`, optional `options`,
+  `agent.list`, `model.default/list`, `session.create/get/prompt/interrupt/context`,
+  `permission.list`, and optional `event.subscribe`. An existing plugin
+  `Context` is assignable. `workspace` overrides the native location used for
+  session creation and reserved-session verification, agent/model queries, and
+  event filtering. Direct capabilities are honest: results are `none` with no
+  corrections, `sessions.adoptLegacyRuns` is `false`, `protectedPaths` is
+  `none`, `backgroundWork` is `unobservable`, and `nativePermissions` is `true`.
+  The plugin constructor path keeps its existing workflow capabilities.
+- **Codex:** supply `{ workspace, agentDirectory?, sessionDirectory,
+  protectedStateDirectory, codexHome, codex, pluginID?, env? }`. The factory
+  starts the Codex app-server and returns a started `NativeHarnessAdapter` with
+  `close()`. The workspace must be outside Codex's private state directories and
+  the private state must be outside the workspace. Direct mode uses no
+  `outputSchema`, `ReportIntake`, or JSON result parsing; it preserves the
+  restricted `flowgraph_worker` profile, approval policy `on-request`, and no
+  auto-approval. Completed turns become `succeeded` with the final assistant
+  text as `summary`; direct capabilities report results `none` and no
+  corrections. `close()` denies unresolved approvals and stops the app-server.
+- The host owns agent identity, workspace boundaries, native permissions, and
+  native connections. FlowGraph does not supply a router, daemon, fake adapter,
+  or credential store for direct use.
+
+### Sessions, continuation, and observation
+
+1. `listAgents` / `resolveAgent` report native discovery. Reject unknown,
+   hidden, non-primary/subagent, or unconfigured agents before creating work.
+2. `createSession` allocates a native session and does not prompt.
+3. `submit({ session, submission, text })` passes the prompt verbatim (no
+   truncation or rewriting) and resolves after native admission, not
+   completion.
+4. **Continuation** is a second `submit` on the same session reference with a
+   fresh submission reference. The caller confirms the previous turn is
+   quiescent before sending it. Codex rejects a second submit while a turn is
+   active. OpenCode does not enforce turn exclusivity on the host's behalf.
+5. `inspect` is cheap and repeatable. Native states are `starting`, `running`,
+   `succeeded`, `failed`, `interrupted`, `cancelled`, or `unknown`; a direct
+   terminal snapshot may include `summary` as observation only.
+6. `pendingPermissions` returns `unknown` when absence cannot be proven and
+   never auto-approves. OpenCode reports native requests; Codex reports
+   connection-bound approval requests and denies them on cancel/close. Pending
+   approvals do not survive a Codex app-server restart.
+7. `submissionState`: OpenCode returns `admitted` only when the exact submission
+   is proven in the transcript; absent proof is `unknown`, never a false
+   `not_admitted`. Codex returns `admitted` from a matching native turn/record,
+   `not_admitted` only when a different submission is proven on that session,
+   and `unknown` otherwise.
+8. `cancel` returning `true` means the interrupt request was accepted, not that
+   native work stopped. Confirmation requires a terminal `inspect` (or snapshot)
+   proving `interrupted`/`cancelled`. Errors, non-terminal observations, and
+   `unknown` are not proof of stop; callers must keep observing and must not
+   start another turn until quiescence is confirmed.
+9. `recoverSession({ ref, metadata, parent? })` returns `created`, `missing`, or
+   `unknown` without submitting work. OpenCode verifies a reserved native
+   session identity and workspace; a 404/not-found is `missing`, and other
+   uncertainty is `unknown`. Codex conservatively verifies the durable session
+   record, profile, and `thread/resume`; it never submits a prompt and reports
+   `unknown` when it cannot prove the native state. Restart recovery observes a
+   completed native turn without re-sending the prompt.
+10. `observeSessionChanges` is only a wake hint; it is never completion proof.
+
+Workflow-specific structured result tools (`flowgraph_report`, `outputSchema`,
+schema validation, corrections) and graph transitions stay in FlowGraph and are
+not part of the direct native contract.
 
 ## Standalone CLI adapter provider
 
@@ -500,6 +634,21 @@ Before implementing a full ACP adapter:
 7. If `loadSession`/`resume` is advertised, confirm whether a completed report can be recovered from the transcript.
 8. If the MCP tool is not visible, document the limitation and defer ACP support.
 
+## Direct contract tests
+
+`test/harness/opencode.test.ts` and `test/harness/codex.test.ts` exercise the
+public factory entry points directly with structural OpenCode mocks and a fake
+Codex app-server. They cover discovery and invalid-agent rejection, session
+creation without prompting, exact long multibyte prompt transport (Codex direct
+without `outputSchema`), same-session continuation, terminal summaries, native
+pending permissions and no auto-approval, accepted cancellation versus confirmed
+terminal interruption (including never-terminal uncertainty), restart recovery
+without duplicate prompts, `submissionState` tri-state, and `recoverSession`
+created/missing/unknown. `scripts/verify-pack.mjs` imports all three packaged
+harness entries from a clean install without `@opencode` or `@opentui`, and the
+built harness bundles are checked to stay free of plugin UI and workflow-engine
+imports.
+
 ## Compatibility snapshot
 
 | Capability | OpenCode | Codex | Copilot | Claude | ACP |
@@ -513,7 +662,7 @@ Before implementing a full ACP adapter:
 | Background work blocked | yes | no | no | no | no |
 | Cost reporting | yes | no | no | yes | optional |
 
-This table is a design aid, not a support claim. Only OpenCode is implemented and supported.
+This table is a design aid, not a support claim. OpenCode and Codex App Server are implemented, and Copilot is implemented as the built-in CLI harness. Claude and ACP are not. Copilot is not exposed under the direct harness boundary yet.
 
 ## Next native integration
 
@@ -527,5 +676,8 @@ permission reporting), then either:
   `createHarnessAdapter(context)`.
 
 The adapter must report `sessions.adoptLegacyRuns: false` and map its native
-session IDs into the `SessionRef` fields. The Copilot SDK adapter follows this
-pattern as a built-in CLI harness; Claude Code and ACP remain unsupported.
+session IDs into the `SessionRef` fields. The Codex workflow wrapper lives in
+`src/adapters/codex/harness.ts` over the shared native core in
+`src/adapters/codex/native.ts`; the direct entry is `./harness/codex`. The
+Copilot SDK adapter follows this pattern as a built-in CLI harness. Claude Code
+and ACP remain unsupported.

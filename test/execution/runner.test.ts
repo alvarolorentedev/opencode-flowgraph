@@ -587,10 +587,8 @@ nodes:
     })
     const seeded = await store.mutateRun("prj_1", run.runID, null, (draft) => {
       draft.runSessionID = root.ref
-      draft.currentNode = "a"
-      draft.nextNode = "a"
       draft.stepCount = 1
-      draft.activeStep = {
+      draft.execution!.branches[0]!.active = {
         stepID,
         stepIndex: 1,
         attempt: 1,
@@ -684,10 +682,8 @@ nodes:
     const node = await native.createSession({ parent: root.ref, agentRef: "developer", title: "a", metadata: {} })
     await store.mutateRun("prj_1", run.runID, null, (draft) => {
       draft.runSessionID = root.ref
-      draft.currentNode = "a"
-      draft.nextNode = "a"
       draft.stepCount = 1
-      draft.activeStep = {
+      draft.execution!.branches[0]!.active = {
         stepID: "step_000001_a001",
         stepIndex: 1,
         attempt: 1,
@@ -927,6 +923,45 @@ nodes:
     expect(step?.turnAccounting).toEqual(expectedTurns)
     expect(completed.usage).toEqual(usage)
     expect(completed.audit).toEqual(runAudit)
+  })
+
+  it("preserves observed and newly settled accounting when historical step records are missing", async () => {
+    const legacyAudit = {
+      toolCalls: [{ name: "legacy", status: "completed" as const, at: 500, mutating: true, nativeID: "legacy_call" }],
+      mutatingToolCalls: 1,
+    }
+    const { store, runner } = setup((input) => ({
+      report: {
+        outcome: input.nodeID === "reviewer" ? "approved" : "done",
+        summary: "done", feedback: "", evidence: [],
+      },
+      usage,
+      audit,
+    }))
+    const run = await createRun(store, {
+      usage: { ...zeroUsage(), input: 100, complete: true },
+      audit: legacyAudit,
+      stepCount: 1,
+      steps: [{
+        stepID: "step_000000_legacy",
+        seq: 1,
+        nodeID: "legacy",
+        status: "completed",
+        sessionID: "sess_legacy",
+        startedAt: 1_000,
+        completedAt: 1_100,
+      }],
+    })
+    await runner.start("prj_1", run.runID)
+    const final = await waitForRun(store, "prj_1", run.runID, (item) => item.status === "completed")
+    expect(final.steps).toHaveLength(3)
+    expect(final.usage).toMatchObject({ input: 122, output: 14, reasoning: 4, complete: false })
+    expect(final.audit.toolCalls).toHaveLength(3)
+    expect(final.audit.toolCalls[0]).toMatchObject({ name: "legacy", nativeID: "legacy_call" })
+    const settled = final.steps.filter((step) => step.nodeID !== "legacy")
+    expect(final.audit.toolCalls.slice(1).map((call) => call.nativeID).sort())
+      .toEqual(settled.map((step) => `${step.stepID}/item_shell_1`).sort())
+    expect(final.audit.mutatingToolCalls).toBe(3)
   })
 
   it("reconciles improved accounting for an existing ambiguous step without double counting", async () => {

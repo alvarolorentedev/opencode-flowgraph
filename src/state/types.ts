@@ -238,6 +238,14 @@ const ExecutionSchema = z.object({
 
 export const MAX_RUN_PERMISSIONS = HARD_LIMITS.maxSteps * 50
 
+export const MemoryContextIDSchema = z
+  .string()
+  .min(1)
+  .max(256)
+  .refine((value) => !/[\u0000-\u001f\u007f]/u.test(value), "memoryContextID cannot contain control characters")
+  .refine((value) => new TextEncoder().encode(value).length <= 256, "memoryContextID exceeds 256 bytes")
+export type MemoryContextID = z.infer<typeof MemoryContextIDSchema>
+
 export const RunRecordSchema = z
   .object({
     schemaVersion: z.literal(1),
@@ -245,6 +253,8 @@ export const RunRecordSchema = z
     workflowID: z.string().min(1).max(64),
     requestID: z.string().min(1).max(128),
     requestHash: z.string().length(64),
+    /** Opaque trusted caller-supplied task context identity. Absent means run-local only. */
+    memoryContextID: MemoryContextIDSchema.optional(),
 
     project: ProjectIdentitySchema,
     workflowHash: z.string().length(64),
@@ -411,30 +421,6 @@ export const RunDetailSchema = z
   })
   .strict()
 export type RunDetail = z.infer<typeof RunDetailSchema>
-
-/**
- * Historical route pauses were terminal but are no longer workflow outcomes.
- * Project them as failed without rewriting the saved snapshot or deleting evidence.
- */
-export function normalizeLegacyRun(run: RunRecord): RunRecord {
-  if (run.status !== "paused") return run
-  const reason = run.pause?.reason
-  if (reason !== "route" && reason !== "no_progress") return run
-  const last = run.lastStep ?? run.steps.at(-1)
-  return {
-    ...run,
-    status: "failed",
-    failure: run.failure ?? {
-      code: "workflow_failed",
-      message: "Legacy terminal pause is treated as an unsuccessful workflow execution",
-      ...(last === undefined
-        ? run.currentNode === null ? {} : { nodeID: run.currentNode }
-        : { nodeID: last.nodeID, stepID: last.stepID }),
-    },
-    pause: null,
-    completedAt: run.completedAt ?? run.updatedAt,
-  }
-}
 
 export function summaryOf(run: RunRecord): RunSummary {
   return {
