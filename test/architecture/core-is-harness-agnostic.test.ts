@@ -20,6 +20,7 @@ const CORE_FILES = [
 ]
 
 const FORBIDDEN_IMPORT = /(?:from|import)\s*\(?\s*["'][^"']*(?:@opencode\/|adapters\/)[^"']*["']/u
+const ALLOWED_LAZY_CLI_IMPORT = /^\s*const\s+\{[^}]*\}\s*=\s*await import\("\.\/adapters\/copilot\/harness\.js"\)\s*$/u
 
 function sourceFiles(directory: string): string[] {
   const entries = readdirSync(directory, { withFileTypes: true })
@@ -37,7 +38,7 @@ describe("core / adapter boundary", () => {
       readFileSync(file, "utf8")
         .split(/\r?\n/u)
         .map((line, index) => ({ line, number: index + 1 }))
-        .filter(({ line }) => FORBIDDEN_IMPORT.test(line))
+        .filter(({ line }) => FORBIDDEN_IMPORT.test(line) && !(file === "src/cli.ts" && ALLOWED_LAZY_CLI_IMPORT.test(line)))
         .map(({ line, number }) => `${file}:${number}: ${line.trim()}`),
     )
     expect(violations).toEqual([])
@@ -73,7 +74,17 @@ describe("core / adapter boundary", () => {
       const source = readFileSync(file, "utf8")
       expect(source).not.toContain("@opencode/")
       expect(source).not.toContain("adapters/opencode")
-      if (file === "dist/cli.js") expect(source.startsWith("#!/usr/bin/env node\n")).toBe(true)
+      if (file === "dist/cli.js") {
+        expect(source.startsWith("#!/usr/bin/env node\n")).toBe(true)
+        // The Copilot SDK may only be loaded by a dynamic import, never statically.
+        expect(source).not.toMatch(/(?:^|\n)\s*import\s+[^\n]*["']@github\/copilot-sdk["']/u)
+        expect(source).not.toMatch(/\bfrom\s*["']@github\/copilot-sdk["']/u)
+        expect(source).not.toMatch(/require\(\s*["']@github\/copilot-sdk["']\s*\)/u)
+      } else {
+        expect(source).not.toContain("@github/copilot-sdk")
+        expect(source).not.toContain("adapters/copilot")
+        expect(source).not.toContain("CopilotHarness")
+      }
     }
   })
 })

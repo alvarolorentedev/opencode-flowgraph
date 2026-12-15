@@ -178,4 +178,7 @@ export interface HarnessAdapter {
    * unsubscribe function that stops the underlying subscription.
    */
   observeSessionChanges?(listener: (session: SessionRef) => void): () => void
+
+  /** Optional host cleanup (for adapters with a native runtime process). */
+  close?(): Promise<void>
 }

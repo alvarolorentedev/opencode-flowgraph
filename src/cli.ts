@@ -59,6 +59,8 @@ Options:
   --project <directory>        Project directory (default: cwd)
   --workflow-dir <directory>   Explicit workflow directory inside the project
   --state-dir <directory>      Runtime state directory inside the project (default ".flowgraph/state"; must be a subdirectory)
+  --harness <name>             Built-in harness adapter (supported: copilot)
+  --copilot-permission-policy <policy>  Copilot permissions: deny (default) or workspace
   --adapter-module <path>      Trusted local module exporting createHarnessAdapter
   --json                       Machine-readable output
   --confirm-retry              Resume an ambiguous node after confirming it stopped
@@ -68,7 +70,7 @@ Options:
   -v, --version                Show the version
 
 Exit codes: 0 ok/blocked/cancelled, 1 invalid/not-found/rejected, 2 usage, 3 adapter.
-Inspection works without an adapter. Execution commands require --adapter-module.`
+Inspection works without an adapter. Execution commands require --harness copilot or --adapter-module.`
 
 const POLL_MS = 50
 
@@ -112,6 +114,8 @@ type Flags = {
   project?: string
   workflowDir?: string
   stateDir?: string
+  harness?: string
+  copilotPermissionPolicy?: string
   adapterModule?: string
   outcome?: string
   node?: string
@@ -147,7 +151,7 @@ type Interrupts = {
   dispose: () => void
 }
 
-const VALUE_FLAGS = new Set(["project", "workflow-dir", "state-dir", "adapter-module", "outcome", "node", "feedback"])
+const VALUE_FLAGS = new Set(["project", "workflow-dir", "state-dir", "harness", "copilot-permission-policy", "adapter-module", "outcome", "node", "feedback"])
 const BOOLEAN_FLAGS = new Set(["json", "confirm-retry", "help", "version"])
 
 function flagName(raw: string): string {
@@ -198,10 +202,24 @@ export function parseArgs(argv: string[]): Parsed {
     if (name === "project") flags.project = value
     else if (name === "workflow-dir") flags.workflowDir = value
     else if (name === "state-dir") flags.stateDir = value
-    else if (name === "adapter-module") flags.adapterModule = value
+    else if (name === "harness") {
+      if (value !== "copilot") throw new UsageError(`unknown harness "${value}" (supported: copilot)`)
+      flags.harness = value
+    } else if (name === "copilot-permission-policy") {
+      if (value !== "deny" && value !== "workspace") {
+        throw new UsageError(`unknown Copilot permission policy "${value}" (supported: deny, workspace)`)
+      }
+      flags.copilotPermissionPolicy = value
+    } else if (name === "adapter-module") flags.adapterModule = value
     else if (name === "outcome") flags.outcome = value
     else if (name === "node") flags.node = value
     else if (name === "feedback") flags.feedback = value
+  }
+  if (flags.harness !== undefined && flags.adapterModule !== undefined) {
+    throw new UsageError("--harness cannot be combined with --adapter-module")
+  }
+  if (flags.copilotPermissionPolicy !== undefined && flags.harness !== "copilot") {
+    throw new UsageError("--copilot-permission-policy requires --harness copilot")
   }
   const [command, ...rest] = positionals
   return {
@@ -366,14 +384,35 @@ async function loadHarnessAdapter(
   return adapter
 }
 
+function adapterSelected(context: Context): boolean {
+  return context.flags.harness !== undefined || context.flags.adapterModule !== undefined
+}
+
 async function openRuntime(context: Context): Promise<FlowgraphRuntime> {
-  if (context.flags.adapterModule === undefined) {
+  if (!adapterSelected(context)) {
     throw new AdapterError(
-      `No execution adapter configured: ${context.command ?? "this command"} needs --adapter-module <path> ` +
-        "exporting createHarnessAdapter(context). Inspection commands work without an adapter.",
+      `No execution adapter configured: ${context.command ?? "this command"} needs --harness copilot ` +
+        "or --adapter-module <path> exporting createHarnessAdapter(context). Inspection commands work without an adapter.",
     )
   }
+  if (context.flags.harness === "copilot") {
+    const { CopilotHarness } = await import("./adapters/copilot/harness.js")
+    const policy = context.flags.copilotPermissionPolicy === "workspace" ? "workspace" : "deny"
+    return createFlowgraphRuntime({
+      project: context.project,
+      storage: new FileSystemStoragePort({ directory: context.stateDir }),
+      ...(context.flags.workflowDir === undefined ? {} : { workflowRoot: context.flags.workflowDir }),
+      harness: (deps) => new CopilotHarness({
+        project: context.project.canonical,
+        permissionPolicy: policy,
+        intake: deps.intake,
+        invocations: deps.invocations,
+      }),
+      options: { recoverOnStart: false, pollIntervalMs: POLL_MS },
+    })
+  }
   const modulePath = context.flags.adapterModule
+  if (modulePath === undefined) throw new AdapterError("No execution adapter configured")
   return createFlowgraphRuntime({
     project: context.project,
     storage: new FileSystemStoragePort({ directory: context.stateDir }),
@@ -651,7 +690,7 @@ function renderWorkflowList(context: Context, workflows: WorkflowSummary[], dire
 }
 
 async function listWorkflows(context: Context): Promise<number> {
-  if (context.flags.adapterModule === undefined) {
+  if (!adapterSelected(context)) {
     const workflows = await listWorkflowSummaries(
       context.repo,
       (workflow, bytes) => validateWorkflowTree(context.repo, workflow, bytes),
@@ -672,7 +711,7 @@ async function validateWorkflow(context: Context): Promise<number> {
   if (workflowID === undefined) throw new UsageError("validate needs a workflow ID")
   const repo = context.repo
 
-  if (context.flags.adapterModule === undefined) {
+  if (!adapterSelected(context)) {
     const file = await repo.read(workflowID)
     if (!file.workflow) {
       const result = { valid: false, agentsChecked: false, errors: file.errors, warnings: file.warnings }
@@ -792,6 +831,10 @@ type Foreground = {
 }
 
 function adapterFlag(context: Context): string {
+  if (context.flags.harness === "copilot") {
+    const policy = context.flags.copilotPermissionPolicy === "workspace" ? "workspace" : "deny"
+    return ` --harness copilot --copilot-permission-policy ${policy}`
+  }
   if (context.flags.adapterModule === undefined) return ""
   const value = /\s/u.test(context.flags.adapterModule) ? JSON.stringify(context.flags.adapterModule) : context.flags.adapterModule
   return ` --adapter-module ${value}`
@@ -881,7 +924,7 @@ async function interruptedResult(
     write(context, "Interrupted before the action was applied; the run was not changed.")
   } else {
     write(context, "Interrupted; checkpoint saved.")
-    if (runID !== undefined) write(context, `Resume with flowgraph resume ${runID}.`)
+    if (runID !== undefined) write(context, `Resume with flowgraph resume ${runID}${adapterFlag(context)}.`)
   }
   return exitCode
 }

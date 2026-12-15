@@ -170,6 +170,21 @@ Then ask:
 
 Open the **FlowGraph** conversation tab on supported Desktop builds to watch progress, or ask `Show the FlowGraph status`. [Full Codex installation and update guide](https://github.com/alvarolorentedev/opencode-flowgraph/blob/main/docs/codex-alpha.md).
 
+### GitHub Copilot CLI
+
+The standalone `flowgraph` CLI can execute workflows with the official GitHub
+Copilot SDK and your existing Copilot sign-in. Add `.github/agents/*.agent.md`
+profiles (see [`examples/copilot`](examples/copilot)) and run:
+
+```bash
+flowgraph run development "Add retry handling" --harness copilot --copilot-permission-policy workspace
+```
+
+The default permission policy is `deny`; `workspace` is a narrow opt-in for
+workspace file reads/writes outside protected paths. Copilot sessions never
+auto-approve tools, and active-session restart recovery is conservative. See
+[`docs/adapters.md`](docs/adapters.md#github-copilot-sdk-adapter).
+
 OpenCode is the established integration. Codex is early access; the read-only conversation graph depends on Desktop support. Check the [requirements and limitations](docs/reference.md#honest-limits) before use.
 
 ## From AI development to client delivery

@@ -61,11 +61,43 @@ node dist/cli.js --project . validate development
 node dist/cli.js --project . runs
 ```
 
-`run`, `pause`, `resume`, `cancel`, and `respond` need
+`run`, `pause`, `resume`, `cancel`, and `respond` need either the built-in
+`--harness copilot` (optionally `--copilot-permission-policy deny|workspace`) or
 `--adapter-module <local-module>` exporting `createHarnessAdapter(context)`.
 Adapter modules are trusted local code; the CLI never downloads them. Unit
 tests use a temporary self-contained module and a hanging fixture to exercise
-foreground execution and graceful interruption.
+foreground execution and graceful interruption. The Copilot SDK dependency is
+pinned to `@github/copilot-sdk@1.0.34` and loaded only by the adapter's lazy
+dynamic import; the repository requires Node `>=22.12.0`.
+
+The opt-in authenticated Copilot smoke test uses the existing Copilot
+sign-in, copies the checked-in `examples/copilot` fixture into a disposable
+project, runs the developer/reviewer workflow with rework, parallel branches,
+and human sign-off, verifies the developer's file edit and reviewer outcome,
+and checks a denied write is not performed. It is not part of default CI:
+
+```bash
+COPILOT_SMOKE=1 bun x vitest run test/smoke/copilot-smoke.test.ts
+```
+
+**Copilot SDK verification (2026-12-15):** `@github/copilot-sdk@1.0.34`
+(bundled runtime 1.0.112; local Copilot CLI 1.0.63; Node 25.4.0) with existing
+`gh-cli` sign-in as `alvarolorentedev`. `COPILOT_SMOKE=1 bun x vitest run
+test/smoke/copilot-smoke.test.ts --disableConsoleIntercept` → 2 passed.
+The checked-in `examples/copilot` developer/reviewer fixture completed
+(`run_00mxohqyxj_865e67465ff6`): developer reported `done`, reviewer
+independently approved, parallel verification/documentation branches joined
+`integrate`, and human signoff was approved; the developer edited the requested
+file with model `gpt-5.3-codex`. The standalone CLI path
+(`--harness copilot validate development` exited 0 with agents checked) also ran
+the `denied-write` workflow with the default deny policy: exit `1`,
+`workflow_failed` because the write was denied, and `denied-write.txt` did not
+exist. This model run approved on the first review; the fixture includes the
+`changes_requested` rework route and the mocked SDK contract suite exercises
+rework cycles. The record is in
+[`verification/copilot-sdk-smoke-2026-12-15.json`](verification/copilot-sdk-smoke-2026-12-15.json).
+Smoke is opt-in, lives outside `test/integration` so the pinned OpenCode gate
+stays eleven tests, and is not run in default CI.
 
 The optional real OpenCode plugin-loading/RPC smoke test:
 

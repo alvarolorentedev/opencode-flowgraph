@@ -132,6 +132,11 @@ export async function createFlowgraphRuntime(input: CreateFlowgraphRuntimeInput)
         recoveryTimer = undefined
       }
       await runner.shutdown()
+      try {
+        await harness.close?.()
+      } catch (error) {
+        console.error("flowgraph: adapter shutdown failed", error instanceof Error ? error.message : "unknown error")
+      }
     },
   }
   return runtime

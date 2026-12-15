@@ -20,6 +20,8 @@ export type ContractBehavior = {
   delayMs?: number
   /** Finish the session without a terminal outcome. */
   unknownTerminal?: boolean
+  usage?: import("../../src/state/types.js").UsageEstimate
+  audit?: import("../../src/state/types.js").ToolAudit
 }
 
 export type ContractScenario = (
@@ -150,6 +152,18 @@ export function describeHarnessContract(name: string, factory: ContractFactory):
     afterEach(async () => {
       await Promise.all(fixtures.splice(0).map((fixture) => fixture.stop()))
     })
+    const createOwnedRun = async (
+      store: WorkflowStore,
+      currentHarness: HarnessAdapter,
+      record: Parameters<typeof makeRunRecord>[0],
+    ) => {
+      const run = await store.createRun(makeRunRecord(record))
+      if (!currentHarness.capabilities.sessions.adoptLegacyRuns) {
+        await store.putRunHarness(run.project.id, run.runID, { id: currentHarness.capabilities.id })
+      }
+      return run
+    }
+
 
     it("discovers selectable agents and creates a session without prompting", async () => {
       const { harness } = create()
@@ -183,8 +197,8 @@ export function describeHarnessContract(name: string, factory: ContractFactory):
     })
 
     it("runs a workflow to completion with structured results", async () => {
-      const { store, runner } = create({ scenario: reports })
-      const run = await store.createRun(makeRunRecord())
+      const { store, runner, harness } = create({ scenario: reports })
+      const run = await createOwnedRun(store, harness, makeRunRecord())
       await runner.start("prj_1", run.runID)
       const final = await waitForRun(store, "prj_1", run.runID, (item) => item.status === "completed")
       expect(final.steps.map((step) => step.nodeID)).toEqual(["developer", "reviewer"])
@@ -223,14 +237,14 @@ export function describeHarnessContract(name: string, factory: ContractFactory):
     })
 
     it("routes conditional outcomes and cycles through the graph", async () => {
-      const { store, runner } = create({
+      const { store, runner, harness } = create({
         scenario: (input, count) => ({
           report: input.agent === "developer"
             ? developerReport
             : { ...reviewerReport, outcome: count === 1 ? "changes_requested" : "approved" },
         }),
       })
-      const run = await store.createRun(makeRunRecord())
+      const run = await createOwnedRun(store, harness, makeRunRecord())
       await runner.start("prj_1", run.runID)
       const final = await waitForRun(store, "prj_1", run.runID, (item) => item.status === "completed")
       expect(final.steps.map((step) => step.nodeID)).toEqual(["developer", "reviewer", "developer", "reviewer"])
@@ -238,8 +252,8 @@ export function describeHarnessContract(name: string, factory: ContractFactory):
     })
 
     it("runs parallel branches and joins their results", async () => {
-      const { store, runner } = create({ scenario: reports })
-      const run = await store.createRun(makeRunRecord({
+      const { store, runner, harness } = create({ scenario: reports })
+      const run = await createOwnedRun(store, harness, makeRunRecord({
         workflowID: "parallel",
         workflowSnapshot: parsed(parallel, "parallel"),
         maxSteps: 12,
@@ -251,8 +265,8 @@ export function describeHarnessContract(name: string, factory: ContractFactory):
     })
 
     it("runs a nested workflow call with its own steps", async () => {
-      const { store, runner } = create({ scenario: reports })
-      const run = await store.createRun(makeRunRecord({
+      const { store, runner, harness } = create({ scenario: reports })
+      const run = await createOwnedRun(store, harness, makeRunRecord({
         workflowID: "parent",
         workflowSnapshot: parsed(parent, "parent"),
         workflowDependencies: { child: { definition: parsed(child, "child"), hash: "c".repeat(64) } },
@@ -271,7 +285,7 @@ export function describeHarnessContract(name: string, factory: ContractFactory):
         scenario: () => ({ outcome: "succeeded" }),
         variant: { corrections: false },
       })
-      const run = await store.createRun(makeRunRecord())
+      const run = await createOwnedRun(store, harness, makeRunRecord())
       await runner.start("prj_1", run.runID)
       const final = await waitForRun(store, "prj_1", run.runID, (item) => item.status !== "running")
       expect(final.status).toBe("failed")
@@ -283,7 +297,7 @@ export function describeHarnessContract(name: string, factory: ContractFactory):
       const { store, runner, harness } = create({
         scenario: (_input, count) => count === 1 ? { outcome: "succeeded" } : reports({ agent: "developer" }),
       })
-      const run = await store.createRun(makeRunRecord({
+      const run = await createOwnedRun(store, harness, makeRunRecord({
         workflowSnapshot: parsed(`version: 1
 name: single
 entry: developer
@@ -302,8 +316,8 @@ nodes:
     })
 
     it("blocks while a permission is pending and never auto-approves", async () => {
-      const { store, runner } = create({ scenario: () => ({ pendingPermission: true }) })
-      const run = await store.createRun(makeRunRecord())
+      const { store, runner, harness } = create({ scenario: () => ({ pendingPermission: true }) })
+      const run = await createOwnedRun(store, harness, makeRunRecord())
       await runner.start("prj_1", run.runID)
       const blocked = await waitForRun(store, "prj_1", run.runID, (item) => item.status === "blocked")
       expect(blocked.blocker?.type).toBe("permission")
@@ -311,8 +325,8 @@ nodes:
     })
 
     it("blocks unknown permission state and refuses resume", async () => {
-      const { store, runner } = create({ variant: { permissions: "unknown" } })
-      const run = await store.createRun(makeRunRecord())
+      const { store, runner, harness } = create({ variant: { permissions: "unknown" } })
+      const run = await createOwnedRun(store, harness, makeRunRecord())
       await runner.start("prj_1", run.runID)
       const blocked = await waitForRun(store, "prj_1", run.runID, (item) => item.status === "blocked")
       expect(blocked.blocker?.type).toBe("ambiguous_node")
@@ -322,7 +336,7 @@ nodes:
 
     it("cancels an active node and interrupts its native session", async () => {
       const { store, runner, harness } = create({ scenario: () => ({ delayMs: 60_000 }) })
-      const run = await store.createRun(makeRunRecord())
+      const run = await createOwnedRun(store, harness, makeRunRecord())
       await runner.start("prj_1", run.runID)
       await waitFor(() => (harness as { prompts?: unknown[] }).prompts?.length === 1)
       const current = (await store.getRun("prj_1", run.runID))!
@@ -343,7 +357,7 @@ nodes:
             }
           : { report: { outcome: "done", summary: input.nodeID === "prep" ? "preserved preparation" : "finished", feedback: "", evidence: [] } },
       })
-      const run = await store.createRun(makeRunRecord({
+      const run = await createOwnedRun(store, harness, makeRunRecord({
         workflowID: "slow",
         workflowSnapshot: parsed(slow, "slow"),
         maxSteps: 4,
@@ -383,7 +397,7 @@ nodes:
       const { store, harness, runner, invocations } = create({
         scenario: (input) => ++submissions === 1 ? { outcome: "succeeded" } : reports(input),
       })
-      const run = await store.createRun(makeRunRecord({
+      const run = await createOwnedRun(store, harness, makeRunRecord({
         workflowSnapshot: parsed(single, "single"),
         workflowID: "single",
         maxSteps: 2,
@@ -430,7 +444,7 @@ nodes:
 
     it("blocks an idle node without a terminal outcome after restart", async () => {
       const { store, harness, runner } = create({ scenario: () => ({ unknownTerminal: true }) })
-      const run = await store.createRun(makeRunRecord({
+      const run = await createOwnedRun(store, harness, makeRunRecord({
         workflowSnapshot: parsed(single, "single"),
         workflowID: "single",
         maxSteps: 2,
@@ -458,7 +472,7 @@ nodes:
 
     it("blocks ambiguous admission after restart instead of re-prompting", async () => {
       const { store, harness, runner } = create({ variant: { admission: "ambiguous" } })
-      const run = await store.createRun(makeRunRecord({
+      const run = await createOwnedRun(store, harness, makeRunRecord({
         workflowSnapshot: parsed(single, "single"),
         workflowID: "single",
         maxSteps: 2,
@@ -484,7 +498,7 @@ nodes:
 
     it("fails a native failure without retrying the node", async () => {
       const { store, runner, harness } = create({ scenario: () => ({ outcome: "failed" }) })
-      const run = await store.createRun(makeRunRecord({
+      const run = await createOwnedRun(store, harness, makeRunRecord({
         workflowSnapshot: parsed(single, "single"),
         workflowID: "single",
         maxSteps: 2,
@@ -498,7 +512,7 @@ nodes:
 
     it("reuses a prepared session when the harness proves the prompt was never admitted", async () => {
       const { store, harness, runner } = create({ scenario: reports })
-      const run = await store.createRun(makeRunRecord({
+      const run = await createOwnedRun(store, harness, makeRunRecord({
         workflowSnapshot: parsed(single, "single"),
         workflowID: "single",
         maxSteps: 2,
@@ -527,7 +541,7 @@ nodes:
 
     it("blocks instead of re-admitting when a prompt may already be in flight", async () => {
       const { store, harness, runner } = create({ scenario: reports })
-      const run = await store.createRun(makeRunRecord({
+      const run = await createOwnedRun(store, harness, makeRunRecord({
         workflowSnapshot: parsed(single, "single"),
         workflowID: "single",
         maxSteps: 2,
@@ -552,7 +566,7 @@ nodes:
 
     it("does not duplicate execution when start is called twice", async () => {
       const { store, runner, harness } = create({ scenario: () => ({ ...reports({ agent: "developer" }), delayMs: 20 }) })
-      const run = await store.createRun(makeRunRecord({
+      const run = await createOwnedRun(store, harness, makeRunRecord({
         workflowSnapshot: parsed(`version: 1
 name: single
 entry: developer
@@ -570,9 +584,9 @@ nodes:
     })
 
     it("isolates concurrent runs in the same store", async () => {
-      const { store, runner } = create({ scenario: (input) => ({ ...reports(input), delayMs: 20 }) })
-      const first = await store.createRun(makeRunRecord({ runID: "run_0000000001_aaaaaa" }))
-      const second = await store.createRun(makeRunRecord({ runID: "run_0000000002_bbbbbb", createdAt: 2_000 }))
+      const { store, runner, harness } = create({ scenario: (input) => ({ ...reports(input), delayMs: 20 }) })
+      const first = await createOwnedRun(store, harness, makeRunRecord({ runID: "run_0000000001_aaaaaa" }))
+      const second = await createOwnedRun(store, harness, makeRunRecord({ runID: "run_0000000002_bbbbbb", createdAt: 2_000 }))
       await Promise.all([runner.start("prj_1", first.runID), runner.start("prj_1", second.runID)])
       const [left, right] = await Promise.all([
         waitForRun(store, "prj_1", first.runID, (item) => item.status === "completed"),
@@ -600,9 +614,13 @@ nodes:
 
       const adopting = create({ variant: { adoptLegacyRuns: true } })
       const adopted = await adopting.store.createRun(makeRunRecord({ runID: "run_0000000004_legacy" }))
-      await adopting.runner.start("prj_1", adopted.runID)
-      const adoptedFinal = await waitForRun(adopting.store, "prj_1", adopted.runID, (item) => item.status === "completed")
-      expect(adoptedFinal.status).toBe("completed")
+      if (adopting.harness.capabilities.sessions.adoptLegacyRuns) {
+        await adopting.runner.start("prj_1", adopted.runID)
+        const adoptedFinal = await waitForRun(adopting.store, "prj_1", adopted.runID, (item) => item.status === "completed")
+        expect(adoptedFinal.status).toBe("completed")
+      } else {
+        await expect(adopting.runner.start("prj_1", adopted.runID)).rejects.toBeInstanceOf(NotResumableError)
+      }
     })
 
     it("backs declared security capabilities with an actual probe", async () => {

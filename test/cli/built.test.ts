@@ -13,7 +13,9 @@ const packageVersion = (JSON.parse(readFileSync("package.json", "utf8")) as { ve
 describe.skipIf(!existsSync(cli))("built flowgraph CLI", () => {
   it("executes help, version, inspection, and the missing-adapter path", async () => {
     expect((await exec(process.execPath, [cli, "--version"])).stdout.trim()).toBe(packageVersion)
-    expect((await exec(process.execPath, [cli, "--help"])).stdout).toContain("Usage: flowgraph")
+    const help = (await exec(process.execPath, [cli, "--help"])).stdout
+    expect(help).toContain("Usage: flowgraph")
+    expect(help).toContain("--harness")
 
     const project = await fs.mkdtemp(path.join(os.tmpdir(), "awf-built-"))
     try {
@@ -21,6 +23,12 @@ describe.skipIf(!existsSync(cli))("built flowgraph CLI", () => {
         .toContain("No workflows found")
       await expect(exec(process.execPath, [cli, "--project", project, "run", "missing", "smoke"]))
         .rejects.toMatchObject({ code: 3 })
+      await expect(exec(process.execPath, [cli, "--project", project, "--harness", "nope", "list"]))
+        .rejects.toMatchObject({ code: 2 })
+      await expect(exec(process.execPath, [cli, "--project", project, "--harness", "copilot", "--adapter-module", "x.mjs", "list"]))
+        .rejects.toMatchObject({ code: 2 })
+      await expect(exec(process.execPath, [cli, "--project", project, "--copilot-permission-policy", "workspace", "list"]))
+        .rejects.toMatchObject({ code: 2 })
     } finally {
       await fs.rm(project, { recursive: true, force: true })
     }

@@ -178,3 +178,19 @@ Runnable workflows live in [`examples/.flowgraph`](../examples/.flowgraph), with
 - `parallel-review.yaml` — parallel security and review branches with a workflow call and a join
 
 Codex profile and workflow examples are under [`examples/codex`](../examples/codex).
+
+Copilot profiles live in `.github/agents/*.agent.md` (YAML frontmatter with
+prompt body and optional description, tools, model, skills, and MCP servers).
+Agents are selected explicitly for each node session; FlowGraph registers
+`flowgraph_report` alongside the selected agent's tools and does not rely on
+Copilot's sub-agent/fleet scheduler for routing. Start the standalone CLI with:
+
+```bash
+flowgraph run development "implement it" --harness copilot
+flowgraph run development "implement it" --harness copilot --copilot-permission-policy workspace
+```
+
+The default `deny` policy rejects tool requests; the opt-in `workspace` policy
+allows only workspace file reads/writes outside protected paths. See the
+checked-in fixture under [`examples/copilot`](../examples/copilot) and
+[`docs/adapters.md`](adapters.md#github-copilot-sdk-adapter).
