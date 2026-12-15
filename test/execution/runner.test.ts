@@ -10,6 +10,8 @@ import {
   NotResumableError,
   PermissionPendingError,
   WorkflowRunner,
+  nodeSessionTitle,
+  runScopeTitle,
   type RunUpdatedPayload,
 } from "../../src/execution/runner.js"
 import { FakeHarness, type Behavior, type FakeHarnessOptions } from "../fixtures/fake-harness.js"
@@ -39,6 +41,7 @@ afterEach(async () => {
 function setup(
   scenario: (input: { nodeID: string; agent: string }, callIndex: number) => Behavior,
   options: FakeHarnessOptions = {},
+  runnerOptions: { pollIntervalMs?: number; recoveryGraceMs?: number } = {},
 ) {
   const storage = new MemoryStorage()
   const store = new WorkflowStore(storage)
@@ -58,13 +61,13 @@ function setup(
         events.push(event)
       },
       now: () => now,
-      options: { pollIntervalMs: 5, recoveryGraceMs: 50 },
+      options: { pollIntervalMs: 5, recoveryGraceMs: 50, ...runnerOptions },
     })
     runners.push(runner)
     return runner
   }
   const runner = newRunner()
-  return { storage, store, native, locks, invocations, runner, newRunner, events,
+  return { storage, store, native, intake, locks, invocations, runner, newRunner, events,
     advanceTime: (ms: number) => { now += ms } }
 }
 
@@ -85,7 +88,88 @@ async function createRun(
   return store.createRun(base)
 }
 
+describe("runScopeTitle", () => {
+  it("derives a bounded readable title from the workflow objective without run IDs", () => {
+    expect(runScopeTitle("development", "Implement\n  dark mode")).toBe("Development · Implement dark mode")
+    expect(runScopeTitle("sample", "   ")).toBe("Sample")
+    expect(runScopeTitle("sample", "")).toBe("Sample")
+    expect(runScopeTitle("", "Fix login")).toBe("Fix login")
+    const long = runScopeTitle("sample", "x".repeat(500))
+    expect(long.startsWith("Sample · x")).toBe(true)
+    expect(long.length).toBeLessThanOrEqual(100)
+  })
+
+  it("builds concise deterministic child titles", () => {
+    expect(nodeSessionTitle("Analyst", 1)).toBe("Analyst · Step 1")
+    expect(nodeSessionTitle("  Opus   Reviewer ", 12)).toBe("Opus Reviewer · Step 12")
+    expect(nodeSessionTitle("", 2)).toBe("Node · Step 2")
+  })
+})
+
 describe("WorkflowRunner", () => {
+  it("names new scopes from the objective, uses readable child titles, and keeps run associations", async () => {
+    const { store, native, runner } = setup((input, callIndex) => ({
+      report: input.agent === "developer"
+        ? { outcome: "done", summary: "implemented", feedback: "", evidence: [] }
+        : {
+            outcome: callIndex % 2 === 1 ? "changes_requested" : "approved",
+            summary: "reviewed", feedback: "", evidence: [],
+          },
+    }))
+    const createScope = vi.spyOn(native, "createRunScope")
+    const createSession = vi.spyOn(native, "createSession")
+    const first = await createRun(store, {
+      runID: "run_0000000001_alpha",
+      objective: "Implement\n  dark mode",
+      runSessionID: null,
+    })
+    const second = await createRun(store, {
+      runID: "run_0000000002_beta",
+      objective: "Fix the login bug",
+      runSessionID: null,
+    })
+
+    await runner.start("prj_1", first.runID)
+    const firstFinal = await waitForRun(store, "prj_1", first.runID, (item) => item.status === "completed")
+    await runner.start("prj_1", second.runID)
+    const secondFinal = await waitForRun(store, "prj_1", second.runID, (item) => item.status === "completed")
+
+    expect(createScope).toHaveBeenCalledTimes(2)
+    expect(createScope.mock.calls.map(([input]) => input.title)).toEqual([
+      "Sample · Implement dark mode",
+      "Sample · Fix the login bug",
+    ])
+    for (const [input] of createScope.mock.calls) {
+      expect(input.title).not.toMatch(/run_/u)
+      expect(input.metadata).toMatchObject({ plugin: "flowgraph", kind: "workflow-run", workflowID: "sample" })
+    }
+    expect(native.sessions.get(firstFinal.runSessionID!)?.title).toBe("Sample · Implement dark mode")
+    expect(native.sessions.get(secondFinal.runSessionID!)?.title).toBe("Sample · Fix the login bug")
+
+    expect(createSession).toHaveBeenCalledTimes(8)
+    const expectedTitles = ["Developer · Step 1", "Reviewer · Step 2", "Developer · Step 3", "Reviewer · Step 4"]
+    const inputs = createSession.mock.calls.map(([input]) => input)
+    expect(inputs.map((input) => input.title)).toEqual([...expectedTitles, ...expectedTitles])
+    for (const input of inputs) {
+      expect(input.title).not.toContain(first.runID)
+      expect(input.title).not.toContain(second.runID)
+      expect(input.title).not.toContain(input.metadata.stepID)
+      const expectedParent = input.metadata.runID === first.runID ? firstFinal.runSessionID : secondFinal.runSessionID
+      expect(input.parent).toBe(expectedParent)
+      expect(input.metadata).toMatchObject({
+        plugin: "flowgraph", kind: "workflow-node", workflowID: "sample", nodeID: expect.any(String), stepID: expect.any(String),
+      })
+      expect([first.runID, second.runID]).toContain(input.metadata.runID)
+    }
+    for (const final of [firstFinal, secondFinal]) {
+      const children = [...native.sessions.values()].filter((session) => session.parentID === final.runSessionID)
+      expect(children).toHaveLength(4)
+      expect(children.every((child) => typeof child.title === "string" && child.title.length > 0)).toBe(true)
+      expect(final.steps).toHaveLength(4)
+      expect(final.steps.every((step) => children.some((child) => child.id === step.sessionID))).toBe(true)
+    }
+  })
+
   it("runs the development loop and completes after an approval", async () => {
     const { store, native, runner } = setup((input, callIndex) => {
       if (input.agent === "developer") {
@@ -503,10 +587,8 @@ nodes:
     })
     const seeded = await store.mutateRun("prj_1", run.runID, null, (draft) => {
       draft.runSessionID = root.ref
-      draft.currentNode = "a"
-      draft.nextNode = "a"
       draft.stepCount = 1
-      draft.activeStep = {
+      draft.execution!.branches[0]!.active = {
         stepID,
         stepIndex: 1,
         attempt: 1,
@@ -600,10 +682,8 @@ nodes:
     const node = await native.createSession({ parent: root.ref, agentRef: "developer", title: "a", metadata: {} })
     await store.mutateRun("prj_1", run.runID, null, (draft) => {
       draft.runSessionID = root.ref
-      draft.currentNode = "a"
-      draft.nextNode = "a"
       draft.stepCount = 1
-      draft.activeStep = {
+      draft.execution!.branches[0]!.active = {
         stepID: "step_000001_a001",
         stepIndex: 1,
         attempt: 1,
@@ -843,6 +923,45 @@ nodes:
     expect(step?.turnAccounting).toEqual(expectedTurns)
     expect(completed.usage).toEqual(usage)
     expect(completed.audit).toEqual(runAudit)
+  })
+
+  it("preserves observed and newly settled accounting when historical step records are missing", async () => {
+    const legacyAudit = {
+      toolCalls: [{ name: "legacy", status: "completed" as const, at: 500, mutating: true, nativeID: "legacy_call" }],
+      mutatingToolCalls: 1,
+    }
+    const { store, runner } = setup((input) => ({
+      report: {
+        outcome: input.nodeID === "reviewer" ? "approved" : "done",
+        summary: "done", feedback: "", evidence: [],
+      },
+      usage,
+      audit,
+    }))
+    const run = await createRun(store, {
+      usage: { ...zeroUsage(), input: 100, complete: true },
+      audit: legacyAudit,
+      stepCount: 1,
+      steps: [{
+        stepID: "step_000000_legacy",
+        seq: 1,
+        nodeID: "legacy",
+        status: "completed",
+        sessionID: "sess_legacy",
+        startedAt: 1_000,
+        completedAt: 1_100,
+      }],
+    })
+    await runner.start("prj_1", run.runID)
+    const final = await waitForRun(store, "prj_1", run.runID, (item) => item.status === "completed")
+    expect(final.steps).toHaveLength(3)
+    expect(final.usage).toMatchObject({ input: 122, output: 14, reasoning: 4, complete: false })
+    expect(final.audit.toolCalls).toHaveLength(3)
+    expect(final.audit.toolCalls[0]).toMatchObject({ name: "legacy", nativeID: "legacy_call" })
+    const settled = final.steps.filter((step) => step.nodeID !== "legacy")
+    expect(final.audit.toolCalls.slice(1).map((call) => call.nativeID).sort())
+      .toEqual(settled.map((step) => `${step.stepID}/item_shell_1`).sort())
+    expect(final.audit.mutatingToolCalls).toBe(3)
   })
 
   it("reconciles improved accounting for an existing ambiguous step without double counting", async () => {
@@ -1964,4 +2083,224 @@ it("recovers runs only from the mounted location when worktrees share project st
 
   expect(native.prompts).toHaveLength(2)
   expect(await store.getRun(project.id, second.runID)).toEqual(second)
+})
+
+describe("prompt advancement from confirmed completion", () => {
+  const slowPoll = { pollIntervalMs: 60_000, recoveryGraceMs: 50 }
+  const report = (outcome: string, summary: string) => ({ outcome, summary, feedback: "", evidence: [] })
+
+  it("advances normal and rework routes without waiting for the fallback poll interval", async () => {
+    const { store, native, runner } = setup(
+      ({ agent }, callIndex) => ({
+        report: agent === "developer"
+          ? report("done", "implemented")
+          : report(callIndex === 1 ? "changes_requested" : "approved", callIndex === 1 ? "fix it" : "approved"),
+      }),
+      { notifications: true },
+      slowPoll,
+    )
+    const run = await createRun(store)
+    await runner.start("prj_1", run.runID)
+    const final = await waitForRun(store, "prj_1", run.runID, (item) => item.status === "completed")
+    expect(final.steps.map((step) => step.nodeID)).toEqual(["developer", "reviewer", "developer", "reviewer"])
+    expect(native.prompts.map((prompt) => prompt.agent)).toEqual(["developer", "reviewer", "developer", "reviewer"])
+  })
+
+  it("does not dispatch when a report arrives before the provider confirms completion", async () => {
+    const { store, native, intake, runner } = setup(
+      ({ agent }) => agent === "developer"
+        ? { delayMs: 60_000 }
+        : { report: report("approved", "approved") },
+      { notifications: true },
+      slowPoll,
+    )
+    const run = await createRun(store)
+    await runner.start("prj_1", run.runID)
+    const active = await waitForRun(store, "prj_1", run.runID, (item) => item.activeStep?.phase === "prompted")
+    const sessionID = active.activeStep!.sessionID
+    await intake.submit({
+      session: sessionID,
+      messageRef: "msg_early",
+      toolCallRef: "call_early",
+      result: report("done", "early report"),
+    })
+    expect(await store.getReport("prj_1", run.runID, active.activeStep!.stepID)).toBeDefined()
+    native.emitSessionChange(sessionID)
+    native.emitSessionChange(sessionID)
+    await new Promise((resolve) => setTimeout(resolve, 80))
+    const early = (await store.getRun("prj_1", run.runID))!
+    expect(early.status).toBe("running")
+    expect(early.steps).toEqual([])
+    expect(early.activeStep?.nodeID).toBe("developer")
+    expect(native.prompts).toHaveLength(1)
+
+    native.release(sessionID)
+    const final = await waitForRun(store, "prj_1", run.runID, (item) => item.status === "completed")
+    expect(final.steps.map((step) => step.nodeID)).toEqual(["developer", "reviewer"])
+    expect(native.prompts.map((prompt) => prompt.nodeID)).toEqual(["developer", "reviewer"])
+  })
+
+  it("ignores duplicate and late session notifications without duplicating steps or prompts", async () => {
+    const { store, native, runner } = setup(
+      ({ agent }) => agent === "developer"
+        ? { report: report("done", "implemented") }
+        : { delayMs: 60_000, report: report("approved", "approved") },
+      { notifications: true },
+      slowPoll,
+    )
+    const run = await createRun(store)
+    await runner.start("prj_1", run.runID)
+    await waitForRun(store, "prj_1", run.runID, (item) => item.steps.length === 1 && item.activeStep?.nodeID === "reviewer")
+    const developerSession = native.prompts[0]!.sessionID
+    const reviewerSession = native.prompts[1]!.sessionID
+    for (let index = 0; index < 5; index += 1) {
+      native.emitSessionChange(developerSession)
+      native.emitSessionChange(reviewerSession)
+    }
+    await new Promise((resolve) => setTimeout(resolve, 60))
+    const mid = (await store.getRun("prj_1", run.runID))!
+    expect(mid.steps).toHaveLength(1)
+    expect(mid.activeStep?.nodeID).toBe("reviewer")
+    expect(native.prompts).toHaveLength(2)
+
+    native.release(reviewerSession)
+    const final = await waitForRun(store, "prj_1", run.runID, (item) => item.status === "completed")
+    expect(final.steps.map((step) => step.nodeID)).toEqual(["developer", "reviewer"])
+    expect(native.prompts).toHaveLength(2)
+
+    native.emitSessionChange(developerSession)
+    native.emitSessionChange(reviewerSession)
+    await new Promise((resolve) => setTimeout(resolve, 60))
+    const after = (await store.getRun("prj_1", run.runID))!
+    expect(after.status).toBe("completed")
+    expect(after.steps).toHaveLength(2)
+    expect(native.prompts).toHaveLength(2)
+  })
+
+  it("dispatches the successor promptly when a timeout-reconciled completion is confirmed", async () => {
+    const workflow = `version: 1
+name: sample
+entry: developer
+limits: { max_steps: 4, timeout_seconds: 60, node_timeout_seconds: 1 }
+nodes:
+  developer: { agent: developer, next: reviewer }
+  reviewer: { agent: reviewer, next: complete }
+`
+    const { store, native, runner } = setup(
+      ({ agent }) => agent === "developer"
+        ? { delayMs: 60_000, completeOnCancel: report("done", "completed during timeout") }
+        : { report: report("done", "reviewed") },
+      { notifications: true },
+      slowPoll,
+    )
+    const run = await createRun(store, {}, workflow)
+    await runner.start("prj_1", run.runID)
+    const active = await waitForRun(store, "prj_1", run.runID, (item) => item.activeStep?.phase === "prompted")
+    const sessionID = active.activeStep!.sessionID
+    await store.mutateRun("prj_1", run.runID, active.revision, (draft) => {
+      draft.execution!.branches[0]!.active!.startedAt = 0
+    })
+    native.emitSessionChange(sessionID)
+    const final = await waitForRun(store, "prj_1", run.runID, (item) => item.status === "completed")
+    expect(final.steps.map((step) => step.nodeID)).toEqual(["developer", "reviewer"])
+    expect(native.prompts.map((prompt) => prompt.nodeID)).toEqual(["developer", "reviewer"])
+    expect(native.prompts).toHaveLength(2)
+  })
+
+  it("does not dispatch another node after a terminal outcome", async () => {
+    const workflow = `version: 1
+name: sample
+entry: developer
+limits: { max_steps: 2, timeout_seconds: 60 }
+nodes:
+  developer: { agent: developer, next: complete }
+`
+    const { store, native, runner } = setup(
+      () => ({ report: report("done", "done") }),
+      { notifications: true },
+      slowPoll,
+    )
+    const run = await createRun(store, {}, workflow)
+    await runner.start("prj_1", run.runID)
+    const final = await waitForRun(store, "prj_1", run.runID, (item) => item.status === "completed")
+    expect(final.steps).toHaveLength(1)
+    expect(native.prompts).toHaveLength(1)
+    native.emitSessionChange(native.prompts[0]!.sessionID)
+    await new Promise((resolve) => setTimeout(resolve, 60))
+    const after = (await store.getRun("prj_1", run.runID))!
+    expect(after.status).toBe("completed")
+    expect(after.steps).toHaveLength(1)
+    expect(native.prompts).toHaveLength(1)
+  })
+
+  it("resumes a durable completed-step route checkpoint and admits the successor exactly once", async () => {
+    const { store, native, newRunner } = setup(
+      ({ agent }) => ({ report: report(agent === "developer" ? "done" : "approved", "work") }),
+      { notifications: true },
+      slowPoll,
+    )
+    const workflow = parseWorkflowSource(source, { workflowID: "sample" }).workflow!
+    const stepID = "step_000001_a001"
+    const completedAt = 1_100
+    const run = await createRun(store, {
+      workflowSnapshot: workflow,
+      status: "running",
+      stepCount: 1,
+      currentNode: "reviewer",
+      nextNode: "reviewer",
+      activeStep: null,
+      lastStep: {
+        stepID,
+        seq: 1,
+        nodeID: "developer",
+        outcome: "done",
+        status: "completed",
+        sessionID: "sess_previous",
+        startedAt: 1_000,
+        completedAt,
+      },
+      steps: [{
+        stepID,
+        seq: 1,
+        nodeID: "developer",
+        outcome: "done",
+        status: "completed",
+        sessionID: "sess_previous",
+        startedAt: 1_000,
+        completedAt,
+      }],
+      runSessionID: null,
+    })
+    await store.putStep("prj_1", {
+      schemaVersion: 1,
+      runID: run.runID,
+      stepID,
+      seq: 1,
+      nodeID: "developer",
+      agentID: "developer",
+      sessionID: "sess_previous",
+      promptMessageID: "msg_previous",
+      attempt: 1,
+      status: "completed",
+      nativeOutcome: "succeeded",
+      result: report("done", "durable completion"),
+      usage: zeroUsage(),
+      audit: { toolCalls: [], mutatingToolCalls: 0 },
+      startedAt: 1_000,
+      completedAt,
+    })
+
+    const fresh = newRunner()
+    await fresh.recoverProject("prj_1")
+    const final = await waitForRun(store, "prj_1", run.runID, (item) => item.status === "completed")
+    expect(final.steps.map((step) => step.nodeID)).toEqual(["developer", "reviewer"])
+    expect(native.prompts.map((prompt) => prompt.nodeID)).toEqual(["reviewer"])
+    expect(native.prompts).toHaveLength(1)
+
+    await fresh.recoverProject("prj_1")
+    native.emitSessionChange(native.prompts[0]!.sessionID)
+    await new Promise((resolve) => setTimeout(resolve, 60))
+    expect(native.prompts).toHaveLength(1)
+    expect((await store.getRun("prj_1", run.runID))?.steps).toHaveLength(2)
+  })
 })

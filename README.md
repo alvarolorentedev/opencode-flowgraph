@@ -64,7 +64,7 @@ Add FlowGraph to the existing `plugins` array in your project's `opencode.jsonc`
 }
 ```
 
-These examples target `@alvarolorentedev/opencode-flowgraph@2.0.1`; omit the version suffix to follow the latest release.
+Use `@alvarolorentedev/opencode-flowgraph@latest` for stable releases, `@alvarolorentedev/opencode-flowgraph@next` for the newest tested candidate, or an exact version such as `@alvarolorentedev/opencode-flowgraph@2.0.1` for reproducible installs. Dist-tags are pointers: an ordinary SemVer range can resolve a published `@next` candidate while `@latest` is unchanged.
 
 **2. Define your agents**
 
@@ -157,7 +157,7 @@ Restart OpenCode in your project and enter:
 Register the marketplace in Terminal:
 
 ```bash
-codex plugin marketplace add alvarolorentedev/opencode-flowgraph --ref v2.0.1
+codex plugin marketplace add alvarolorentedev/opencode-flowgraph --ref main
 ```
 
 Open **Codex Desktop → Plugins Directory → FlowGraph Alpha → FlowGraph → Install**. Open a trusted project and ask:
@@ -186,9 +186,26 @@ Discover complementary tools from the Computalis ecosystem. Each works independe
 
 **Ready to share what your agents built? [Try CloudLink](https://opencodecloud.link/?utm_source=flowgraph&utm_medium=github&utm_campaign=ecosystem&utm_content=delivery_cta).**
 
+## Releases
+
+FlowGraph follows [SemVer 2.0.0](https://semver.org/) and [Conventional Commits](https://www.conventionalcommits.org/). Every package-affecting merge to `main` is validated and published to npm `@next` automatically; `@latest` moves only when a maintainer promotes an exact tested version.
+
+- `fix:` and `perf:` are patches.
+- `feat:` is a minor release.
+- `!` or a `BREAKING CHANGE:` footer is a major release.
+- `docs:`, `test:`, `ci:`, `build:`, `chore:` and `refactor:` do not publish by themselves.
+
+```sh
+npm install @alvarolorentedev/opencode-flowgraph@next
+npm install @alvarolorentedev/opencode-flowgraph@latest
+npm install @alvarolorentedev/opencode-flowgraph@2.0.1
+```
+
+Public behavior changes update the matching docs in the same pull request; breaking changes include migration notes. See [Development, releases and verification](docs/development.md#releasing).
+
 ## Resources
 
-[Workflow examples](https://github.com/alvarolorentedev/opencode-flowgraph/tree/main/examples) · [Workflow guide](https://github.com/alvarolorentedev/opencode-flowgraph/blob/main/docs/guide.md) · [Setup and technical reference](docs/reference.md) · [Releases](https://github.com/alvarolorentedev/opencode-flowgraph/releases) · [Report an issue](https://github.com/alvarolorentedev/opencode-flowgraph/issues)
+[Workflow examples](https://github.com/alvarolorentedev/opencode-flowgraph/tree/main/examples) · [Workflow guide](https://github.com/alvarolorentedev/opencode-flowgraph/blob/main/docs/guide.md) · [Direct harness adapters](docs/adapters.md#direct-native-harness-use-without-the-workflow-engine) · [Setup and technical reference](docs/reference.md) · [Releases](https://github.com/alvarolorentedev/opencode-flowgraph/releases) · [Report an issue](https://github.com/alvarolorentedev/opencode-flowgraph/issues)
 
 **If FlowGraph helps you build better with AI agents, [give it a star](https://github.com/alvarolorentedev/opencode-flowgraph) and share your workflows.**
 

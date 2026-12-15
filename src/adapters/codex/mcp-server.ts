@@ -3,6 +3,11 @@ import { randomUUID } from "node:crypto"
 import { homedir } from "node:os"
 import { constants as fsConstants, promises as fs } from "node:fs"
 import path from "node:path"
+import { z } from "zod"
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js"
+import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
+import { ErrorCode, McpError, type CallToolResult, type ElicitRequestFormParams, type ServerCapabilities } from "@modelcontextprotocol/sdk/types.js"
+import { registerAppResource } from "@modelcontextprotocol/ext-apps/server"
 import { FileSystemStoragePort } from "../../storage/index.js"
 import { createFlowgraphRuntime, type FlowgraphRuntime } from "../../runtime/create.js"
 import { sha256 } from "../../util/hash.js"
@@ -21,59 +26,21 @@ import {
   latestRunID,
 } from "./graph-view.js"
 
-const tools = [
-  { name: "flowgraph_list", description: "Discover project workflows and Codex agent profiles.", inputSchema: { type: "object", properties: {}, additionalProperties: false } },
-  { name: "flowgraph_setup", description: "Create the FlowGraph starter workflow and missing developer and reviewer profiles without replacing existing files.", inputSchema: { type: "object", properties: {}, additionalProperties: false } },
-  { name: "flowgraph_run", description: "Start a project workflow and return its run ID.", inputSchema: { type: "object", properties: { workflowID: { type: "string", description: "Workflow name shown by flowgraph_list." }, objective: { type: "string", description: "The result the workflow should deliver." }, requestID: { type: "string", description: "A unique value for this start request." }, memoryContextID: { type: "string", description: "Optional opaque task context identity shared by authorized runs for this task." } }, required: ["workflowID", "objective", "requestID"], additionalProperties: false } },
-  { name: "flowgraph_status", description: "Inspect workflow progress, results, blockers, and pending permissions.", inputSchema: { type: "object", properties: { runID: { type: "string" } }, required: ["runID"], additionalProperties: false } },
-  { name: GRAPH_TOOL_NAME, title: "FlowGraph", description: "Show the workflow graph, active node, node states, blockers, and pending permissions for a FlowGraph run. If runID is omitted, show the latest run. The FlowGraph conversation panel uses this data; calling the tool does not guarantee the panel is focused.", inputSchema: { type: "object", properties: { runID: { type: "string", description: "Run ID from flowgraph_run or flowgraph_status. Omit to use the latest run." } }, additionalProperties: false } },
-  { name: "flowgraph_pause", description: "Pause a workflow after its active native turns drain.", inputSchema: controlSchema() },
-  { name: "flowgraph_resume", description: "Resume a paused workflow. Ambiguous work requires a verified user confirmation.", inputSchema: controlSchema() },
-  { name: "flowgraph_cancel", description: "Cancel a workflow and report whether native work stopped.", inputSchema: controlSchema() },
-  { name: "flowgraph_respond", description: "Ask the user to choose an outcome for a blocked human workflow step.", inputSchema: { type: "object", properties: { runID: { type: "string" } }, required: ["runID"], additionalProperties: false } },
-]
-
-function controlSchema() {
-  return { type: "object", properties: { runID: { type: "string" }, expectedRevision: { type: "integer", minimum: 0 } }, required: ["runID", "expectedRevision"], additionalProperties: false }
-}
-
 type Message = Record<string, any>
 type ExecutionContext = { project: string; projectID: string; codex: string; codexHome: string }
-const pendingClient = new Map<string | number, { resolve: (value: Message) => void; reject: (error: Error) => void; timer: NodeJS.Timeout }>()
 const runtimes = new Map<string, Promise<FlowgraphRuntime>>()
-let serverID = 0
-let clientCapabilities: Message = {}
-let buffer = ""
+let shuttingDown: Promise<void> | undefined
 
-function send(message: Message): void { process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`) }
-function reply(id: number | string, result: unknown): void { send({ id, result }) }
-function errorReply(id: number | string, code: number, message: string): void { send({ id, error: { code, message } }) }
-function text(value: unknown, isError = false): Message { return { content: [{ type: "text", text: JSON.stringify(value, null, 2) }], ...(isError ? { isError: true } : {}) } }
-function toolResult(value: unknown, structuredContent?: unknown, meta?: Message): Message {
+function text(value: unknown, isError = false): CallToolResult { return { content: [{ type: "text", text: JSON.stringify(value, null, 2) }], ...(isError ? { isError: true } : {}) } }
+function toolResult(value: unknown, structuredContent?: unknown, meta?: Message): CallToolResult {
   return {
     content: [{ type: "text", text: JSON.stringify(value, null, 2) }],
-    ...(structuredContent === undefined ? {} : { structuredContent }),
+    ...(structuredContent === undefined ? {} : { structuredContent: structuredContent as Record<string, unknown> }),
     ...(meta === undefined ? {} : { _meta: meta }),
   }
 }
 
-function toolsFor(capabilities: Message): Message[] {
-  const meta = graphToolMeta(hostSurfaces(capabilities))
-  return meta === undefined
-    ? tools
-    : tools.map((tool) => tool.name === GRAPH_TOOL_NAME ? { ...tool, _meta: meta } : tool)
-}
-
-function clientRequest(method: string, params: Message, timeoutMs = 120_000): Promise<Message> {
-  const id = `flowgraph_${++serverID}`
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => { pendingClient.delete(id); reject(new Error(`user interaction timed out waiting for ${method}`)) }, timeoutMs)
-    pendingClient.set(id, { resolve, reject, timer })
-    send({ id, method, params })
-  })
-}
-
-async function executionContext(params: Message | undefined): Promise<ExecutionContext> {
+async function executionContext(params: unknown): Promise<ExecutionContext> {
   const { projectPath, codexExecutable } = projectContextFromToolParams(params)
   const codex = codexExecutable
   if (typeof codex !== "string" || !path.isAbsolute(codex)) {
@@ -132,7 +99,7 @@ async function createRuntime(context: ExecutionContext): Promise<FlowgraphRuntim
   }
 }
 
-async function runtimeFor(params: Message | undefined): Promise<FlowgraphRuntime> {
+async function runtimeFor(params: unknown): Promise<FlowgraphRuntime> {
   const context = await executionContext(params)
   let pending = runtimes.get(context.projectID)
   if (!pending) {
@@ -254,19 +221,30 @@ async function setup(runtime: FlowgraphRuntime): Promise<Message> {
 }
 
 async function elicit(message: string, outcomes: string[]): Promise<string> {
-  if (!clientCapabilities.elicitation) throw new Error("Codex cannot collect a verified choice here. The run remains blocked until you answer in a supported Codex prompt.")
-  const response = await clientRequest("elicitation/create", { message, requestedSchema: {
-    type: "object", properties: { outcome: { type: "string", title: "Choose an outcome", enum: outcomes } },
-    required: ["outcome"], additionalProperties: false,
-  } })
+  if (!server.server.getClientCapabilities()?.elicitation) throw new Error("Codex cannot collect a verified choice here. The run remains blocked until you answer in a supported Codex prompt.")
+  let response
+  try {
+    response = await server.server.elicitInput({
+      mode: "form",
+      message,
+      requestedSchema: {
+        type: "object", properties: { outcome: { type: "string", title: "Choose an outcome", enum: outcomes } },
+        required: ["outcome"], additionalProperties: false,
+      } as unknown as ElicitRequestFormParams["requestedSchema"],
+    }, { timeout: 120_000 })
+  } catch (error) {
+    if (error instanceof McpError && error.code === ErrorCode.RequestTimeout) throw new Error("user interaction timed out waiting for elicitation/create")
+    throw error
+  }
   const action = response.action
   const outcome = response.content?.outcome
-  if (action !== "accept" || !outcomes.includes(outcome)) throw new Error("No verified choice was received. The run remains blocked.")
+  if (action !== "accept" || typeof outcome !== "string" || !outcomes.includes(outcome)) throw new Error("No verified choice was received. The run remains blocked.")
   return outcome
 }
 
-async function callTool(name: string, args: Message, runtime: FlowgraphRuntime): Promise<Message> {
+async function callTool(name: string, args: Message, runtime: FlowgraphRuntime): Promise<CallToolResult> {
   const api = runtime.service
+  const surfaces = hostSurfaces(server.server.getClientCapabilities())
   switch (name) {
     case "flowgraph_list": {
       const [workflows, agents] = await Promise.all([api.listWorkflows(), runtime.harness.listAgents()])
@@ -304,7 +282,7 @@ async function callTool(name: string, args: Message, runtime: FlowgraphRuntime):
       const runID = requested ?? await latestRunID(api)
       if (runID === undefined) {
         const empty = { empty: true, message: "No FlowGraph run is available. Start one with flowgraph_run." }
-        return toolResult(empty, empty, graphResultMeta(hostSurfaces(clientCapabilities)))
+        return toolResult(empty, empty, graphResultMeta(surfaces))
       }
       const graph = graphSnapshot(await api.getRunGraph(runID))
       return toolResult({
@@ -317,7 +295,7 @@ async function callTool(name: string, args: Message, runtime: FlowgraphRuntime):
         pendingPermissions: graph.pendingPermissions,
         failure: graph.failure,
         diagram: graph.diagramText,
-      }, graph, graphResultMeta(hostSurfaces(clientCapabilities)))
+      }, graph, graphResultMeta(surfaces))
     }
     case "flowgraph_pause": return text(await api.pauseRun(String(args.runID), randomUUID(), Number(args.expectedRevision)))
     case "flowgraph_resume": {
@@ -341,73 +319,92 @@ async function callTool(name: string, args: Message, runtime: FlowgraphRuntime):
   }
 }
 
-async function handle(message: Message): Promise<void> {
-  if (message.id !== undefined && message.method === undefined) {
-    const waiter = pendingClient.get(message.id)
-    if (waiter) { clearTimeout(waiter.timer); pendingClient.delete(message.id); message.error ? waiter.reject(new Error(message.error.message ?? "user interaction failed")) : waiter.resolve(message.result ?? {}) }
-    return
-  }
-  if (message.method === "initialize") {
-    clientCapabilities = message.params?.capabilities ?? {}
-    reply(message.id, {
-      protocolVersion: message.params?.protocolVersion ?? "2024-11-05",
-      capabilities: CODEX_MCP_CAPABILITIES,
-      serverInfo: { name: "flowgraph", version: PLUGIN_VERSION },
-    })
-    return
-  }
-  if (message.method === "notifications/initialized" || message.method === "initialized") return
-  if (message.method === "ping") { reply(message.id, {}); return }
-  if (message.method === "tools/list") { reply(message.id, { tools: toolsFor(clientCapabilities) }); return }
-  if (message.method === "resources/list") {
-    reply(message.id, { resources: [{ uri: GRAPH_RESOURCE_URI, name: "FlowGraph", mimeType: GRAPH_RESOURCE_MIME }] })
-    return
-  }
-  if (message.method === "resources/read") {
-    if (message.params?.uri !== GRAPH_RESOURCE_URI) {
-      errorReply(message.id, -32602, "Unknown FlowGraph resource")
-      return
-    }
-    reply(message.id, {
-      contents: [{
-        uri: GRAPH_RESOURCE_URI,
-        mimeType: GRAPH_RESOURCE_MIME,
-        text: GRAPH_VIEW_HTML,
-        _meta: { ui: { prefersBorder: true } },
-      }],
-    })
-    return
-  }
-  if (message.method === "tools/call") {
+function toolHandler(name: string) {
+  return async (args: Message, extra: { _meta?: unknown }): Promise<CallToolResult> => {
     try {
-      const runtime = await runtimeFor(message.params)
-      reply(message.id, await callTool(String(message.params?.name), message.params?.arguments ?? {}, runtime))
+      return await callTool(name, args ?? {}, await runtimeFor(extra))
     } catch (error) {
-      reply(message.id, text({ error: error instanceof Error ? error.message : String(error) }, true))
+      return text({ error: error instanceof Error ? error.message : String(error) }, true)
     }
-    return
   }
-  if (message.id !== undefined) errorReply(message.id, -32601, `Unsupported MCP method ${String(message.method)}`)
 }
 
-process.stdin.setEncoding("utf8")
-process.stdin.on("end", () => { void shutdown() })
-process.stdin.on("data", (chunk: string) => {
-  buffer += chunk
-  let newline = buffer.indexOf("\n")
-  while (newline >= 0) {
-    const line = buffer.slice(0, newline).trim()
-    buffer = buffer.slice(newline + 1)
-    newline = buffer.indexOf("\n")
-    if (!line) continue
-    try { void handle(JSON.parse(line)) } catch (error) { process.stderr.write(`flowgraph: ${String(error)}\n`) }
-  }
+const server = new McpServer(
+  { name: "flowgraph", version: PLUGIN_VERSION },
+  { capabilities: CODEX_MCP_CAPABILITIES as ServerCapabilities },
+)
+
+const controlSchema = { runID: z.string(), expectedRevision: z.number().int().min(0) }
+
+server.registerTool("flowgraph_list", {
+  description: "Discover project workflows and Codex agent profiles.",
+  inputSchema: {},
+}, toolHandler("flowgraph_list"))
+server.registerTool("flowgraph_setup", {
+  description: "Create the FlowGraph starter workflow and missing developer and reviewer profiles without replacing existing files.",
+  inputSchema: {},
+}, toolHandler("flowgraph_setup"))
+server.registerTool("flowgraph_run", {
+  description: "Start a project workflow and return its run ID.",
+  inputSchema: {
+    workflowID: z.string().describe("Workflow name shown by flowgraph_list."),
+    objective: z.string().describe("The result the workflow should deliver."),
+    requestID: z.string().describe("A unique value for this start request."),
+    memoryContextID: z.string().optional().describe("Optional opaque task context identity shared by authorized runs for this task."),
+  },
+}, toolHandler("flowgraph_run"))
+server.registerTool("flowgraph_status", {
+  description: "Inspect workflow progress, results, blockers, and pending permissions.",
+  inputSchema: { runID: z.string() },
+}, toolHandler("flowgraph_status"))
+const graphTool = server.registerTool(GRAPH_TOOL_NAME, {
+  title: "FlowGraph",
+  description: "Show the workflow graph, active node, node states, blockers, and pending permissions for a FlowGraph run. If runID is omitted, show the latest run. The FlowGraph conversation panel uses this data; calling the tool does not guarantee the panel is focused.",
+  inputSchema: { runID: z.string().optional().describe("Run ID from flowgraph_run or flowgraph_status. Omit to use the latest run.") },
+}, toolHandler(GRAPH_TOOL_NAME))
+server.registerTool("flowgraph_pause", {
+  description: "Pause a workflow after its active native turns drain.",
+  inputSchema: controlSchema,
+}, toolHandler("flowgraph_pause"))
+server.registerTool("flowgraph_resume", {
+  description: "Resume a paused workflow. Ambiguous work requires a verified user confirmation.",
+  inputSchema: controlSchema,
+}, toolHandler("flowgraph_resume"))
+server.registerTool("flowgraph_cancel", {
+  description: "Cancel a workflow and report whether native work stopped.",
+  inputSchema: controlSchema,
+}, toolHandler("flowgraph_cancel"))
+server.registerTool("flowgraph_respond", {
+  description: "Ask the user to choose an outcome for a blocked human workflow step.",
+  inputSchema: { runID: z.string() },
+}, toolHandler("flowgraph_respond"))
+
+Object.defineProperty(graphTool, "_meta", {
+  enumerable: true,
+  configurable: true,
+  get: () => graphToolMeta(hostSurfaces(server.server.getClientCapabilities())),
 })
 
-async function shutdown(): Promise<void> {
-  const values = await Promise.allSettled([...runtimes.values()])
-  await Promise.all(values.flatMap((result) => result.status === "fulfilled" ? [result.value.shutdown(), (result.value.harness as CodexHarness).close()] : []))
-  process.exit(0)
+registerAppResource(server, "FlowGraph", GRAPH_RESOURCE_URI, {}, async () => ({
+  contents: [{
+    uri: GRAPH_RESOURCE_URI,
+    mimeType: GRAPH_RESOURCE_MIME,
+    text: GRAPH_VIEW_HTML,
+    _meta: { ui: { prefersBorder: true } },
+  }],
+}))
+
+function shutdown(): Promise<void> {
+  shuttingDown ??= (async () => {
+    await server.close().catch(() => undefined)
+    const values = await Promise.allSettled([...runtimes.values()])
+    await Promise.allSettled(values.flatMap((result) => result.status === "fulfilled" ? [result.value.shutdown(), (result.value.harness as CodexHarness).close()] : []))
+    process.exit(0)
+  })()
+  return shuttingDown
 }
+
+process.stdin.once("end", () => { void shutdown() })
 process.once("SIGTERM", () => { void shutdown() })
 process.once("SIGINT", () => { void shutdown() })
+await server.connect(new StdioServerTransport())

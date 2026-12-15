@@ -137,6 +137,15 @@ export function legacyTerminalDiagnostics(workflow: WorkflowDefinition): Diagnos
           code: "legacy_call_route_pause",
         })
       }
+      for (const [outcome, target] of Object.entries(node.routes)) {
+        if (outcome !== "pause" && target === "pause") {
+          errors.push({
+            path: `nodes.${id}.routes.${outcome}`,
+            message: 'terminal target "pause" is no longer supported; route to "fail"',
+            code: "legacy_terminal_pause",
+          })
+        }
+      }
       if (node.routes.fail === undefined) {
         errors.push({
           path: `nodes.${id}.routes.fail`,

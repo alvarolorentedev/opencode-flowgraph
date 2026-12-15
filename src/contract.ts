@@ -178,7 +178,7 @@ export const RunGraphOutputSchema = z
 export const StartRunInputSchema = z
   .object({
     workflowID: WorkflowIdSchema,
-    objective: z.string().min(1).max(16 * 1024),
+    objective: z.string().min(1),
     requestID: z.string().min(1).max(128),
     memoryContextID: MemoryContextIDSchema.optional(),
   })
@@ -253,7 +253,8 @@ export const CapabilitiesOutputSchema = z
         maxWorkflowBytes: z.number().int().positive(),
         maxNodes: z.number().int().positive(),
         maxSteps: z.number().int().positive(),
-        maxObjectiveBytes: z.number().int().positive(),
+        /** `null` means FlowGraph imposes no application-level objective limit. */
+        maxObjectiveBytes: z.number().int().positive().nullable(),
         maxRuns: z.number().int().positive(),
       })
       .strict(),

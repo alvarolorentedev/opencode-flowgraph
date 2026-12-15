@@ -133,6 +133,7 @@ Mermaid, and validation helpers.
 - Runs written by another harness are visible and read-only.
 - No hosted workflow execution, visual editor, or browser UI.
 - Exactly-once external side effects are not promised. Cost is reported, not capped.
+- FlowGraph imposes no application-level objective or prompt byte cap and never truncates task context. The filesystem state backend still rejects a single stored value over 16 MiB before admission with an explicit storage-limit error.
 - The Desktop GUI is experimental; the TUI and RPC are the stable surfaces.
 
 ## Ready-made examples
@@ -152,6 +153,7 @@ Mermaid, and validation helpers.
 | [Memory](memory.md) | Task-scoped shared memory module, context identity, bounds, Codex fallback |
 | [Roadmap](roadmap.md) | Harness parity status, contract, capabilities, and second-harness gates |
 | [Development](development.md) | Module map, local development, migration, releasing |
+| [Simplification](simplification.md) | Execution/state consolidation and dependency decisions |
 | [Release notes](releases/v1.0.2.md) | Portable runtime, CLI, compatibility, and 1.0.2 limitations |
 
 ## License

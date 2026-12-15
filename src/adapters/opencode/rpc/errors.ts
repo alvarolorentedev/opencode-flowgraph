@@ -1,5 +1,6 @@
 import { WorkflowFileError } from "../../../workflow/loader.js"
 import { StateCorruptionError, RevisionConflictError } from "../../../state/store.js"
+import { StorageValueTooLargeError } from "../../../storage/filesystem.js"
 import { ProjectBusyError, RunOwnershipError } from "../../../state/concurrency.js"
 import {
   AmbiguousResumeError,
@@ -78,7 +79,7 @@ export function toRpcError(context: ErrorContext, error: unknown): unknown {
   if (error instanceof AmbiguousResumeError) {
     return context.error("ambiguous_requires_confirmation", error.message, { message: error.message })
   }
-  if (error instanceof InvalidHumanResponseError) {
+  if (error instanceof InvalidHumanResponseError || error instanceof StorageValueTooLargeError) {
     return context.error("invalid_input", error.message, { message: error.message })
   }
   if (error instanceof NotResumableError) {

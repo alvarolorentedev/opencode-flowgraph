@@ -18,6 +18,7 @@ const CORE_FILES = [
   "src/server-command.ts",
   "src/core.ts",
   "src/cli.ts",
+  "src/harness/index.ts",
 ]
 
 const FORBIDDEN_IMPORT = /(?:from|import)\s*\(?\s*["'][^"']*(?:@opencode\/|adapters\/)[^"']*["']/u
@@ -53,7 +54,7 @@ describe("core / adapter boundary", () => {
 
   it("preserves the plugin exports and adds the portable entry points", () => {
     const pkg = JSON.parse(readFileSync("package.json", "utf8")) as {
-      exports: Record<string, string>
+      exports: Record<string, string | { types?: string; import?: string; default?: string }>
       bin: Record<string, string>
       files: string[]
     }
@@ -65,17 +66,63 @@ describe("core / adapter boundary", () => {
     expect(pkg.exports["./runtime"]).toBe("./dist/runtime.js")
     expect(pkg.exports["./storage"]).toBe("./dist/storage.js")
     expect(pkg.exports["./memory"]).toBe("./dist/memory.js")
+    expect(pkg.exports["./harness"]).toEqual({
+      types: "./src/harness/index.ts",
+      import: "./dist/harness.js",
+      default: "./dist/harness.js",
+    })
+    expect(pkg.exports["./harness/opencode"]).toEqual({
+      types: "./src/harness/opencode.ts",
+      import: "./dist/harness-opencode.js",
+      default: "./dist/harness-opencode.js",
+    })
+    expect(pkg.exports["./harness/codex"]).toEqual({
+      types: "./src/harness/codex.ts",
+      import: "./dist/harness-codex.js",
+      default: "./dist/harness-codex.js",
+    })
     expect(pkg.bin.flowgraph).toBe("./dist/cli.js")
     expect(pkg.files).toContain("dist")
   })
 
   it("keeps built portable entries free of OpenCode imports", () => {
-    for (const file of ["dist/cli.js", "dist/core.js", "dist/runtime.js", "dist/storage.js", "dist/memory.js"]) {
+    for (const file of [
+      "dist/cli.js",
+      "dist/core.js",
+      "dist/runtime.js",
+      "dist/storage.js",
+      "dist/memory.js",
+      "dist/harness.js",
+      "dist/harness-opencode.js",
+      "dist/harness-codex.js",
+    ]) {
       if (!existsSync(file)) continue
       const source = readFileSync(file, "utf8")
       expect(source).not.toContain("@opencode/")
-      expect(source).not.toContain("adapters/opencode")
+      expect(source).not.toContain("@opentui/")
+      expect(source).not.toContain("solid-js")
+      if (file !== "dist/harness-opencode.js") expect(source).not.toContain("adapters/opencode")
       if (file === "dist/cli.js") expect(source.startsWith("#!/usr/bin/env node\n")).toBe(true)
+      if (file === "dist/harness.js") {
+        expect(source).not.toContain("createOpenCodeHarnessAdapter")
+        expect(source).not.toContain("createCodexHarnessAdapter")
+        expect(source).not.toContain("src/execution/runner")
+        expect(source).not.toContain("src/workflow/")
+      }
+      if (file === "dist/harness-opencode.js") {
+        expect(source).not.toContain("codex-app-server")
+        expect(source).not.toContain("src/adapters/opencode/report-tool")
+        expect(source).not.toContain("src/adapters/opencode/tool-hooks")
+        expect(source).not.toContain("src/index.ts")
+        expect(source).not.toContain("src/execution/runner")
+        expect(source).not.toContain("src/workflow/")
+      }
+      if (file === "dist/harness-codex.js") {
+        expect(source).not.toContain("adapters/codex/mcp-server")
+        expect(source).not.toContain("src/execution/")
+        expect(source).not.toContain("src/workflow/")
+        expect(source).not.toContain("src/core.ts")
+      }
     }
   })
 })

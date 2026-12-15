@@ -1,5 +1,5 @@
 import type { ActiveStep, Blocker, Branch, FailureInfo, RunRecord } from "../state/types.js"
-import { isReservedNodeId, isTerminal, type WorkflowDefinition } from "../workflow/schema.js"
+import { isReservedNodeId, type WorkflowDefinition } from "../workflow/schema.js"
 import { sha256 } from "../util/hash.js"
 
 export const MAX_WALL_TIME_MS = 7 * 24 * 60 * 60 * 1_000
@@ -30,29 +30,25 @@ export function definitionOf(run: RunRecord, workflowID: string): WorkflowDefini
 }
 
 export function activeSteps(run: RunRecord): ActiveStep[] {
-  if (!run.execution) return run.activeStep ? [run.activeStep] : []
-  return run.execution.branches.flatMap((branch) => branch.active ? [branch.active] : [])
+  return run.execution!.branches.flatMap((branch) => branch.active ? [branch.active] : [])
     .sort((a, b) => a.stepIndex - b.stepIndex)
 }
 
 export function blockersOf(run: RunRecord): Blocker[] {
-  if (!run.execution) return run.blocker ? [run.blocker] : []
-  return run.execution.branches.flatMap((branch) => branch.blocker ? [branch.blocker] : [])
+  return run.execution!.branches.flatMap((branch) => branch.blocker ? [branch.blocker] : [])
 }
 
 export function displayNode(step: { nodeID: string; callPath?: string[] | undefined }): string {
   return step.callPath?.[0] ?? step.nodeID
 }
 
-export function terminalFailure(run: RunRecord, branch: Branch, terminal: "fail" | "pause"): FailureInfo {
+export function terminalFailure(run: RunRecord, branch: Branch): FailureInfo {
   const lastID = branch.previous.at(-1)
   const step = lastID === undefined ? undefined : run.steps.find((item) => item.stepID === lastID)
   const nodeID = step?.nodeID ?? branch.nodeID
-  const message = terminal === "pause"
-    ? `Workflow reached the legacy pause terminal after node "${nodeID}"; it is treated as a failure`
-    : step?.outcome === undefined
-      ? `Workflow failed at node "${nodeID}"`
-      : `Workflow failed at node "${nodeID}" with outcome "${step.outcome}"`
+  const message = step?.outcome === undefined
+    ? `Workflow failed at node "${nodeID}"`
+    : `Workflow failed at node "${nodeID}" with outcome "${step.outcome}"`
   return {
     code: "workflow_failed",
     message: message.slice(0, 1_000),
@@ -88,7 +84,8 @@ export function initialize(run: RunRecord) {
     calls: [],
     previous: completed.slice(-3).map((step) => step.stepID),
     ...(active === null ? {} : { active }),
-    ...(run.blocker === null ? {} : { blocker: run.blocker, permissions: run.pendingPermissions }),
+    ...(run.blocker === null ? {} : { blocker: run.blocker }),
+    ...(run.pendingPermissions.length === 0 ? {} : { permissions: run.pendingPermissions }),
   }
   for (const [index, step] of completed.entries()) {
     const target = completed[index + 1]?.nodeID ?? branch.nodeID
@@ -111,7 +108,8 @@ export function trackTransition(branch: Branch, from: string, outcome: string | 
   return count
 }
 
-export function projectCheckpoint(run: RunRecord, now: number): void {
+/** Pure projection of the canonical branch frontier onto public top-level fields. */
+export function projectFrontier(run: RunRecord): void {
   const branches = run.execution!.branches
   run.activeStep = activeSteps(run)[0] ?? null
   run.blocker = blockersOf(run)[0] ?? null
@@ -119,6 +117,11 @@ export function projectCheckpoint(run: RunRecord, now: number): void {
   const ready = branches.find((branch) => !branch.active)
   run.nextNode = ready ? ready.calls[0]?.nodeID ?? ready.nodeID : null
   run.currentNode = run.activeStep ? displayNode(run.activeStep) : run.nextNode
+}
+
+export function projectCheckpoint(run: RunRecord, now: number): void {
+  const branches = run.execution!.branches
+  projectFrontier(run)
 
   if (run.status === "running" || run.status === "blocked") {
     run.status = branches.length > 0 && branches.every((branch) => branch.blocker) ? "blocked" : "running"
@@ -165,13 +168,14 @@ export function advance(run: RunRecord, now: number, admit: boolean): void {
       continue
     }
 
-    if (isTerminal(branch.nodeID)) {
+    if (branch.nodeID === "pause") throw new Error("legacy pause terminal was not normalized")
+    if (branch.nodeID === "complete" || branch.nodeID === "fail") {
       const frame = branch.calls.pop()
       if (frame) {
         const caller = definitionOf(run, frame.workflowID).nodes[frame.nodeID]
         if (!caller || !("workflow" in caller)) throw new Error("missing caller in workflow snapshot")
         const outcome = branch.nodeID === "complete" ? "complete" : "fail"
-        const target = caller.routes[outcome] ?? (outcome === "fail" ? caller.routes.pause : undefined)
+        const target = caller.routes[outcome]
         if (target === undefined) throw new Error(`called workflow has no "${outcome}" route at "${frame.nodeID}"`)
         branch.workflowID = frame.workflowID
         branch.nodeID = target
@@ -191,7 +195,7 @@ export function advance(run: RunRecord, now: number, admit: boolean): void {
         run.completedAt = now
       } else {
         run.status = "failed"
-        run.failure = terminalFailure(run, branch, branch.nodeID)
+        run.failure = terminalFailure(run, branch)
         run.completedAt = now
       }
       break
@@ -251,4 +255,114 @@ export class RepeatedTransitionError extends Error {
   constructor(readonly nodeID: string) {
     super(`the same transition repeated at node "${nodeID}"`)
   }
+}
+
+function normalizeLegacyPause(run: RunRecord): RunRecord {
+  if (run.status !== "paused") return run
+  const reason = run.pause?.reason
+  if (reason !== "route" && reason !== "no_progress") return run
+  const last = run.lastStep ?? run.steps.at(-1)
+  return {
+    ...run,
+    status: "failed",
+    failure: run.failure ?? {
+      code: "workflow_failed",
+      message: "Legacy terminal pause is treated as an unsuccessful workflow execution",
+      ...(last === undefined
+        ? run.currentNode === null ? {} : { nodeID: run.currentNode }
+        : { nodeID: last.nodeID, stepID: last.stepID }),
+    },
+    pause: null,
+    completedAt: run.completedAt ?? run.updatedAt,
+  }
+}
+
+function normalizeLegacyDefinition(definition: WorkflowDefinition): WorkflowDefinition | undefined {
+  // A historical node named fail/pause was valid before those names became
+  // reserved. Keep the snapshot unresolved so the runtime reports a conflict.
+  const reservedNode = Object.hasOwn(definition.nodes, "pause") || Object.hasOwn(definition.nodes, "fail")
+  let changed = false
+  const nodes: WorkflowDefinition["nodes"] = {}
+  for (const [id, node] of Object.entries(definition.nodes)) {
+    if ("fork" in node) {
+      nodes[id] = node
+    } else if ("workflow" in node) {
+      if (node.routes.pause !== undefined && node.routes.fail !== undefined) {
+        nodes[id] = node
+      } else {
+        let nodeChanged = false
+        const routes: Record<string, string> = {}
+        for (const [outcome, target] of Object.entries(node.routes)) {
+          const mappedOutcome = outcome === "pause" && node.routes.fail === undefined ? "fail" : outcome
+          const mappedTarget = !reservedNode && target === "pause" ? "fail" : target
+          if (mappedOutcome !== outcome || mappedTarget !== target) nodeChanged = true
+          routes[mappedOutcome] = mappedTarget
+        }
+        nodes[id] = nodeChanged ? { ...node, routes: routes as typeof node.routes } : node
+        if (nodeChanged) changed = true
+      }
+    } else if ("next" in node && node.next !== undefined) {
+      if (!reservedNode && node.next === "pause") {
+        nodes[id] = { ...node, next: "fail" }
+        changed = true
+      } else {
+        nodes[id] = node
+      }
+    } else {
+      let nodeChanged = false
+      const routes: Record<string, string> = {}
+      for (const [outcome, target] of Object.entries(node.routes ?? {})) {
+        if (!reservedNode && target === "pause") {
+          routes[outcome] = "fail"
+          nodeChanged = true
+        } else {
+          routes[outcome] = target
+        }
+      }
+      if (nodeChanged) {
+        nodes[id] = { ...node, routes }
+        changed = true
+      } else {
+        nodes[id] = node
+      }
+    }
+  }
+  return changed ? { ...definition, nodes } : undefined
+}
+
+function normalizeLegacySnapshots(run: RunRecord): RunRecord {
+  const workflowSnapshot = normalizeLegacyDefinition(run.workflowSnapshot)
+  let changes: Partial<Pick<RunRecord, "workflowSnapshot" | "workflowDependencies">> =
+    workflowSnapshot === undefined ? {} : { workflowSnapshot }
+  if (run.workflowDependencies !== undefined) {
+    const dependencies: NonNullable<RunRecord["workflowDependencies"]> = {}
+    let changed = false
+    for (const [id, dependency] of Object.entries(run.workflowDependencies)) {
+      const definition = normalizeLegacyDefinition(dependency.definition)
+      if (definition === undefined) {
+        dependencies[id] = dependency
+      } else {
+        changed = true
+        dependencies[id] = { ...dependency, definition }
+      }
+    }
+    if (changed) changes = { ...changes, workflowDependencies: dependencies }
+  }
+  return Object.keys(changes).length === 0 ? run : { ...run, ...changes }
+}
+
+/**
+ * The single storage/loading boundary for historical run records: map terminal
+ * route pauses to failure, normalize legacy snapshot targets to complete/fail,
+ * create the canonical frontier and project derived public fields.
+ */
+export function normalizeRunRecord(run: RunRecord): RunRecord {
+  let normalized = normalizeLegacySnapshots(normalizeLegacyPause(run))
+  if (normalized.execution === undefined) {
+    normalized = { ...normalized }
+    initialize(normalized)
+  }
+  if (normalized === run) normalized = { ...normalized }
+  projectFrontier(normalized)
+  return normalized
 }

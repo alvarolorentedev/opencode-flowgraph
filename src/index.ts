@@ -7,7 +7,8 @@ import type { StoragePort } from "./state/store.js"
 import { ReportTool } from "./adapters/opencode/report-tool.js"
 import { createOpenCodeMemoryTool } from "./adapters/opencode/memory-tool.js"
 import { registerToolHooks } from "./adapters/opencode/tool-hooks.js"
-import { OpenCodeAdapter, type OpenCodePluginContext } from "./adapters/opencode/runtime.js"
+import { OpenCodeAdapter } from "./adapters/opencode/runtime.js"
+import type { OpenCodePluginContext } from "./adapters/opencode/plugin-context.js"
 import { runServerCommand } from "./server-command.js"
 import { createFlowgraphRuntime } from "./runtime/create.js"
 import { PLUGIN_NAME, PLUGIN_VERSION } from "./version.js"
@@ -89,7 +90,7 @@ export default Plugin.define({
         maxWorkflowBytes: HARD_LIMITS.maxWorkflowBytes,
         maxNodes: HARD_LIMITS.maxNodes,
         maxSteps: HARD_LIMITS.maxSteps,
-        maxObjectiveBytes: HARD_LIMITS.maxObjectiveBytes,
+        maxObjectiveBytes: null,
         maxRuns: HARD_LIMITS.maxRuns,
       },
       storage: {

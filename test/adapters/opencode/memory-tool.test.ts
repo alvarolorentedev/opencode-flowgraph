@@ -7,7 +7,7 @@ import { createOpenCodeMemoryTool } from "../../../src/adapters/opencode/memory-
 import { createFlowgraphRuntime, type FlowgraphRuntime } from "../../../src/runtime/create.js"
 import { FakeHarness } from "../../fixtures/fake-harness.js"
 import { MemoryStorage } from "../../fixtures/memory.js"
-import type { OpenCodePluginContext } from "../../../src/adapters/opencode/runtime.js"
+import type { OpenCodePluginContext } from "../../../src/adapters/opencode/plugin-context.js"
 
 const dirs: string[] = []
 const runtimes: FlowgraphRuntime[] = []

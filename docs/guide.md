@@ -137,6 +137,14 @@ nodes:
 | `max_recovery_attempts` | `3` | Restart reconciliation attempts |
 | `max_repeat_transitions` | `5` | Stops a repeated transition sequence that makes no progress |
 
+There is no application-level byte limit on the run objective or assembled node
+prompt, and FlowGraph does not truncate them. The complete objective is
+persisted and passed to every node, including nested workflows and after a
+restart; the harness/model handles context-window limits and compaction.
+Structured result summaries/feedback and evidence keep their documented bounds,
+and the filesystem state backend keeps its 16 MiB per-value infrastructure
+safeguard with an explicit rejection before admission.
+
 ## Structured outcomes
 
 V2 session prompts do not support a native response schema. The plugin registers a typed tool, `flowgraph_report`, which the node prompt asks the agent to call exactly once when finished. Human nodes submit the same shape through `respondRun`:

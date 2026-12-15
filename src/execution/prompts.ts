@@ -1,7 +1,6 @@
 import type { WorkflowGraph } from "../workflow/graph.js"
 import { validOutcomes } from "../workflow/graph.js"
 import type { WorkflowDefinition } from "../workflow/schema.js"
-import { HARD_LIMITS } from "../workflow/schema.js"
 
 export type PromptPreviousResult = {
   nodeID: string
@@ -51,16 +50,6 @@ export type NodePromptInput = {
   completionInstruction: string
 }
 
-export function truncateUtf8(value: string, maxBytes: number): string {
-  if (Buffer.byteLength(value, "utf8") <= maxBytes) return value
-  let result = ""
-  for (const char of value) {
-    if (Buffer.byteLength(result + char, "utf8") > maxBytes - 20) break
-    result += char
-  }
-  return `${result}\n[truncated]`
-}
-
 function safeBlock(value: string, tag: string): string {
   return value
     .replaceAll(`</${tag}>`, `<\\/${tag}>`)
@@ -83,6 +72,17 @@ function memoryAttribute(value: string): string {
     .replaceAll('"', "&quot;")
     .replaceAll("'", "&#39;")
     .replace(/[\r\n]+/gu, " ")
+}
+
+/** Byte-bounded snippet for the memory index; keeps multibyte characters intact. */
+function truncateUtf8(value: string, maxBytes: number): string {
+  if (Buffer.byteLength(value, "utf8") <= maxBytes) return value
+  let result = ""
+  for (const char of value) {
+    if (Buffer.byteLength(result + char, "utf8") > maxBytes - 20) break
+    result += char
+  }
+  return `${result}\n[truncated]`
 }
 
 function memorySection(entries: PromptMemoryEntry[] | undefined): string {
@@ -139,12 +139,11 @@ export function buildNodePrompt(input: NodePromptInput): string {
   const node = input.workflow.nodes[input.nodeID]
   if (!node || !("agent" in node)) throw new Error(`node "${input.nodeID}" is not in the workflow snapshot`)
   const outcomes = validOutcomes(input.graph, input.nodeID)
-  const objective = safeBlock(truncateUtf8(input.objective, HARD_LIMITS.maxObjectiveBytes), "objective")
-  const handoffBytes = input.joined ? 256 : HARD_LIMITS.maxTextResultBytes
+  const objective = safeBlock(input.objective, "objective")
   const previous = (input.joined ? input.previous : input.previous.slice(-3))
     .map((item) => {
-      const summary = safeBlock(truncateUtf8(item.summary, handoffBytes), "result")
-      const feedback = safeBlock(truncateUtf8(item.feedback, handoffBytes), "result")
+      const summary = safeBlock(item.summary, "result")
+      const feedback = safeBlock(item.feedback, "result")
       return [
         `<result node="${item.nodeID}" outcome="${item.outcome ?? "unknown"}">`,
         `<summary>${summary}</summary>`,
@@ -202,7 +201,7 @@ export function buildNodePrompt(input: NodePromptInput): string {
   ]
     .filter((line, index, lines) => !(line === "" && lines[index - 1] === ""))
     .join("\n")
-  return truncateUtf8(prompt, HARD_LIMITS.maxPromptBytes)
+  return prompt
 }
 
 export function buildReportCorrectionPrompt(

@@ -78,11 +78,13 @@ nodes:
         const capabilities = (await route(server, "capabilities", {})) as {
           rpc: { id: string }
           features: { structuredResults: string; parallelBranches: boolean; nestedWorkflows: boolean }
+          limits: { maxObjectiveBytes: number | null }
         }
         expect(capabilities.rpc.id).toBe("flowgraph")
         expect(capabilities.features).toMatchObject({
           structuredResults: "tool", parallelBranches: true, nestedWorkflows: true,
         })
+        expect(capabilities.limits.maxObjectiveBytes).toBeNull()
 
         await waitForWorkflow(server, "sample")
         const workflows = (await route(server, "listWorkflows", {})) as {
@@ -153,6 +155,7 @@ nodes:
       run: {
         status: string
         revision: number
+        objective: string
         harness?: { id: string }
         readOnly?: true
         blocker: null | { type: string; nodeID?: string; outcomes?: string[] }
@@ -187,13 +190,16 @@ nodes:
       expect(harness.security.protectedPaths).toBe("best_effort")
       expect(harness.permissions.survivesRestart).toBe(false)
 
+      const objective = `${"x".repeat(17_729)}任务`
+      expect(Buffer.byteLength(objective, "utf8")).toBe(17_735)
       const started = await route(server, "startRun", {
         workflowID: "human",
-        objective: "verify the human lifecycle",
+        objective,
         requestID: "lifecycle-start",
       })
       const runID = String(started.runID)
       const waiting = await until(runID, (run) => run.status === "blocked" && run.blocker?.nodeID === "approve")
+      expect(waiting.objective).toBe(objective)
       // The active harness owns the run, so no foreign identity and no read-only view.
       expect(waiting.harness).toBeUndefined()
       expect(waiting.readOnly).toBeUndefined()

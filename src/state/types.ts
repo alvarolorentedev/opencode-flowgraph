@@ -266,7 +266,7 @@ export const RunRecordSchema = z
     execution: ExecutionSchema.optional(),
     sourceYamlKey: z.string().min(1).max(512),
 
-    objective: z.string().min(1).max(16 * 1024),
+    objective: z.string().min(1),
     status: RunStatusSchema,
     revision: z.number().int().nonnegative(),
 
@@ -380,7 +380,7 @@ export const RunSummarySchema = z
     /** The client idempotency identity, stable across restarts and process crashes. */
     requestID: z.string().min(1).max(128),
     project: ProjectIdentitySchema,
-    objective: z.string().min(1).max(16 * 1024),
+    objective: z.string().min(1),
     status: RunStatusSchema,
     revision: z.number().int().nonnegative(),
     currentNode: z.string().max(64).nullable(),
@@ -421,30 +421,6 @@ export const RunDetailSchema = z
   })
   .strict()
 export type RunDetail = z.infer<typeof RunDetailSchema>
-
-/**
- * Historical route pauses were terminal but are no longer workflow outcomes.
- * Project them as failed without rewriting the saved snapshot or deleting evidence.
- */
-export function normalizeLegacyRun(run: RunRecord): RunRecord {
-  if (run.status !== "paused") return run
-  const reason = run.pause?.reason
-  if (reason !== "route" && reason !== "no_progress") return run
-  const last = run.lastStep ?? run.steps.at(-1)
-  return {
-    ...run,
-    status: "failed",
-    failure: run.failure ?? {
-      code: "workflow_failed",
-      message: "Legacy terminal pause is treated as an unsuccessful workflow execution",
-      ...(last === undefined
-        ? run.currentNode === null ? {} : { nodeID: run.currentNode }
-        : { nodeID: last.nodeID, stepID: last.stepID }),
-    },
-    pause: null,
-    completedAt: run.completedAt ?? run.updatedAt,
-  }
-}
 
 export function summaryOf(run: RunRecord): RunSummary {
   return {
