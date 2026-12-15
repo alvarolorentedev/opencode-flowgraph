@@ -8,6 +8,8 @@ import { CopilotHarness } from "../../src/adapters/copilot/harness.js"
 import { main } from "../../src/cli.js"
 import { createFlowgraphRuntime } from "../../src/runtime/create.js"
 import { FileSystemStoragePort } from "../../src/storage/index.js"
+import { WorkflowStore } from "../../src/state/store.js"
+import { createInvocationRegistry, ReportIntake } from "../../src/execution/report-intake.js"
 
 const enabled = process.env.COPILOT_SMOKE === "1"
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..")
@@ -74,6 +76,37 @@ function detailedBlocker(blockers: Array<{ type: string }>): boolean {
   return blockers.some((blocker) => blocker.type === "ambiguous_node" || blocker.type === "node_interrupted")
 }
 
+async function makeDirectHarness(project: string) {
+  const storage = new FileSystemStoragePort({ directory: path.join(project, ".flowgraph", "direct-state") })
+  const store = new WorkflowStore(storage)
+  const invocations = createInvocationRegistry()
+  const intake = new ReportIntake(store, invocations)
+  const harness = new CopilotHarness({
+    project: await fs.realpath(project),
+    intake,
+    invocations,
+    storage,
+    permissionPolicy: "deny",
+  })
+  return { harness, storage, store, invocations, intake }
+}
+
+async function waitForTerminalState(
+  harness: CopilotHarness,
+  ref: string,
+  states: string[],
+  timeoutMs: number,
+) {
+  const deadline = Date.now() + timeoutMs
+  let last: Awaited<ReturnType<CopilotHarness["inspect"]>> | undefined
+  while (Date.now() < deadline) {
+    last = await harness.inspect(ref)
+    if (states.includes(last.state)) return last
+    await new Promise((resolve) => setTimeout(resolve, 500))
+  }
+  throw new Error(`timed out waiting for ${states.join("/")} (last=${JSON.stringify(last)})`)
+}
+
 describe.skipIf(!enabled)("Copilot authenticated smoke", () => {
   it("runs the checked-in developer/reviewer fixture with rework, parallel branches, and human sign-off", async () => {
     const project = await copyFixture()
@@ -84,6 +117,7 @@ describe.skipIf(!enabled)("Copilot authenticated smoke", () => {
         project: context.project.canonical,
         intake: context.intake,
         invocations: context.invocations,
+        storage: context.storage,
         permissionPolicy: "workspace",
       }),
       options: { recoverOnStart: false, pollIntervalMs: 250 },
@@ -159,6 +193,84 @@ describe.skipIf(!enabled)("Copilot authenticated smoke", () => {
         stderr: err,
       }))
     } finally {
+      await fs.rm(project, { recursive: true, force: true })
+    }
+  }, 240_000)
+
+  it("restarts after a terminal turn without resubmitting", async () => {
+    const project = await copyFixture()
+    const first = await makeDirectHarness(project)
+    const restartRef = first.harness.reserveSessionRef()!
+    try {
+      await first.harness.createSession({
+        ref: restartRef,
+        agentRef: "developer",
+        title: "Restart smoke",
+        metadata: { nodeID: "smoke" },
+      })
+      await first.harness.submit({
+        session: restartRef,
+        submission: "smoke_restart_1",
+        text: "Reply with the single word OK. Do not use any tools or modify files.",
+      })
+      const terminal = await waitForTerminalState(first.harness, restartRef, ["succeeded"], 180_000)
+      expect(terminal.finishedAt).toBeGreaterThan(0)
+      expect(await first.harness.submissionState(restartRef, "smoke_restart_1")).toBe("admitted")
+      await first.harness.close()
+
+      const second = await makeDirectHarness(project)
+      try {
+        const restored = await second.harness.inspect(restartRef)
+        expect(restored.state).toBe("succeeded")
+        expect(restored.finishedAt).toBe(terminal.finishedAt)
+        expect(await second.harness.submissionState(restartRef, "smoke_restart_1")).toBe("admitted")
+        const scanned = await second.storage.scan({ prefix: "v1/copilot-sessions/" })
+        expect(scanned.entries).toHaveLength(1)
+        const record = scanned.entries[0]!.value as { submissions?: Record<string, unknown> }
+        expect(Object.keys(record.submissions ?? {})).toEqual(["smoke_restart_1"])
+      } finally {
+        await second.harness.close()
+      }
+    } finally {
+      await first.harness.close().catch(() => undefined)
+      await fs.rm(project, { recursive: true, force: true })
+    }
+  }, 240_000)
+
+  it("cancels a live turn and confirms terminal cancellation without claiming cleanup", async () => {
+    const project = await copyFixture()
+    const first = await makeDirectHarness(project)
+    const cancelRef = first.harness.reserveSessionRef()!
+    try {
+      await first.harness.createSession({
+        ref: cancelRef,
+        agentRef: "developer",
+        title: "Cancel smoke",
+        metadata: { nodeID: "smoke-cancel" },
+      })
+      await first.harness.submit({
+        session: cancelRef,
+        submission: "smoke_cancel_1",
+        text: "Do not use any tools. Write a long, detailed 1500-word essay about the history of computing.",
+      })
+      expect(await first.harness.cancel(cancelRef)).toBe(true)
+      const stopped = await waitForTerminalState(first.harness, cancelRef, ["cancelled", "interrupted"], 120_000)
+      expect(stopped.finishedAt).toBeGreaterThan(0)
+      expect(stopped.backgroundWork).toEqual({ state: "unknown" })
+      expect(await first.harness.cancel(cancelRef)).toBe(false)
+      await first.harness.close()
+
+      const second = await makeDirectHarness(project)
+      try {
+        const restored = await second.harness.inspect(cancelRef)
+        expect(["cancelled", "interrupted"]).toContain(restored.state)
+        expect(restored.finishedAt).toBe(stopped.finishedAt)
+        expect(restored.backgroundWork).toEqual({ state: "unknown" })
+      } finally {
+        await second.harness.close()
+      }
+    } finally {
+      await first.harness.close().catch(() => undefined)
       await fs.rm(project, { recursive: true, force: true })
     }
   }, 240_000)

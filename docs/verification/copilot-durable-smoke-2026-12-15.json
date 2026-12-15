@@ -1,0 +1,74 @@
+{
+  "date": "2026-12-15",
+  "scope": "GitHub Copilot SDK durable execution, permissions, and native session recovery authenticated smoke (issue #29)",
+  "environment": {
+    "node": "v25.4.0",
+    "bun": "1.4.5",
+    "sdk": "@github/copilot-sdk@1.0.34",
+    "os": "darwin arm64"
+  },
+  "authentication": {
+    "isAuthenticated": true,
+    "authType": "gh-cli",
+    "host": "https://github.com",
+    "login": "alvarolorentedev",
+    "credential": "existing GitHub CLI/Copilot sign-in; no second credential store"
+  },
+  "command": "COPILOT_SMOKE=1 bun x vitest run test/smoke/copilot-smoke.test.ts --disableConsoleIntercept",
+  "tests": [
+    {
+      "name": "runs the checked-in developer/reviewer fixture with rework, parallel branches, and human sign-off",
+      "status": "passed",
+      "runID": "run_00mxokocjp_48d56532ae54",
+      "runStatus": "completed",
+      "steps": [
+        { "nodeID": "developer", "outcome": "done" },
+        { "nodeID": "reviewer", "outcome": "approved" },
+        { "nodeID": "verification", "outcome": "approved" },
+        { "nodeID": "documentation", "outcome": "done" },
+        { "nodeID": "integrate", "outcome": "approved" },
+        { "nodeID": "signoff", "outcome": "approved" }
+      ]
+    },
+    {
+      "name": "executes through the standalone CLI and does not perform a denied write with the default policy",
+      "status": "passed",
+      "runStatus": "failed",
+      "cliExitCode": 1,
+      "failure": {
+        "code": "workflow_failed",
+        "message": "Attempted to create `denied-write.txt` once, but the write was denied by tool-permission policy."
+      },
+      "observed": [
+        "standalone CLI --harness copilot validate development returned exit 0 with valid=true and agentsChecked=true",
+        "standalone CLI --harness copilot run denied-write returned exit 1 with default deny policy",
+        "denied-write.txt was not created"
+      ]
+    },
+    {
+      "name": "restarts after a terminal turn without resubmitting",
+      "status": "passed",
+      "observed": [
+        "authenticated direct harness submit reached terminal succeeded with finishedAt",
+        "after closing the first client, a new adapter/storage instance restored succeeded with the same finishedAt",
+        "the stored Copilot session record contained exactly one submission entry for the terminal prompt",
+        "submissionState for the terminal prompt remained admitted after restart"
+      ]
+    },
+    {
+      "name": "cancels a live turn and confirms terminal cancellation without claiming cleanup",
+      "status": "passed",
+      "observed": [
+        "cancel() returned true for the live turn",
+        "inspect reached terminal cancelled/interrupted with finishedAt",
+        "backgroundWork remained unknown and a second cancel() returned false",
+        "after closing the first client, a new adapter instance restored the same terminal cancelled/interrupted state and finishedAt"
+      ]
+    }
+  ],
+  "notes": [
+    "Smoke is opt-in (COPILOT_SMOKE=1), uses the existing authenticated Copilot sign-in, and is not run in default CI.",
+    "Permissions.survivesRestart remains false: the CLI has no interactive approval surface and durable approval resolution across process restart is not claimed. Pending requests can still be reconstructed from native history and resolved via the one-shot host API in mocked tests.",
+    "Background work remains honestly unobservable; cancellation smoke verifies abort acceptance is not treated as background cleanup."
+  ]
+}

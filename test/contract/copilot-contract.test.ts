@@ -43,7 +43,8 @@ const copilotFactory: ContractFactory = (options = {}) => {
     "You review the workflow node.", "",
   ].join("\n"))
 
-  const store = new WorkflowStore(new MemoryStorage())
+  const storage = new MemoryStorage()
+  const store = new WorkflowStore(storage)
   const invocations = createInvocationRegistry()
   const intake = new ReportIntake(store, invocations)
   const variant = options.variant ?? {}
@@ -60,6 +61,7 @@ const copilotFactory: ContractFactory = (options = {}) => {
     project,
     intake,
     invocations,
+    storage,
     sdk,
     corrections: variant.corrections !== false,
   })

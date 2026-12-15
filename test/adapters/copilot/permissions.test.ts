@@ -56,6 +56,43 @@ describe("Copilot permission policy", () => {
     expect(relative).toEqual({ kind: "approve-once" })
   })
 
+  it("requires explicit host per-request decisions and fails closed on errors or escalation", async () => {
+    const { project } = await setup()
+    const calls: Array<{ session: string; kind: unknown }> = []
+    const approve = createCopilotPermissionHandler("deny", project, async (input) => {
+      calls.push({ session: input.session, kind: input.request.kind })
+      return input.request.kind === "shell" ? "approve-once" : input.request.kind === "url" ? "pending" : undefined
+    })
+    const shell = await approve(request({ kind: "shell", fullCommandText: "git status" }), { sessionId: "s1" })
+    expect(shell).toEqual({ kind: "approve-once" })
+    expect(calls).toEqual([{ session: "s1", kind: "shell" }])
+    const url = await approve(request({ kind: "url", url: "https://example.test" }), { sessionId: "s1" })
+    expect(url).toEqual({ kind: "no-result" })
+    const read = await approve(request({ kind: "read", path: path.join(project, "src", "app.ts") }), { sessionId: "s1" })
+    expect(read.kind).toBe("reject")
+    expect((read as { feedback?: string }).feedback).toContain("deny-by-default")
+
+    const throwing = createCopilotPermissionHandler("workspace", project, () => {
+      throw new Error("host failure")
+    })
+    const failed = await throwing(request({ kind: "read", path: path.join(project, "src", "app.ts") }), { sessionId: "s1" })
+    expect(failed.kind).toBe("reject")
+    expect((failed as { feedback?: string }).feedback).toContain("denied by default")
+
+    const approving = createCopilotPermissionHandler("deny", project, () => "approve-once")
+    for (const elevated of [
+      { kind: "write", fileName: path.join(project, "src", "app.ts"), managedApprovalRequired: true },
+      { kind: "shell", fullCommandText: "curl", requestSandboxBypass: true },
+      { kind: "write", fileName: path.join(project, "src", "app.ts"), sandboxPathGrant: { path: "/" } },
+    ]) {
+      expect((await approving(request(elevated), { sessionId: "s1" })).kind).toBe("reject")
+    }
+    expect((await approving(
+      request({ kind: "write", fileName: path.join(project, "src", "app.ts") }),
+      { sessionId: "s1", promptRequest: { kind: "write", managedApprovalRequired: true } } as never,
+    )).kind).toBe("reject")
+  })
+
   it("rejects protected paths, path escapes, symlinks, and all broader permission kinds", async () => {
     const { project, outside } = await setup()
     const handler = createCopilotPermissionHandler("workspace", project)

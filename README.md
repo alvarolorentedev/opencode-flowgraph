@@ -182,7 +182,10 @@ flowgraph run development "Add retry handling" --harness copilot --copilot-permi
 
 The default permission policy is `deny`; `workspace` is a narrow opt-in for
 workspace file reads/writes outside protected paths. Copilot sessions never
-auto-approve tools, and active-session restart recovery is conservative. See
+auto-approve tools, persist bounded session/admission/terminal records, and
+recover after restart via SDK `resumeSession` without resubmitting prompts;
+unknown admission, report-before-idle crashes, lost connections, and uncertain
+cancellation block conservatively instead of duplicating work. See
 [`docs/adapters.md`](docs/adapters.md#github-copilot-sdk-adapter).
 
 OpenCode is the established integration. Codex is early access; the read-only conversation graph depends on Desktop support. Check the [requirements and limitations](docs/reference.md#honest-limits) before use.

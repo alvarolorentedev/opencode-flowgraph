@@ -88,7 +88,11 @@ the native SDK `flowgraph_report` tool, structured routing, parallel branches,
 rework, human gates, and CLI controls. The default permission policy is `deny`;
 `--copilot-permission-policy workspace` is an opt-in narrow policy allowing
 one-shot workspace file reads/writes outside protected paths, never shell, URL,
-MCP, memory, or persistent approvals. For other harnesses, `--adapter-module`
+MCP, memory, or persistent approvals. Copilot durable session records
+(`v1/copilot-sessions/...`) hold identity, admission/terminal evidence, and
+bounded per-turn accounting without prompts or transcripts; restart recovery
+rehydrates via SDK `resumeSession` without implicit resubmission, and unknown
+state blocks. For other harnesses, `--adapter-module`
 loads a trusted local module exporting `createHarnessAdapter(context)`. The two
 adapter selectors cannot be combined; unknown harnesses/policies are usage
 errors. Adapter modules are trusted code and run in the CLI process; remote
@@ -152,7 +156,7 @@ Mermaid, and validation helpers.
 ## Honest limits
 
 - OpenCode is the stable reference adapter. Codex Desktop is alpha; the GitHub Copilot SDK adapter is implemented for the standalone CLI; Claude Code and ACP adapters are not included.
-- The CLI can inspect and validate workflows without an adapter; it cannot run one until `--harness copilot` or a trusted local adapter module is supplied. Copilot active-session recovery after restart blocks conservatively in this slice.
+- The CLI can inspect and validate workflows without an adapter; it cannot run one until `--harness copilot` or a trusted local adapter module is supplied. Copilot persists bounded session/admission/terminal records in the CLI storage port and recovers after restart through SDK `resumeSession` without resubmitting prompts; unreconciled admission, report-before-idle crashes, lost connections, and unknown terminal state block conservatively as `unknown`. Pending permission requests can be reconstructed, but the CLI has no interactive approval command and Copilot reports `permissions.survivesRestart: false`.
 - CLI state (`.flowgraph/state/`) is separate from OpenCode plugin storage. The CLI cannot see or control runs started by OpenCode.
 - Parallel branches and concurrent runs share the checkout. Overlapping file writes can conflict.
 - Execution supports one OpenCode server per project database.
