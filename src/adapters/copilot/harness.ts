@@ -247,6 +247,8 @@ const WORKER_EXCLUDED_TOOLS = [
   "flowgraph_cancel",
   "flowgraph_respond",
   "flowgraph_permission",
+  "flowgraph_app_respond",
+  "flowgraph_app_permission",
 ]
 const STORAGE_ROOT = "v1/copilot-sessions"
 const MAX_SUBMISSIONS = 100

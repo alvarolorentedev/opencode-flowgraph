@@ -1,0 +1,44 @@
+{
+  "date": "2026-12-15",
+  "scope": "Interactive inline workflow visualization and negotiated controls for GitHub Copilot in VS Code (issue #31)",
+  "status": "blocked",
+  "environment": {
+    "node": "v25.4.0",
+    "bun": "1.4.5",
+    "vsCode": "1.150.0",
+    "copilotChat": "0.78.0",
+    "copilotCli": "1.0.63",
+    "pluginFormat": "Agent Plugins 1.0 (plugin.json + mcp.json + com.github.copilot/hooks/hooks.json)",
+    "mcpApps": "io.modelcontextprotocol/ui with text/html;profile=mcp-app and ui/initialize hostCapabilities.serverTools",
+    "os": "darwin arm64"
+  },
+  "gate": "authenticated VS Code Copilot Chat inline graph following a run through a human gate, with supported controls operating on the same run",
+  "authentication": {
+    "authenticatedVsCodeCopilotChatSession": false,
+    "reason": "No authenticated VS Code Copilot Chat session could be exercised in this environment, and the Copilot organization policy blocks third-party MCP servers; existing Copilot SDK sign-in does not cover the installed VS Code plugin MCP path.",
+    "copilotCliPolicyMessage": "Third-party MCP servers are disabled by your organization's Copilot policy. Only built-in servers are available."
+  },
+  "blockedReason": "No authenticated VS Code Copilot Chat session is available in this environment, and the Copilot organization policy disables third-party MCP servers. The client versions above are recorded for the blocked gate; the real inline panel, human-gate flow, and panel controls were not executed in VS Code.",
+  "observed": [
+    "bun run check passed: typecheck plus 66 test files and 637 tests (3 opt-in files / 17 tests skipped).",
+    "bun run build passed, including dist/flowgraph-mcp.js, dist/codex-mcp.js, and dist/gui-experimental.cjs.",
+    "bun run verify:pack passed against the packed npm artifact.",
+    "bun run test:integration:pinned passed on retry with twelve tests and zero skipped; the first attempt hit a provider 503 in opencode-model.test.ts, unrelated to the MCP changes.",
+    "Focused protocol tests cover MCP Apps and non-UI initialization, tool metadata, graph result _meta token minting without content leakage, token/workspace conflict rejection, process-local token expiry, panel reads through the token, same-run human decision, app-only permission failure without a token, and text fallback fields.",
+    "Focused view behavior tests cover init capability capture, controls/ownership/read-only gating, panel action tools with expectedRevision, stale run/revision ignoring, visibility and terminal polling stop, teardown/disposal, bounded error retries, recovery after failed init/tool result, and chat fallback instructions.",
+    "Focused Copilot permission tests cover app-only one-shot approve-once/reject with revision, ownership, pending-request, and elevated-request validation; recursive-tool tests include the new app-only tool names."
+  ],
+  "notClaimed": [
+    "inline graph rendering inside a real VS Code 1.150.0 Copilot Chat 0.78.0 session",
+    "following a live run through a human decision gate in the VS Code inline panel",
+    "pause/resume/cancel/human-decision/permission controls operating from the inline panel in VS Code",
+    "authenticated plugin MCP startup in VS Code or Copilot CLI",
+    "native session navigation (shown as plain-text identifiers only; no supported public navigation API was used)",
+    "reconnect and disposal behavior in the real VS Code webview host (covered by unit/behavior tests only)"
+  ],
+  "notes": [
+    "Experimental UI does not block text Alpha: without MCP Apps negotiation the graph tool returns the existing text result with diagram, controls, blockers/outcomes, permissions, app actions, and identifiers, with no app token or UI metadata.",
+    "Panel calls use an in-memory opaque app-context token minted only in flowgraph_graph result _meta after hook-attested workspace verification; app-only mutation tools fail closed without it and Codex keeps app actions disabled.",
+    "Rerun this gate in an environment whose Copilot organization policy permits third-party MCP servers and an authenticated VS Code Copilot Chat session before claiming the inline experience; record the exact client versions verified there."
+  ]
+}

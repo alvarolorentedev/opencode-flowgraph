@@ -74,7 +74,13 @@ describe("Copilot worker recursive tool exclusion", () => {
     expect(config.enableConfigDiscovery).toBe(false)
     expect(config.enableFileHooks).toBe(false)
     expect(config.pluginDirectories).toBeUndefined()
-    expect(config.excludedTools).toEqual(expect.arrayContaining(["flowgraph_run", "flowgraph_list", "flowgraph_permission"]))
+    expect(config.excludedTools).toEqual(expect.arrayContaining([
+      "flowgraph_run",
+      "flowgraph_list",
+      "flowgraph_permission",
+      "flowgraph_app_respond",
+      "flowgraph_app_permission",
+    ]))
     expect(config.excludedTools).not.toContain("flowgraph_report")
     const custom = config.customAgents as Array<Record<string, any>>
     const developerConfig = custom.find((agent) => agent.name === "developer")!

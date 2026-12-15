@@ -73,11 +73,14 @@ This release adds a read-only **FlowGraph** tab beside the conversation, next to
 active agent, node states, blockers, and pending permissions. The panel refreshes
 while it is visible and stops updating when the run reaches a terminal state.
 
-The panel is read-only in this release. Use the conversation to pause, resume,
+The panel is read-only in this release. The shared MCP Apps view shows run,
+session, node-session, and review-gate identifiers as plain text; it does not
+open native sessions or external links. Use the conversation to pause, resume,
 cancel, or answer a human step. It does not approve permissions or choose a
 workflow outcome. Calling a FlowGraph tool does not guarantee that Codex focuses
 the panel, so open the FlowGraph tab yourself. The panel keeps the run it opened
-with; close and reopen the tab to follow a different run.
+with; close and reopen the tab to follow a different run. App-only Copilot panel
+actions remain disabled for Codex sessions.
 
 If the tab is unavailable in the current Codex build, or you are supervising from
 mobile, ask `Show the FlowGraph status`; FlowGraph reports the workflow and

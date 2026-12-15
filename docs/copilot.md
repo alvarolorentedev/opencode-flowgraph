@@ -12,7 +12,7 @@ There is no bespoke FlowGraph backend and no dedicated VS Code extension.
 
 | Component | Supported version | Verification status |
 |---|---|---|
-| VS Code with GitHub Copilot Chat | 1.150.0 | Manifest, plugin layout, and hook behavior checked locally; authenticated plugin MCP smoke is blocked by organization policy (see below). |
+| VS Code with GitHub Copilot Chat | 1.150.0 (Copilot Chat 0.78.0) | Manifest, plugin layout, hook behavior, and MCP Apps protocol replies checked locally; authenticated inline graph and plugin MCP smoke are blocked by organization policy (see below). |
 | GitHub Copilot CLI | 1.0.63 | Manifest and local plugin layout checked; authenticated plugin MCP smoke is blocked by organization policy. |
 | Node.js | `>= 22.12.0` | Tested with Node.js 25.4.0 on macOS arm64. |
 | Codex Desktop / Codex CLI | Codex CLI `0.172.0+` | Existing Codex plugin path remains supported and tested. |
@@ -81,12 +81,18 @@ The plugin exposes discovery, setup, validation, run control, status, run
 listing, human decisions, and one-shot permission responses:
 
 - `flowgraph_list`, `flowgraph_setup`, `flowgraph_validate`
-- `flowgraph_run`, `flowgraph_runs`, `flowgraph_status`
+- `flowgraph_run`, `flowgraph_runs`, `flowgraph_status`, `flowgraph_graph`
 - `flowgraph_pause`, `flowgraph_resume`, `flowgraph_cancel`
 - `flowgraph_respond` (human workflow decision through confirmed elicitation)
 - `flowgraph_permission` (explicit user confirmation; `approve-once` or `reject`
   only; managed, elevated, sandbox-bypass, and persistent approvals are never
   offered)
+
+The server also registers app-only `flowgraph_app_respond` and
+`flowgraph_app_permission` tools with `_meta.ui.visibility: ["app"]` for
+negotiated inline-panel buttons. They require the opaque panel context token
+minted by `flowgraph_graph` and are excluded from every Copilot worker profile,
+so model calls fail closed without that token.
 
 `flowgraph_setup` creates only missing starter files without overwriting
 existing files: `.flowgraph/development.yaml` and Copilot profiles
@@ -113,12 +119,59 @@ lock. Another client reading that run gets persisted state and permissions only
 ownership error. Graceful shutdown releases the lock. Reconnect reuses the
 existing Copilot session recovery path and never re-submits a prompt.
 
+When the client advertises MCP Apps (`io.modelcontextprotocol/ui`), the
+`flowgraph_graph` result `_meta` also carries an in-memory opaque app-context
+token bound to the exact host-attested workspace context. App-initiated panel
+tool calls send it in `_meta`; the hook workspace metadata is not required or
+trusted for those calls. The token never appears in tool content or
+structured content, dies with the MCP server process, and calls with unknown or
+conflicting token/workspace metadata or roots are rejected. Clients without
+MCP Apps negotiation receive the existing text result with no token, diagram,
+controls, blockers/outcomes, permissions, and identifiers.
+
 Authenticated smoke evidence for this exact plugin MCP path is not available in
 this environment because organization policy blocks third-party MCP servers;
 that gate is recorded as blocked in
 [`docs/verification/copilot-plugin-mcp-smoke-2026-12-15.json`](verification/copilot-plugin-mcp-smoke-2026-12-15.json).
 Core adapter smoke and contract tests remain in the earlier Copilot verification
 records.
+
+## Follow and control a run inline
+
+When the Copilot Chat client advertises MCP Apps support, `flowgraph_graph`
+renders the workflow inline in the conversation: nodes, edges, parallel active
+nodes, blockers with declared outcomes, pending permissions, terminal outcome or
+failure, ownership/read-only notices, and plain-text run/session/gate
+identifiers. It reuses the existing shared graph model and Codex view; there is
+no separate Copilot view bundle or VS Code extension. The panel polls only while
+visible and non-terminal, stops on `ui/resource-teardown` or page disposal,
+ignores stale run/revision responses, bounds retry attempts, and recovers on
+re-initialization or a fresh tool result.
+
+The panel offers controls only when all gates allow them: the panel received a
+verified app-context token from `flowgraph_graph`, the host negotiated
+`hostCapabilities.serverTools`, the server enabled app actions for an
+interactive Copilot session, and the run's controls allow the action. Panel
+actions are:
+
+- Pause, resume, and cancel through the existing tools with the current
+  `expectedRevision`; an ambiguous resume still requires server elicitation.
+- Human-decision buttons for declared outcomes, sent through app-only
+  `flowgraph_app_respond` with node/gate identity, current revision, and
+  ownership/outcome validation.
+- One-shot permission buttons through app-only `flowgraph_app_permission`
+  (Copilot only; managed, elevated, sandbox-bypass, and persistent approvals are
+  never offered; current revision and live pending request are validated).
+
+Clients without `serverTools`, without a token, or with read-only/foreign runs
+keep the initial graph and text diagram plus instructions to use the native
+chat commands (`flowgraph_pause`, `flowgraph_resume`, `flowgraph_cancel`,
+`flowgraph_respond`, `flowgraph_permission`). Native session navigation is not
+implemented because no verified public API is available; identifiers are shown
+as plain text with no links or custom URIs. Exact client versions, local
+protocol/view test evidence, and the blocked authenticated inline gate are
+recorded in
+[`docs/verification/copilot-vscode-graph-2026-12-15.json`](verification/copilot-vscode-graph-2026-12-15.json).
 
 ## Update
 

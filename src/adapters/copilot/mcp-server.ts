@@ -4,7 +4,7 @@ import type { ServerCapabilities } from "@modelcontextprotocol/sdk/types.js"
 import { CODEX_MCP_CAPABILITIES, SANDBOX_LAUNCHER, SANDBOX_STATE, SANDBOX_STATE_META } from "../codex/mcp-context.js"
 import { codexExecutionContext, createCodexMcpRuntime, setupCodexStarter, type CodexMcpContext } from "../codex/mcp-host.js"
 import { COPILOT_WORKSPACE_META, COPILOT_WORKSPACE_META_ALIAS, type CopilotMcpContext } from "./mcp-context.js"
-import { copilotExecutionContext, createCopilotMcpRuntime, resolveCopilotPermission, setupCopilotStarterForMcp } from "./mcp-host.js"
+import { copilotExecutionContext, createCopilotMcpRuntime, resolveCopilotPermission, resolveCopilotPermissionFromApp, setupCopilotStarterForMcp } from "./mcp-host.js"
 import { createFlowgraphMcpServer, type McpHostContext } from "../mcp/server.js"
 
 type Message = Record<string, any>
@@ -51,15 +51,28 @@ async function autoResolvePermission(
   return await resolveCopilotPermission(context, runtime, args, elicit)
 }
 
+async function autoResolveAppPermission(
+  context: AutoContext,
+  runtime: Parameters<typeof resolveCopilotPermissionFromApp>[1],
+  args: Message,
+) {
+  if (context.kind !== "copilot") {
+    throw new Error("This host does not expose a pending permission decision surface to FlowGraph.")
+  }
+  return await resolveCopilotPermissionFromApp(context, runtime, args)
+}
+
 const { server, shutdown: stop } = createFlowgraphMcpServer<AutoContext>({
   kind: "copilot",
   graph: true,
   extras: true,
+  appTools: true,
   capabilities: CODEX_MCP_CAPABILITIES as ServerCapabilities,
   context: autoContext,
   createRuntime: autoCreateRuntime,
   setup: autoSetup,
   resolvePermission: autoResolvePermission,
+  resolveAppPermission: autoResolveAppPermission,
 })
 
 let shuttingDown: Promise<void> | undefined

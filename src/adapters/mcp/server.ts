@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { randomUUID } from "node:crypto"
+import { randomBytes, randomUUID } from "node:crypto"
 import { z } from "zod"
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js"
 import { ErrorCode, McpError, type CallToolResult, type ElicitRequestFormParams, type ServerCapabilities } from "@modelcontextprotocol/sdk/types.js"
@@ -7,6 +7,9 @@ import { registerAppResource } from "@modelcontextprotocol/ext-apps/server"
 import type { FlowgraphRuntime } from "../../runtime/create.js"
 import { PLUGIN_VERSION } from "../../version.js"
 import {
+  APP_CONTEXT_META,
+  APP_PERMISSION_TOOL_NAME,
+  APP_RESPOND_TOOL_NAME,
   GRAPH_RESOURCE_MIME,
   GRAPH_RESOURCE_URI,
   GRAPH_TOOL_NAME,
@@ -16,7 +19,11 @@ import {
   graphToolMeta,
   hostSurfaces,
   latestRunID,
+  type GraphAppActions,
+  type HostSurfaces,
 } from "../codex/graph-view.js"
+import { COPILOT_WORKSPACE_META, COPILOT_WORKSPACE_META_ALIAS, assertNoWorkspaceArguments } from "../copilot/mcp-context.js"
+import { SANDBOX_LAUNCHER, SANDBOX_STATE, SANDBOX_STATE_META } from "../codex/mcp-context.js"
 import { RUN_STATUSES } from "../../state/types.js"
 
 type Message = Record<string, any>
@@ -33,10 +40,14 @@ export type McpHost<C extends McpHostContext = McpHostContext> = {
   createRuntime(context: C): Promise<FlowgraphRuntime>
   setup(context: C, runtime: FlowgraphRuntime): Promise<Message>
   resolvePermission?: (context: C, runtime: FlowgraphRuntime, args: Message, elicit: (message: string, outcomes: string[]) => Promise<string>) => Promise<Message>
+  /** Explicit panel permission decision resolved without an extra elicitation. */
+  resolveAppPermission?: (context: C, runtime: FlowgraphRuntime, args: Message) => Promise<Message>
   /** Codex plugin exposes the graph app and its exact historical tool set. */
   graph: boolean
   /** Additional Copilot-compatible supervision and validation tools. */
   extras: boolean
+  /** Registers app-only panel mutation tools for interactive Copilot sessions. */
+  appTools?: boolean
   capabilities: ServerCapabilities
 }
 
@@ -47,6 +58,14 @@ export type FlowgraphMcpServer = {
 
 export function createFlowgraphMcpServer<C extends McpHostContext>(host: McpHost<C>): FlowgraphMcpServer {
   const runtimes = new Map<string, Promise<{ context: C; runtime: FlowgraphRuntime }>>()
+  const appContexts = new Map<string, { context: C }>()
+  const workspaceMetaKeys = [
+    COPILOT_WORKSPACE_META,
+    COPILOT_WORKSPACE_META_ALIAS,
+    SANDBOX_STATE,
+    SANDBOX_STATE_META,
+    SANDBOX_LAUNCHER,
+  ]
   let shuttingDown: Promise<void> | undefined
 
   const server = new McpServer(
@@ -64,8 +83,46 @@ export function createFlowgraphMcpServer<C extends McpHostContext>(host: McpHost
     ...(meta === undefined ? {} : { _meta: meta }),
   })
 
-  const runtimeFor = async (params: unknown, args: Message): Promise<{ context: C; runtime: FlowgraphRuntime }> => {
-    const context = await host.context(params, args)
+  const record = (value: unknown): Message | undefined =>
+    value && typeof value === "object" && !Array.isArray(value) ? value as Message : undefined
+  const hasOwn = (value: object, key: string) => Object.prototype.hasOwnProperty.call(value, key)
+
+  const mintAppContext = (context: C): string => {
+    const token = randomBytes(32).toString("base64url")
+    appContexts.set(token, { context })
+    return token
+  }
+
+  const appContextTokenFrom = (extra: unknown): string | undefined => {
+    const meta = record(record(extra)?._meta)
+    if (!meta || !hasOwn(meta, APP_CONTEXT_META)) return undefined
+    const token = meta[APP_CONTEXT_META]
+    if (typeof token !== "string" || token.length < 16) {
+      throw new Error("FlowGraph received an invalid panel context token and stopped safely.")
+    }
+    if (workspaceMetaKeys.some((key) => hasOwn(meta, key)) || hasOwn(meta, "roots") ||
+        hasOwn(meta, "workspaceFolders") || hasOwn(meta, "workspaceRoots")) {
+      throw new Error("FlowGraph received conflicting panel context and workspace metadata and stopped safely.")
+    }
+    const request = record(extra)
+    if (request && (hasOwn(request, "roots") || hasOwn(request, "workspaceFolders") || hasOwn(request, "workspaceRoots"))) {
+      throw new Error("FlowGraph received conflicting panel context and workspace roots and stopped safely.")
+    }
+    return token
+  }
+
+  const appActionsFor = (context: C, surfaces: HostSurfaces): GraphAppActions => {
+    const interactive = host.appTools === true && context.kind === "copilot" && surfaces.inline
+    return {
+      pause: interactive,
+      resume: interactive,
+      cancel: interactive,
+      respond: interactive,
+      permission: interactive && host.resolveAppPermission !== undefined,
+    }
+  }
+
+  const runtimeForContext = async (context: C): Promise<{ context: C; runtime: FlowgraphRuntime }> => {
     const key = `${context.kind}:${context.projectID}`
     let pending = runtimes.get(key)
     if (!pending) {
@@ -74,6 +131,18 @@ export function createFlowgraphMcpServer<C extends McpHostContext>(host: McpHost
       pending.catch(() => runtimes.delete(key))
     }
     return await pending
+  }
+
+  const runtimeFor = async (params: unknown, args: Message): Promise<{ context: C; runtime: FlowgraphRuntime }> => {
+    const context = await host.context(params, args)
+    return await runtimeForContext(context)
+  }
+
+  const runtimeForApp = async (token: string, args: Message): Promise<{ context: C; runtime: FlowgraphRuntime }> => {
+    assertNoWorkspaceArguments(args)
+    const entry = appContexts.get(token)
+    if (!entry) throw new Error("The FlowGraph panel context is invalid or expired. Reopen the graph from the conversation.")
+    return await runtimeForContext(entry.context)
   }
 
   const elicit = async (message: string, outcomes: string[]): Promise<string> => {
@@ -114,6 +183,7 @@ export function createFlowgraphMcpServer<C extends McpHostContext>(host: McpHost
   ): Promise<CallToolResult> => {
     const api = runtime.service
     const surfaces = hostSurfaces(server.server.getClientCapabilities())
+    const appActions = appActionsFor(context, surfaces)
     switch (name) {
       case "flowgraph_list": {
         const [workflows, agents] = await Promise.all([api.listWorkflows(), runtime.harness.listAgents()])
@@ -181,7 +251,10 @@ export function createFlowgraphMcpServer<C extends McpHostContext>(host: McpHost
       }
       case "flowgraph_status": {
         const detail = await api.getRun(String(args.runID))
-        const graph = graphSnapshot(await api.getRunGraph(String(args.runID)))
+        const graph = graphSnapshot(await api.getRunGraph(String(args.runID)), {
+          blockers: detail.blockers ?? [],
+          appActions,
+        })
         return toolResult({
           run: detail.run,
           currentSteps: detail.currentSteps ?? [],
@@ -189,27 +262,46 @@ export function createFlowgraphMcpServer<C extends McpHostContext>(host: McpHost
           pendingPermissions: detail.pendingPermissions,
           resumable: detail.resumable,
           diagram: graph.diagramText,
+          controls: graph.controls,
+          readOnly: graph.readOnly,
+          runSessionID: graph.runSessionID,
+          ...(graph.harness === undefined ? {} : { harness: graph.harness }),
+          appActions: graph.appActions,
+          nodes: graph.nodes,
+          edges: graph.edges,
         }, graph)
       }
       case GRAPH_TOOL_NAME: {
         const requested = typeof args.runID === "string" && args.runID ? args.runID : undefined
         const runID = requested ?? await latestRunID(api)
+        const appContext = surfaces.inline ? mintAppContext(context) : undefined
         if (runID === undefined) {
           const empty = { empty: true, message: "No FlowGraph run is available. Start one with flowgraph_run." }
-          return toolResult(empty, empty, graphResultMeta(surfaces))
+          return toolResult(empty, empty, graphResultMeta(surfaces, appContext))
         }
-        const graph = graphSnapshot(await api.getRunGraph(runID))
+        const detail = await api.getRun(runID)
+        const graph = graphSnapshot(await api.getRunGraph(runID), {
+          blockers: detail.blockers ?? [],
+          appActions,
+        })
         return toolResult({
           runID: graph.runID,
           workflowID: graph.workflowID,
           revision: graph.revision,
           status: graph.status,
+          runSessionID: graph.runSessionID,
           activeNode: graph.activeNode,
           blockers: graph.blockers,
           pendingPermissions: graph.pendingPermissions,
           failure: graph.failure,
+          controls: graph.controls,
+          readOnly: graph.readOnly,
+          ...(graph.harness === undefined ? {} : { harness: graph.harness }),
+          appActions: graph.appActions,
+          nodes: graph.nodes,
+          edges: graph.edges,
           diagram: graph.diagramText,
-        }, graph, graphResultMeta(surfaces))
+        }, graph, graphResultMeta(surfaces, appContext))
       }
       case "flowgraph_pause":
         return text(await api.pauseRun(String(args.runID), randomUUID(), Number(args.expectedRevision)))
@@ -241,16 +333,63 @@ export function createFlowgraphMcpServer<C extends McpHostContext>(host: McpHost
         if (!host.resolvePermission) throw new Error("This host does not support permission decisions.")
         return text(await host.resolvePermission(context, runtime, args, elicit))
       }
+      case APP_RESPOND_TOOL_NAME: {
+        if (host.appTools !== true || context.kind !== "copilot" || !surfaces.inline) {
+          throw new Error("Panel controls are not available in this host.")
+        }
+        const detail = await api.getRun(String(args.runID))
+        if (detail.readOnly) throw new Error("Another FlowGraph controller owns this workflow run; respond from that controller.")
+        if (detail.run.revision !== Number(args.expectedRevision)) {
+          throw new Error("The run revision changed; refresh the graph before responding.")
+        }
+        const requestedNodeID = typeof args.nodeID === "string" && args.nodeID.length > 0 ? args.nodeID : undefined
+        const requestedGateID = typeof args.gateID === "string" && args.gateID.length > 0 ? args.gateID : undefined
+        const waiting = (detail.blockers ?? []).filter((item) => item.type === "human_input" && item.nodeID !== undefined)
+        const matches = waiting.filter((item) =>
+          (requestedNodeID === undefined || item.nodeID === requestedNodeID) &&
+          (requestedGateID === undefined || item.review?.gateID === requestedGateID))
+        if (matches.length === 0) throw new Error("This run has no matching human decision awaiting a response.")
+        if (matches.length > 1) throw new Error("Multiple human decisions are waiting; choose one explicitly.")
+        const blocker = matches[0]!
+        if (blocker.nodeID === undefined) throw new Error("This run has no matching human decision awaiting a response.")
+        const outcomes = blocker.outcomes ?? []
+        if (typeof args.outcome !== "string" || outcomes.length === 0 || !outcomes.includes(args.outcome)) {
+          throw new Error("The selected outcome is not declared for this human step.")
+        }
+        return text(await api.respondRun(String(args.runID), randomUUID(), Number(args.expectedRevision), {
+          nodeID: blocker.nodeID,
+          ...(blocker.review?.gateID === undefined ? {} : { gateID: blocker.review.gateID }),
+          outcome: args.outcome,
+        }))
+      }
+      case APP_PERMISSION_TOOL_NAME: {
+        if (host.appTools !== true || context.kind !== "copilot" || !surfaces.inline) {
+          throw new Error("Panel controls are not available in this host.")
+        }
+        if (!host.resolveAppPermission) throw new Error("This host does not support panel permission decisions.")
+        return text(await host.resolveAppPermission(context, runtime, args))
+      }
       default:
         throw new Error(`Unknown FlowGraph tool ${name}`)
     }
   }
 
+  const isAppOnly = (name: string) => name === APP_RESPOND_TOOL_NAME || name === APP_PERMISSION_TOOL_NAME
+
   const toolHandler = (name: string) => {
     return async (args: Message, extra: { _meta?: unknown }): Promise<CallToolResult> => {
       try {
-        const { context, runtime } = await runtimeFor(extra, args ?? {})
-        return await callTool(name, args ?? {}, context, runtime)
+        const input = args ?? {}
+        const token = appContextTokenFrom(extra)
+        let resolved
+        if (token !== undefined) {
+          resolved = await runtimeForApp(token, input)
+        } else if (isAppOnly(name)) {
+          throw new Error("This FlowGraph panel tool requires the verified panel context from flowgraph_graph.")
+        } else {
+          resolved = await runtimeFor(extra, input)
+        }
+        return await callTool(name, input, resolved.context, resolved.runtime)
       } catch (error) {
         return text({ error: error instanceof Error ? error.message : String(error) }, true)
       }
@@ -338,6 +477,29 @@ export function createFlowgraphMcpServer<C extends McpHostContext>(host: McpHost
       }),
     }, toolHandler("flowgraph_permission"))
   }
+  if (host.appTools === true) {
+    server.registerTool(APP_RESPOND_TOOL_NAME, {
+      description: "Apply an explicit panel human decision for the current owned FlowGraph run. App-only.",
+      inputSchema: schema({
+        runID: z.string(),
+        expectedRevision: z.number().int().min(0),
+        outcome: z.string(),
+        nodeID: z.string().optional(),
+        gateID: z.string().optional(),
+      }),
+      _meta: { ui: { resourceUri: GRAPH_RESOURCE_URI, visibility: ["app"] } },
+    }, toolHandler(APP_RESPOND_TOOL_NAME))
+    server.registerTool(APP_PERMISSION_TOOL_NAME, {
+      description: "Apply an explicit panel one-shot permission decision for a pending FlowGraph request. App-only.",
+      inputSchema: schema({
+        runID: z.string(),
+        expectedRevision: z.number().int().min(0),
+        requestID: z.string(),
+        decision: z.enum(["approve-once", "reject"]),
+      }),
+      _meta: { ui: { resourceUri: GRAPH_RESOURCE_URI, visibility: ["app"] } },
+    }, toolHandler(APP_PERMISSION_TOOL_NAME))
+  }
 
   if (host.graph) {
     registerAppResource(server, "FlowGraph", GRAPH_RESOURCE_URI, {}, async () => ({
@@ -352,6 +514,7 @@ export function createFlowgraphMcpServer<C extends McpHostContext>(host: McpHost
 
   const shutdown = (): Promise<void> => {
     shuttingDown ??= (async () => {
+      appContexts.clear()
       await server.close().catch(() => undefined)
       const values = await Promise.allSettled([...runtimes.values()])
       await Promise.allSettled(values.flatMap((result) =>

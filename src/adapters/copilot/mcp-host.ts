@@ -4,6 +4,7 @@ import { copilotContextFromToolParams, type CopilotMcpContext } from "./mcp-cont
 import { CopilotHarness } from "./harness.js"
 import { createWorkspacePluginPermissionDecision, isElevatedPermissionRequest } from "./permissions.js"
 import { setupCopilotStarter } from "./setup.js"
+import type { PermissionSummary } from "../../state/types.js"
 
 type Message = Record<string, any>
 
@@ -42,24 +43,17 @@ export async function setupCopilotStarterForMcp(_context: CopilotMcpContext, run
   return await setupCopilotStarter(runtime)
 }
 
-export async function resolveCopilotPermission(
-  _context: CopilotMcpContext,
+type CopilotPermissionTarget = {
+  harness: CopilotHarness
+  sessionID: string
+  pending: PermissionSummary
+}
+
+async function prepareCopilotPermission(
   runtime: FlowgraphRuntime,
-  args: Message,
-  elicit: (message: string, outcomes: string[]) => Promise<string>,
-): Promise<Record<string, unknown>> {
-  const runID = typeof args.runID === "string" ? args.runID : ""
-  const requestID = typeof args.requestID === "string" ? args.requestID : ""
-  if (runID.length === 0 || requestID.length === 0) {
-    throw new Error("flowgraph_permission needs runID and requestID from flowgraph_status.")
-  }
-  if (args.decision !== undefined && args.decision !== "approve-once" && args.decision !== "reject") {
-    throw new Error("Only one-shot approve-once or reject decisions are supported.")
-  }
-  const detail = await runtime.service.getRun(runID)
-  if (detail.readOnly) {
-    throw new Error("Another FlowGraph controller owns this workflow run; resolve its permission from that controller.")
-  }
+  detail: Awaited<ReturnType<FlowgraphRuntime["service"]["getRun"]>>,
+  requestID: string,
+): Promise<CopilotPermissionTarget> {
   const pending = detail.pendingPermissions.find((item) => item.requestID === requestID)
   if (!pending) throw new Error("This run has no pending permission request with that ID.")
   const harness = runtime.harness
@@ -83,17 +77,73 @@ export async function resolveCopilotPermission(
   if (requestDetail && isElevatedPermissionRequest(requestDetail)) {
     throw new Error("Managed approval and sandbox escalation requests cannot be approved by FlowGraph.")
   }
-  const resources = pending.resources.length > 0 ? ` (${pending.resources.join(", ")})` : ""
+  return { harness, sessionID, pending }
+}
+
+export async function resolveCopilotPermission(
+  _context: CopilotMcpContext,
+  runtime: FlowgraphRuntime,
+  args: Message,
+  elicit: (message: string, outcomes: string[]) => Promise<string>,
+): Promise<Record<string, unknown>> {
+  const runID = typeof args.runID === "string" ? args.runID : ""
+  const requestID = typeof args.requestID === "string" ? args.requestID : ""
+  if (runID.length === 0 || requestID.length === 0) {
+    throw new Error("flowgraph_permission needs runID and requestID from flowgraph_status.")
+  }
+  if (args.decision !== undefined && args.decision !== "approve-once" && args.decision !== "reject") {
+    throw new Error("Only one-shot approve-once or reject decisions are supported.")
+  }
+  const detail = await runtime.service.getRun(runID)
+  if (detail.readOnly) {
+    throw new Error("Another FlowGraph controller owns this workflow run; resolve its permission from that controller.")
+  }
+  const target = await prepareCopilotPermission(runtime, detail, requestID)
+  const resources = target.pending.resources.length > 0 ? ` (${target.pending.resources.join(", ")})` : ""
   const requested = typeof args.decision === "string" ? ` The model requested ${args.decision}.` : ""
   const choice = await elicit(
-    `Permission request ${requestID}: ${pending.action}${resources}.${requested} Approve this one request once, or reject it?`,
+    `Permission request ${requestID}: ${target.pending.action}${resources}.${requested} Approve this request once, or reject it?`,
     ["approve-once", "reject"],
   )
   if (choice !== "approve-once" && choice !== "reject") {
     throw new Error("No verified one-shot permission decision was received.")
   }
   const feedback = typeof args.feedback === "string" ? args.feedback : undefined
-  const resolved = await harness.resolvePermission(sessionID, requestID, choice, feedback)
+  const resolved = await target.harness.resolvePermission(target.sessionID, requestID, choice, feedback)
   if (!resolved) throw new Error("The pending permission request could not be resolved.")
   return { runID, requestID, decision: choice, resolved: true }
+}
+
+export async function resolveCopilotPermissionFromApp(
+  _context: CopilotMcpContext,
+  runtime: FlowgraphRuntime,
+  args: Message,
+): Promise<Record<string, unknown>> {
+  const runID = typeof args.runID === "string" ? args.runID : ""
+  const requestID = typeof args.requestID === "string" ? args.requestID : ""
+  const expectedRevision = typeof args.expectedRevision === "number" &&
+    Number.isInteger(args.expectedRevision) && args.expectedRevision >= 0
+    ? args.expectedRevision
+    : undefined
+  if (runID.length === 0 || requestID.length === 0) {
+    throw new Error("Panel permission controls need runID, expectedRevision, and requestID from the graph.")
+  }
+  if (expectedRevision === undefined) {
+    throw new Error("Panel permission controls need the current run revision.")
+  }
+  if (args.decision !== "approve-once" && args.decision !== "reject") {
+    throw new Error("Only one-shot approve-once or reject decisions are supported.")
+  }
+  const detail = await runtime.service.getRun(runID)
+  if (detail.readOnly) {
+    throw new Error("Another FlowGraph controller owns this workflow run; resolve its permission from that controller.")
+  }
+  if (detail.run.revision !== expectedRevision) {
+    throw new Error("The run revision changed; refresh the graph before resolving the permission.")
+  }
+  const target = await prepareCopilotPermission(runtime, detail, requestID)
+  const feedback = typeof args.feedback === "string" ? args.feedback : undefined
+  const resolved = await target.harness.resolvePermission(target.sessionID, requestID, args.decision, feedback)
+  if (!resolved) throw new Error("The pending permission request could not be resolved.")
+  return { runID, requestID, decision: args.decision, resolved: true }
 }

@@ -151,7 +151,14 @@ once, protected paths (including `.flowgraph/state` and `.github/agents`) are
 rejected, and non-workspace requests such as shell, URL, or MCP calls become
 pending instead of being auto-approved. Its `flowgraph_permission` tool requires
 explicit user confirmation and only performs one-shot `approve-once` or `reject`
-decisions.
+decisions. The negotiated inline MCP Apps panel is read-only on Codex; for
+interactive Copilot sessions the shared MCP server enables app actions only when
+the host negotiates MCP Apps and `serverTools`. Panel human decisions and
+one-shot permissions use app-only `flowgraph_app_respond` and
+`flowgraph_app_permission` tools gated by an in-memory opaque app-context token
+minted in `flowgraph_graph` result `_meta`, with revision, ownership, declared
+outcome, and non-elevated pending-request validation; the token is never in tool
+content and dies with the server process.
 The adapter also exposes `resolvePermission(ref, requestID, "approve-once"|"reject")`
 which resolves exactly one pending request through the public SDK
 `rpc.permissions.handlePendingPermissionRequest` API. Only one-shot approval or
