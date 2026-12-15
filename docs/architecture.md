@@ -88,6 +88,7 @@ src/
   workflow/                YAML, graph, validation, Mermaid, root resolution
     root.ts                Shared neutral/legacy workflow-directory resolver
   state/                   Store, keys, types, locking
+    associations.ts        Native session association identity keys
   service.ts               Workflow/run facade
   contract.ts              OpenCode RPC schemas
   core.ts                  Portable public schemas/contracts
@@ -129,6 +130,7 @@ requires `recoverSession` and `submissionState`, and publishes
 - `listAgents` / `resolveAgent`
 - `createRunScope` (optional)
 - `createSession`
+- `resumeSession` (optional; requires `sessions.reuse: true`)
 - `submit`
 - `inspect`
 - `pendingPermissions`
@@ -145,7 +147,13 @@ Key rules:
 - `observeSessionChanges` only wakes the runner to re-observe with bounded polling as fallback; it never validates a result or advances a transition.
 - `pendingPermissions` returns `unknown` when the adapter cannot prove absence.
 - `cancel` returns `true` only when the stop is confirmed.
+- `resumeSession` never submits work. It returns `reusable` only for a compatible, quiescent native session; `missing`/`incompatible` allow a fresh-session fallback; `active`/`unknown` block without starting a duplicate turn.
 - Adapters must be safe for concurrent calls on different sessions.
+
+The engine distinguishes the persistent native session identity (`sessionID`) from
+the per-invocation submission identity (`promptMessageID`). A reused session
+keeps its `sessionID` while every turn receives a fresh prompt identity and
+`ReportIntake`/adapter fences reject stale reports from an older turn.
 
 `HarnessCapabilities` is defined by one strict Zod schema
 (`HarnessCapabilitiesSchema`) in `src/execution/harness.ts`; the TypeScript type
@@ -284,15 +292,64 @@ adapters that use native structured output. Transports without a native
 tool-call ID use `syntheticReportRef`, which is deterministic per
 run/step/session/attempt and deduplicates like a native ID.
 
+## Native session reuse
+
+When a harness reports `sessions.reuse: true` and exposes `resumeSession`, the
+engine can continue an agent's own native conversation on a later invocation of
+the same workflow node instead of starting a fresh session. The association is
+keyed by the durable scope (`contextID` hash for a task, otherwise the run ID),
+project identity, harness ID, workflow ID, call path, node ID and agent ID. It
+stores only the native session reference, continuity key, last run/step/prompt
+identity and timestamps — never a transcript, conversation copy, or shared
+memory store.
+
+- Internal loops revisit the same node/agent session. Separate nodes and agents
+  keep independent sessions and permissions.
+- With no `contextID`, reuse is run-local. A later authorized run for the same
+  task passes the same opaque `contextID` and resumes its prior session, even
+  after process restart. Different contexts, projects, nodes, agents, or
+  incompatible profiles never inherit it.
+- Before reuse the engine requires the last associated step to be completed and
+  the adapter to prove the native session is compatible and quiescent. Missing,
+  incompatible, or definitively unusable sessions fall back to a fresh session
+  with the normal handover prompt and update the association.
+- `active` or `unknown` session state, unknown permissions, or ambiguous
+  admission blocks without a fresh-session fallback or duplicate turn. A
+  host-local per-association lock serializes concurrent same-key context-scoped
+  admissions (run-local reuse is already isolated by the per-run ownership lock).
+- `promptMessageID` remains the fresh per-invocation fence. The invocation
+  registry only unregisters a matching fence, and stale reports or tool calls
+  from an earlier turn cannot advance a newer invocation. `inspect` may report
+  the current native submission/turn; old finished timestamps or submissions are
+  stale.
+- `retireContext` removes only this project's associations for the context and
+  records a tombstone so old sessions are never resumed. Native sessions and
+  conversation history are never deleted; task completion itself does not
+  delete native conversations.
+
 ## Storage and recovery
 
-`StoragePort` remains a small key/value port. The core uses project-scoped keys and keeps the `v1` layout. No storage schema change is required for the adapter boundary. The OpenCode plugin keeps its existing storage backend and keys; the CLI uses the filesystem port under `.flowgraph/state/`, so CLI state and OpenCode runs are intentionally separate.
+`StoragePort` remains a small key/value port. The core uses project-scoped keys and keeps the `v1` layout. Native session associations add
+`v1/session-associations/<projectID>/<scope>/<hash>`,
+`v1/retired-contexts/<projectID>/<hash>` and
+`v1/run-reuse/<projectID>/<runID>/<stepID>`; the tombstone is not a
+conversation store and the reuse marker holds no transcript. The OpenCode
+plugin keeps its existing storage backend and keys; the CLI uses the filesystem
+port under `.flowgraph/state/`, so CLI state and OpenCode runs are intentionally
+separate.
 
 Harness identity is stored in a separate key:
 
 ```text
 v1/run-harness/<projectID>/<runID> -> { "id": "opencode", "version": "..." }
+v1/run-context/<projectID>/<runID> -> { "schemaVersion": 1, "contextID": "..." }
+v1/run-reuse/<projectID>/<runID>/<stepID> -> { "schemaVersion": 1, "stepID": "...", ... }
 ```
+
+The run-context sidecar carries the opaque task context identity used for
+native session reuse; it stays outside `RunRecord` too. The run-reuse sidecar
+marks an active step that is waiting on a shared native session, keeping that
+wait outside `RunRecord`; older builds ignore it and do not honor the wait.
 
 Harness identity remains outside `RunRecord`. Newer builds add only optional fields (`UsageEstimate.complete`, `ToolAuditEntry.nativeID`, `StepRecord.turnAccounting`, and `RunRecord.cancel.nativeStopConfirmed`). A newer build reads old records without them and treats completeness as unknown, not complete. Older strict schemas may reject a record written by a newer build because they cannot ignore additive fields; downgrading a store is not supported. Roll back by keeping the newer build or restoring a backup, not by expecting an older FlowGraph version to read new records. A run without a sidecar is a legacy run:
 - OpenCode adopts it (`adoptLegacyRuns: true`).

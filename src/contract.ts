@@ -180,9 +180,13 @@ export const StartRunInputSchema = z
     workflowID: WorkflowIdSchema,
     objective: z.string().min(1),
     requestID: z.string().min(1).max(128),
+    /** Opaque caller-supplied task context identity; never logged or prompted. */
+    contextID: z.string().min(1).max(128).optional(),
     memoryContextID: MemoryContextIDSchema.optional(),
   })
   .strict()
+export const RetireContextInputSchema = z.object({ contextID: z.string().min(1).max(128) }).strict()
+export const RetireContextOutputSchema = z.object({ retired: z.literal(true) }).strict()
 export const StartRunOutputSchema = z
   .object({
     runID: z.string().min(1).max(64),

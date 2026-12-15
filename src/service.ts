@@ -11,6 +11,7 @@ import { buildRunGraph } from "./execution/run-graph.js"
 import { buildGraph, type Diagnostic, type WorkflowGraph } from "./workflow/graph.js"
 import { WorkflowStore, RevisionConflictError, StateCorruptionError } from "./state/store.js"
 import { StorageKeys } from "./state/keys.js"
+import { contextHash } from "./state/associations.js"
 import { RunOwnershipError } from "./state/concurrency.js"
 import { KeyedMutex } from "./util/mutex.js"
 import { activeSteps, blockersOf, definitionOf, executionBudget, executionElapsed, initialize, projectCheckpoint, reviewGateID } from "./execution/checkpoint.js"
@@ -234,10 +235,14 @@ export class WorkflowService {
     workflowID: string,
     objective: string,
     requestID: string,
-    options: { memoryContextID?: string } = {},
+    options: { contextID?: string; memoryContextID?: string } = {},
   ): Promise<RunSummary> {
     if (requestID.length === 0 || requestID.length > 128) {
       throw new InvalidStateError("requestID must be between 1 and 128 characters")
+    }
+    const contextID = options.contextID
+    if (contextID !== undefined && (contextID.length === 0 || contextID.length > 128)) {
+      throw new InvalidStateError("contextID must be between 1 and 128 characters")
     }
     let memoryContextID: string | undefined
     if (options.memoryContextID !== undefined) {
@@ -248,9 +253,14 @@ export class WorkflowService {
       memoryContextID = parsed.data
     }
 
-    const requestHash = memoryContextID === undefined
-      ? sha256(`${workflowID}\u0000${objective}`)
-      : sha256(`${workflowID}\u0000${objective}\u0000memoryContext\u0000${memoryContextID}`)
+    const requestHash = sha256(
+      [
+        workflowID,
+        objective,
+        ...(contextID === undefined ? [] : ["context", contextID]),
+        ...(memoryContextID === undefined ? [] : ["memoryContext", memoryContextID]),
+      ].join("\u0000"),
+    )
     const idemHash = sha256(requestID)
     const projectID = this.project.id
     const findExisting = async (runs?: RunRecord[]): Promise<RunRecord | undefined> => {
@@ -270,6 +280,7 @@ export class WorkflowService {
     }
     const prior = await findExisting()
     if (prior) {
+      await this.ensureRunContext(prior, contextID)
       await this.startExisting(prior)
       return summaryOf(prior)
     }
@@ -350,13 +361,25 @@ export class WorkflowService {
       // Once the run record is durable it is the admitted identity. A failed
       // idempotency write must leave the run and its harness identity
       // discoverable by request lookup.
+      if (contextID !== undefined) {
+        await this.store.putRunContext(projectID, runID, { schemaVersion: 1, contextID })
+      }
       await this.store.setIdempotency(projectID, idemHash, runID)
       return { run: created, existing: false }
     })
 
-    if (existing) await this.startExisting(created)
-    else await this.runner.start(projectID, created.runID)
+    if (existing) {
+      await this.ensureRunContext(created, contextID)
+      await this.startExisting(created)
+    } else await this.runner.start(projectID, created.runID)
     return summaryOf(created)
+  }
+
+  /** Repairs a run admitted just before a crash between the run write and its context sidecar. */
+  private async ensureRunContext(run: RunRecord, contextID: string | undefined): Promise<void> {
+    if (contextID === undefined) return
+    if (await this.store.getRunContext(run.project.id, run.runID) !== undefined) return
+    await this.store.putRunContext(run.project.id, run.runID, { schemaVersion: 1, contextID })
   }
 
   private async startExisting(run: RunRecord): Promise<void> {
@@ -551,6 +574,18 @@ export class WorkflowService {
     const run = await this.requireRun(runID)
     const updated = await this.runner.cancel(this.project.id, run.runID, expectedRevision, requestID)
     return summaryOf(updated)
+  }
+
+  /**
+   * Idempotently deactivate session reuse for one opaque task context in this
+   * project. Never deletes native sessions or conversation history.
+   */
+  async retireContext(contextID: string): Promise<{ retired: true }> {
+    if (contextID.length === 0 || contextID.length > 128) {
+      throw new InvalidStateError("contextID must be between 1 and 128 characters")
+    }
+    await this.store.retireContext(this.project.id, contextHash(contextID), this.now())
+    return { retired: true }
   }
 
   async recover(): Promise<void> {

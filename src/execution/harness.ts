@@ -22,6 +22,9 @@ export type BackgroundWorkObservation =
 export type ExecutionSnapshot = {
   sessionRef: SessionRef
   state: ExecutionState
+  /** Native submission/turn identity for the current invocation when the harness exposes one. */
+  submission?: SubmissionRef
+  turnID?: string
   /** Epoch ms when the harness observed the terminal state, if known. */
   finishedAt?: number
   usage?: UsageEstimate
@@ -42,6 +45,7 @@ export type PendingPermissions =
 
 export type SubmissionState = "admitted" | "not_admitted" | "unknown"
 
+export type SessionReuseState = "reusable" | "missing" | "incompatible" | "active" | "unknown"
 export type SessionRecoveryState = "created" | "missing" | "unknown"
 
 export const HarnessCapabilitiesSchema = z
@@ -62,6 +66,8 @@ export const HarnessCapabilitiesSchema = z
         runScope: z.boolean(),
         /** May adopt runs stored before harness identity existed. Only OpenCode. */
         adoptLegacyRuns: z.boolean(),
+        /** Can safely continue a quiescent native session on a later invocation. Default false. */
+        reuse: z.boolean().optional(),
       })
       .strict(),
 
@@ -124,6 +130,17 @@ export interface HarnessAdapter {
   /** Allocate a ref that createSession/createRunScope can safely reuse. */
   reserveSessionRef?(): SessionRef | undefined
   recoverSession?(input: { ref: SessionRef; metadata: Record<string, string>; parent?: SessionRef; workspace?: string }): Promise<SessionRecoveryState>
+  /**
+   * Prove whether a previously associated native session can safely accept a new
+   * turn. Must never submit work. Only "reusable" permits continuation;
+   * "active"/"unknown" mean no reuse and no fresh-session fallback.
+   */
+  resumeSession?(input: {
+    ref: SessionRef
+    agentRef: string
+    metadata: Record<string, string>
+    parent?: SessionRef
+  }): Promise<SessionReuseState>
 
   listAgents(): Promise<AgentDescriptor[]>
   /** Re-resolve at admission time; return selectable=false with a reason if unusable. */

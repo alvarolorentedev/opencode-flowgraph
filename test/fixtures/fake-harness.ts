@@ -37,6 +37,8 @@ export type PromptLog = {
   agent: string
   nodeID: string
   stepID: string
+  submission: string
+  promptMessageID: string
   text: string
 }
 
@@ -46,6 +48,7 @@ export type FakeHarnessOptions = {
   version?: string
   runScope?: boolean
   adoptLegacyRuns?: boolean
+  reuse?: boolean
   admission?: "confirmed" | "ambiguous"
   permissions?: "none" | "pending" | "unknown"
   permissionSurvivesRestart?: boolean
@@ -57,6 +60,7 @@ export type FakeHarnessOptions = {
   cancelAcceptedWithoutStopping?: boolean
   inspectFails?: boolean
   inspectFailsAfterCancel?: boolean
+  reserveRefs?: boolean
   /** Opt in to native session-change hints; off by default to exercise polling fallback. */
   notifications?: boolean
 }
@@ -69,6 +73,7 @@ type SessionState = {
   model?: { providerID: string; id: string; variant?: string }
   outcome?: "succeeded" | "failed" | "interrupted"
   idle?: number
+  submission?: string
   created: number
   updated: number
   messages: { id: string; type: string; time: { created: number }; outcome?: "succeeded" | "failed" | "interrupted" }[]
@@ -96,6 +101,8 @@ export class FakeHarness implements HarnessAdapter {
 
   readonly capabilities: HarnessCapabilities
   readonly prompts: PromptLog[] = []
+  readonly inspectCalls: SessionRef[] = []
+  readonly permissionCalls: SessionRef[] = []
   readonly sessions = new Map<string, SessionState>()
   private readonly permissions = new Map<string, PermissionSummary[]>()
   private readonly changeListeners = new Set<(session: SessionRef) => void>()
@@ -115,6 +122,7 @@ export class FakeHarness implements HarnessAdapter {
       sessions: {
         runScope: options.runScope ?? true,
         adoptLegacyRuns: options.adoptLegacyRuns ?? true,
+        reuse: options.reuse ?? true,
       },
       results: {
         mechanism: options.resultsMechanism ?? "native_tool",
@@ -159,14 +167,19 @@ export class FakeHarness implements HarnessAdapter {
     return this.agents.find((agent) => agent.id === agentID)
   }
 
-  async createRunScope(input: { title?: string; metadata: Record<string, string> }) {
-    const id = `sess_run_${++this.counter}`
+  reserveSessionRef(): string | undefined {
+    return this.options.reserveRefs === true ? `sess_node_reserved_${++this.counter}` : undefined
+  }
+
+  async createRunScope(input: { title?: string; metadata: Record<string, string>; ref?: string }) {
+    const id = input.ref ?? `sess_run_${++this.counter}`
     this.sessions.set(id, {
       id,
       ...(input.title === undefined ? {} : { title: input.title }),
       created: this.tick(),
       updated: this.now,
       messages: [],
+      metadata: input.metadata,
     })
     return { ref: id }
   }
@@ -175,9 +188,10 @@ export class FakeHarness implements HarnessAdapter {
     agentRef: string
     title?: string
     metadata: Record<string, string>
+    ref?: string
     parent?: string
   }) {
-    const id = `sess_node_${++this.counter}`
+    const id = input.ref ?? `sess_node_${++this.counter}`
     const agent = this.agents.find((candidate) => candidate.id === input.agentRef)
     const model = agent?.model ?? { providerID: "test", id: "model" }
     this.sessions.set(id, {
@@ -189,8 +203,35 @@ export class FakeHarness implements HarnessAdapter {
       created: this.tick(),
       updated: this.now,
       messages: [],
+      metadata: input.metadata,
     })
     return { ref: id }
+  }
+
+  async recoverSession(input: { ref: string; metadata: Record<string, string>; parent?: string }): Promise<"created" | "missing" | "unknown"> {
+    return this.sessions.has(input.ref) ? "created" : "missing"
+  }
+
+  async resumeSession(input: {
+    ref: string
+    agentRef: string
+    metadata: Record<string, string>
+    parent?: string
+  }): Promise<"reusable" | "missing" | "incompatible" | "active" | "unknown"> {
+    const session = this.sessions.get(input.ref)
+    if (!session) return "missing"
+    if (this.options.inspectFails === true || session.inspectUnavailable === true) return "unknown"
+    if (session.agent !== input.agentRef) return "incompatible"
+    const agent = this.agents.find((candidate) => candidate.id === input.agentRef)
+    if (!agent) return "incompatible"
+    const expectedModel = agent.model ?? { providerID: "test", id: "model" }
+    if (JSON.stringify(expectedModel) !== JSON.stringify(session.model)) return "incompatible"
+    if (session.metadata?.continuityKey !== input.metadata.continuityKey) return "incompatible"
+    if ((this.permissions.get(input.ref) ?? []).length > 0) return "active"
+    if (session.idle === undefined) return session.messages.length === 0 ? "unknown" : "active"
+    if (session.outcome === "succeeded") return "reusable"
+    if (session.outcome === "failed" || session.outcome === "interrupted") return "incompatible"
+    return "unknown"
   }
 
   async submit(input: {
@@ -201,19 +242,28 @@ export class FakeHarness implements HarnessAdapter {
   }) {
     const session = this.sessions.get(input.session)
     if (!session) throw new Error("session not found")
+    if (session.idle === undefined && session.messages.some((message) => message.type === "user")) {
+      throw new Error("session already has an active turn")
+    }
     const log: PromptLog = {
       sessionID: input.session,
       agent: session.agent ?? "unknown",
       nodeID: input.metadata?.nodeID ?? "unknown",
       stepID: input.metadata?.stepID ?? "unknown",
+      submission: input.submission,
+      promptMessageID: input.submission,
       text: input.text,
     }
     this.prompts.push(log)
+    session.submission = input.submission
+    delete session.outcome
+    session.idle = undefined
+    clearTimeout(session.timer)
     session.messages.push({ id: input.submission, type: "user", time: { created: this.tick() } })
     const callIndex = this.prompts.filter((item) => item.nodeID === log.nodeID).length
     const behavior = this.scenario(log, callIndex)
     session.behavior = behavior
-    session.metadata = input.metadata
+    session.metadata = { ...(session.metadata ?? {}), ...(input.metadata ?? {}) }
     session.updated = this.now
 
     if (behavior.pendingPermission === true || this.options.permissions === "pending") {
@@ -240,7 +290,8 @@ export class FakeHarness implements HarnessAdapter {
       try {
         await this.intake.submit({
           session: sessionID,
-          messageRef: session.messages[0]?.id ?? "msg",
+          ...(session.submission === undefined ? {} : { submission: session.submission }),
+          messageRef: session.submission ?? session.messages[0]?.id ?? "msg",
           toolCallRef: `call_${this.tick()}`,
           result: behavior.report,
           reportedAt: this.now,
@@ -269,6 +320,7 @@ export class FakeHarness implements HarnessAdapter {
   }
 
   async inspect(sessionID: SessionRef): Promise<ExecutionSnapshot> {
+    this.inspectCalls.push(sessionID)
     const session = this.sessions.get(sessionID)
     if (!session) throw new Error("session not found")
     if (this.options.inspectFails === true || session.inspectUnavailable === true || session.behavior?.inspectFails === true) {
@@ -287,6 +339,7 @@ export class FakeHarness implements HarnessAdapter {
     return {
       sessionRef: sessionID,
       state,
+      ...(session.submission === undefined ? {} : { submission: session.submission }),
       ...(session.idle === undefined ? {} : { finishedAt: session.idle }),
       usage: this.options.usage ?? session.behavior?.usage ?? { ...zeroUsage(), costUSD: 0.01, input: 10, output: 5 },
       audit: session.behavior?.audit ?? { toolCalls: [], mutatingToolCalls: 0 },
@@ -298,6 +351,7 @@ export class FakeHarness implements HarnessAdapter {
   }
 
   async pendingPermissions(sessionID: SessionRef): Promise<PendingPermissions> {
+    this.permissionCalls.push(sessionID)
     if (this.options.permissions === "unknown") return { state: "unknown" }
     const items = this.permissions.get(sessionID) ?? []
     return items.length === 0 ? { state: "none" } : { state: "pending", items }
@@ -319,7 +373,8 @@ export class FakeHarness implements HarnessAdapter {
     if (completed !== undefined) {
       await this.intake.submit({
         session: sessionID,
-        messageRef: session.messages[0]?.id ?? "msg",
+        ...(session.submission === undefined ? {} : { submission: session.submission }),
+        messageRef: session.submission ?? session.messages[0]?.id ?? "msg",
         toolCallRef: `call_cancel_${this.tick()}`,
         result: completed,
         reportedAt: this.now,

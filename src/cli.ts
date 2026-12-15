@@ -55,6 +55,7 @@ Commands:
   resume <run-id>                  Resume a run
   cancel <run-id>                  Cancel a run
   respond <run-id> --outcome <outcome>  Answer a human step
+  retire-context <context-id>      Deactivate native session reuse for a task context
 
 Options:
   --project <directory>        Project directory (default: cwd)
@@ -63,6 +64,7 @@ Options:
   --harness <name>             Built-in harness adapter (supported: copilot)
   --copilot-permission-policy <policy>  Copilot permissions: deny (default) or workspace
   --adapter-module <path>      Trusted local module exporting createHarnessAdapter
+  --context-id <id>            Opaque task context identity for native session reuse
   --json                       Machine-readable output
   --confirm-retry              Resume an ambiguous node after confirming it stopped
   --node <id>                  Human step to answer when several are waiting
@@ -119,6 +121,7 @@ type Flags = {
   harness?: string
   copilotPermissionPolicy?: string
   adapterModule?: string
+  contextId?: string
   outcome?: string
   node?: string
   feedback?: string
@@ -161,6 +164,7 @@ const CLI_OPTIONS = {
   harness: { type: "string" },
   "copilot-permission-policy": { type: "string" },
   "adapter-module": { type: "string" },
+  "context-id": { type: "string" },
   outcome: { type: "string" },
   node: { type: "string" },
   feedback: { type: "string" },
@@ -223,6 +227,7 @@ export function parseArgs(argv: string[]): Parsed {
       ? {}
       : { copilotPermissionPolicy: values["copilot-permission-policy"] }),
     ...(values["adapter-module"] === undefined ? {} : { adapterModule: values["adapter-module"] }),
+    ...(values["context-id"] === undefined ? {} : { contextId: values["context-id"] }),
     ...(values.outcome === undefined ? {} : { outcome: values.outcome }),
     ...(values.node === undefined ? {} : { node: values.node }),
     ...(values.feedback === undefined ? {} : { feedback: values.feedback }),
@@ -989,12 +994,14 @@ async function startRun(context: Context): Promise<number> {
     const early = context.interrupts.signal()
     if (early !== undefined) return interruptedResult(context, undefined, early, "run-start")
     await runtime.start()
-    const memoryContextID = context.flags.memoryContextID
     const started = await runtime.service.startRun(
       workflowID,
       objective,
       randomUUID(),
-      memoryContextID === undefined ? {} : { memoryContextID },
+      {
+        ...(context.flags.contextId === undefined ? {} : { contextID: context.flags.contextId }),
+        ...(context.flags.memoryContextID === undefined ? {} : { memoryContextID: context.flags.memoryContextID }),
+      },
     )
     if (context.flags.json) {
       jsonLine(context, {
@@ -1067,6 +1074,19 @@ async function controlRun(context: Context, action: "pause" | "resume" | "cancel
   }
 }
 
+async function retireContext(context: Context): Promise<number> {
+  const contextID = context.positionals[0] ?? context.flags.contextId
+  if (contextID === undefined || contextID.length === 0) {
+    throw new UsageError("retire-context needs a context ID")
+  }
+  if (contextID.length > 128) throw new UsageError("context ID must be at most 128 characters")
+  const store = storeFor(context)
+  await store.retireContext(context.project.id, sha256(contextID), Date.now())
+  if (context.flags.json) jsonLine(context, { retired: true })
+  else write(context, "Native session reuse retired for this task context.")
+  return 0
+}
+
 async function dispatch(context: Context): Promise<number> {
   const command = context.command
   switch (command) {
@@ -1076,6 +1096,7 @@ async function dispatch(context: Context): Promise<number> {
     case "run": return startRun(context)
     case "runs": return listRuns(context)
     case "graph": return runGraph(context)
+    case "retire-context": return retireContext(context)
     case "pause":
     case "resume":
     case "cancel":

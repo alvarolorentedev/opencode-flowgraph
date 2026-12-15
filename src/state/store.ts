@@ -2,15 +2,31 @@ import { KeyedMutex } from "../util/mutex.js"
 import { normalizeRunRecord } from "../execution/checkpoint.js"
 import { StorageKeys } from "./keys.js"
 import {
+  RetiredContextSchema,
+  ReuseWaitSchema,
+  RunContextSchema,
   RunHarnessSchema,
   RunRecordSchema,
+  SessionAssociationSchema,
   StepRecordSchema,
   ReportRecordSchema,
+  type RetiredContext,
+  type ReuseWait,
+  type RunContext,
   type RunHarness,
   type RunRecord,
+  type SessionAssociation,
   type StepRecord,
   type ReportRecord,
 } from "./types.js"
+import {
+  sessionAssociationHash,
+  sessionAssociationIdentity,
+  sessionAssociationKey,
+  type SessionAssociationIdentity,
+} from "./associations.js"
+// Session associations are derived from their identity tuple; reads verify that
+// the stored record still hashes to the requested key.
 
 export { RunHarnessSchema } from "./types.js"
 
@@ -84,6 +100,72 @@ export class WorkflowStore {
 
   async removeRunHarness(projectID: string, runID: string): Promise<void> {
     await this.storage.remove(StorageKeys.runHarness(projectID, runID))
+  }
+
+  async getRunContext(projectID: string, runID: string): Promise<RunContext | undefined> {
+    return this.readSchema(StorageKeys.runContext(projectID, runID), RunContextSchema)
+  }
+
+  async putRunContext(projectID: string, runID: string, value: RunContext): Promise<RunContext> {
+    const parsed = RunContextSchema.parse(value)
+    await this.storage.set(StorageKeys.runContext(projectID, runID), jsonClone(parsed))
+    return parsed
+  }
+
+  async getReuseWait(projectID: string, runID: string, stepID: string): Promise<ReuseWait | undefined> {
+    return this.readSchema(StorageKeys.runReuse(projectID, runID, stepID), ReuseWaitSchema)
+  }
+
+  async putReuseWait(projectID: string, runID: string, value: ReuseWait): Promise<ReuseWait> {
+    const parsed = ReuseWaitSchema.parse(value)
+    await this.storage.set(StorageKeys.runReuse(projectID, runID, parsed.stepID), jsonClone(parsed))
+    return parsed
+  }
+
+  async removeReuseWait(projectID: string, runID: string, stepID: string): Promise<void> {
+    await this.storage.remove(StorageKeys.runReuse(projectID, runID, stepID))
+  }
+
+  async getSessionAssociation(identity: SessionAssociationIdentity): Promise<SessionAssociation | undefined> {
+    const key = sessionAssociationKey(identity)
+    const record = await this.readSchema(key, SessionAssociationSchema)
+    if (record === undefined) return undefined
+    if (sessionAssociationKey(sessionAssociationIdentity(record)) !== key ||
+        sessionAssociationHash(sessionAssociationIdentity(record)) !== sessionAssociationHash(identity)) {
+      throw new StateCorruptionError(key, `stored session association at ${key} does not match its key`)
+    }
+    return record
+  }
+
+  async putSessionAssociation(record: SessionAssociation): Promise<SessionAssociation> {
+    const parsed = SessionAssociationSchema.parse(record)
+    const key = sessionAssociationKey(sessionAssociationIdentity(parsed))
+    await this.storage.set(key, jsonClone(parsed))
+    return parsed
+  }
+
+  async isContextRetired(projectID: string, contextHash: string): Promise<boolean> {
+    return (await this.readSchema(StorageKeys.retiredContext(projectID, contextHash), RetiredContextSchema)) !== undefined
+  }
+
+  /** Idempotently removes only this project's associations for the context and tombstones it. */
+  async retireContext(projectID: string, contextHash: string, retiredAt: number): Promise<RetiredContext> {
+    return this.mutex.run(`retired-context:${projectID}:${contextHash}`, async () => {
+      const scope = `context:${contextHash}`
+      const prefix = StorageKeys.sessionAssociationScopePrefix(projectID, scope)
+      const keys: string[] = []
+      let after: string | undefined
+      for (;;) {
+        const page = await this.storage.scan({ prefix, ...(after === undefined ? {} : { after }), limit: 500 })
+        for (const entry of page.entries) keys.push(entry.key)
+        if (page.next === undefined || page.entries.length === 0) break
+        after = page.next
+      }
+      for (const key of keys) await this.storage.remove(key)
+      const tombstone: RetiredContext = { schemaVersion: 1, retiredAt }
+      await this.storage.set(StorageKeys.retiredContext(projectID, contextHash), jsonClone(tombstone))
+      return tombstone
+    })
   }
 
   async createRun(run: RunRecord): Promise<RunRecord> {

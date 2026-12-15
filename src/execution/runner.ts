@@ -17,9 +17,18 @@ import {
   zeroUsage,
 } from "./results.js"
 import { RevisionConflictError, type WorkflowStore } from "../state/store.js"
-import type { ActiveStep, Blocker, Branch, FailureInfo, PermissionSummary, RunRecord, RunStatus, StepRecord, StepSummary } from "../state/types.js"
-import { RunOwnershipError, type RunLock, type RunLockManager } from "../state/concurrency.js"
-import { runHarnessAccess, type ExecutionSnapshot, type HarnessAdapter } from "./harness.js"
+import type { ActiveStep, Blocker, Branch, FailureInfo, PermissionSummary, RunRecord, RunStatus, SessionAssociation, StepRecord, StepSummary } from "../state/types.js"
+import {
+  contextHash,
+  contextScope,
+  runScope,
+  sessionAssociationHash,
+  sessionAssociationIdentity,
+  sessionContinuityKey,
+  type SessionAssociationIdentity,
+} from "../state/associations.js"
+import { RunOwnershipError, SessionAdmissionBusyError, type RunLock, type RunLockManager } from "../state/concurrency.js"
+import { runHarnessAccess, type ExecutionSnapshot, type HarnessAdapter, type SessionRef, type SessionReuseState } from "./harness.js"
 import type { InvocationRegistry } from "./report-intake.js"
 import type { WorkflowMemory } from "./memory.js"
 import { activeSteps, advance, blockersOf, definitionOf, executionBudget, executionElapsed, FrontierLimitError, initialize, MAX_WALL_TIME_MS, nodeBudget, projectCheckpoint, RepeatedTransitionError, reservedSnapshotNodeConflict, reviewGateID, trackTransition } from "./checkpoint.js"
@@ -196,6 +205,7 @@ type NativeObservation = Pick<ExecutionSnapshot, "usage" | "audit" | "turnAccoun
 type Observation =
   | { type: "permissions"; permissions: PermissionSummary[] }
   | { type: "create" }
+  | { type: "reuse" }
   | { type: "admitted"; at: number }
   | { type: "unadmitted" }
   | { type: "observable" }
@@ -206,6 +216,7 @@ type Observation =
   | { type: "blocked"; blocker: Blocker; observation?: NativeObservation }
 
 const gate = new KeyedMutex()
+const sessionAdmission = new KeyedMutex()
 const owners = new Map<string, OwnedRun>()
 
 function ownershipKey(run: RunRecord): string {
@@ -283,6 +294,7 @@ function isStopped(snapshot: ExecutionSnapshot | undefined): boolean {
 
 function isStale(snapshot: ExecutionSnapshot | undefined, active: ActiveStep): boolean {
   return snapshot !== undefined && (snapshot.sessionRef !== active.sessionID ||
+    (snapshot.submission !== undefined && snapshot.submission !== active.promptMessageID) ||
     (snapshot.finishedAt !== undefined && snapshot.finishedAt < (active.submittingAt ?? active.promptedAt ?? active.startedAt)))
 }
 
@@ -549,6 +561,20 @@ export class WorkflowRunner {
       .catch((error) => console.error("flowgraph: run finalization failed", errorMessage(error)))
   }
 
+  private async isReuseWait(run: RunRecord, step: ActiveStep): Promise<boolean> {
+    if (step.phase !== "prepared") return false
+    const wait = await this.store.getReuseWait(run.project.id, run.runID, step.stepID)
+    return wait !== undefined && wait.sessionID === step.sessionID && wait.promptMessageID === step.promptMessageID
+  }
+
+  private async registerActive(run: RunRecord): Promise<void> {
+    for (const branch of initialize(run).branches) {
+      if (!branch.active || branch.active.phase === "creating") continue
+      if (await this.isReuseWait(run, branch.active)) continue
+      this.register(run, branch, branch.active)
+    }
+  }
+
   private async runLoop(key: string, owner: OwnedRun, initial: RunRecord, recovery: boolean): Promise<void> {
     const { id: projectID } = initial.project
     const { runID } = initial
@@ -561,9 +587,7 @@ export class WorkflowRunner {
       if (signal.aborted) return
       let run = await this.requireRun(projectID, runID)
       if (isTerminalStatus(run.status)) {
-        for (const branch of run.execution!.branches) {
-          if (branch.active && branch.active.phase !== "creating") this.register(run, branch, branch.active)
-        }
+        await this.registerActive(run)
         return
       }
       if (run.status === "paused" && !checkRunDeadline(run, this.now())) return
@@ -573,9 +597,7 @@ export class WorkflowRunner {
           if (instanceID) draft.owner = { instanceID, hostname: hostname(), pid: process.pid }
           projectCheckpoint(draft, this.now())
         })
-        for (const branch of run.execution!.branches) {
-          if (branch.active && branch.active.phase !== "creating") this.register(run, branch, branch.active)
-        }
+        await this.registerActive(run)
       }
     })
 
@@ -779,44 +801,302 @@ export class WorkflowRunner {
     })
   }
 
-  private async createNodeSession(run: RunRecord, branch: Branch, active: ActiveStep, reconcile: boolean): Promise<RunRecord> {
-    const reserved = active.sessionID || undefined
-    const metadata = { runID: run.runID, workflowID: branch.workflowID, nodeID: active.nodeID,
-      stepID: active.stepID, plugin: "flowgraph", kind: "workflow-node" }
-    const identity = { metadata, ...(run.runSessionID === null ? {} : { parent: run.runSessionID }) }
-    const node = definitionOf(run, branch.workflowID).nodes[active.nodeID]
-    const title = nodeSessionTitle(node && "label" in node && node.label ? node.label : humanizeNodeId(active.nodeID), active.stepIndex)
-    let sessionID = reserved
-    try {
-      const state = reconcile && reserved ? await this.native("recover session", reserved, () =>
-        this.harness.recoverSession?.({ ref: reserved, ...identity }) ?? Promise.resolve("unknown")) : "missing"
-      if (state === "unknown") return run
-      if (state === "missing") {
-        const session = await this.native("create session", `${run.runID}/${active.stepID}`, () => this.harness.createSession({
-          ...identity, agentRef: active.agentID, title,
-          ...(reserved === undefined ? {} : { ref: reserved }),
-        }), true)
-        if (reserved !== undefined && session.ref !== reserved) throw new Error("harness changed the reserved session identity")
-        sessionID = session.ref
-      }
-    } catch (error) {
-      if (isTemporary(error) && reserved !== undefined) {
-        return this.queueRetry(run, branch, `Could not confirm creation for node "${active.nodeID}": ${errorMessage(error)}`, { preserveActive: true })
-      }
-      return this.fail(run, { code: "session_create_failed", message: errorMessage(error), nodeID: active.nodeID, nativeErrorType: errorType(error) })
+  private async associationContext(run: RunRecord, branch: Branch, active: ActiveStep) {
+    const localScope = runScope(run.runID)
+    let scope = localScope
+    const contextID = (await this.store.getRunContext(run.project.id, run.runID))?.contextID
+    if (contextID !== undefined) {
+      const hash = contextHash(contextID)
+      if (!(await this.store.isContextRetired(run.project.id, hash))) scope = contextScope(contextID)
     }
-    if (!sessionID) throw new Error("harness did not return a session identity")
-    const created: ActiveStep = { ...active, sessionID, phase: "ready", startedAt: this.now() }
-    run = reserved === undefined ? await this.reserveStep(run, branch, created) : await this.update(run, (draft) => {
+    const identity: SessionAssociationIdentity = {
+      scope,
+      project: run.project,
+      harnessID: this.harness.capabilities.id,
+      workflowID: branch.workflowID,
+      callPath: branch.calls.map((frame) => frame.nodeID),
+      nodeID: active.nodeID,
+      agentID: active.agentID,
+    }
+    return {
+      identity,
+      continuityKey: sessionContinuityKey(identity),
+      lockKey: `${run.project.id}:${sessionAssociationHash(identity)}`,
+      // A run-local association is only reachable by the single owner of that
+      // run, so the per-run ownership lock already excludes other processes.
+      shared: scope !== localScope,
+    }
+  }
+
+  private nodeMetadata(run: RunRecord, branch: Branch, active: ActiveStep, continuityKey: string): Record<string, string> {
+    return {
+      runID: run.runID,
+      workflowID: branch.workflowID,
+      nodeID: active.nodeID,
+      stepID: active.stepID,
+      plugin: "flowgraph",
+      kind: "workflow-node",
+      continuityKey,
+    }
+  }
+
+  private async associationEligibility(run: RunRecord, association: SessionAssociation): Promise<"eligible" | "active" | "unknown" | "unusable"> {
+    const step = await this.store.getStep(run.project.id, association.lastRunID, association.lastStepID)
+    if (!step) return "unknown"
+    if (step.sessionID !== association.sessionRef) return "unusable"
+    if (step.status === "completed") return "eligible"
+    if (step.status === "running" || step.status === "ambiguous") return "active"
+    return "unusable"
+  }
+
+  private async activateStep(run: RunRecord, branch: Branch, active: ActiveStep): Promise<RunRecord> {
+    const updated = await this.update(run, (draft) => {
       const current = draft.execution!.branches.find((item) => item.id === branch.id)!
-      current.active = created
+      if (current.active?.stepID !== active.stepID) draft.execution!.nextStep += 1
+      current.active = active
       delete current.blocker
+      delete current.permissions
       projectCheckpoint(draft, this.now())
     })
-    await this.store.putStep(run.project.id, stepRecord(run, created))
-    this.register(run, branch, created)
-    if (checkRunDeadline(run, this.now())) return run
-    return this.prompt(run, branch, created, await this.nodePrompt(run, branch, created))
+    await this.store.removeReuseWait(updated.project.id, updated.runID, active.stepID)
+    return updated
+  }
+
+  private async blockReuse(run: RunRecord, branch: Branch, active: ActiveStep, reason: "active" | "unknown"): Promise<RunRecord> {
+    const waiting: ActiveStep = { ...active, phase: "prepared" }
+    const message = reason === "active"
+      ? `node "${waiting.nodeID}" has an associated native session with an active or pending turn; refusing to start a duplicate`
+      : `cannot prove the associated native session for node "${waiting.nodeID}" is quiescent; refusing to start a duplicate`
+    const existing = run.execution?.branches.find((item) => item.id === branch.id)
+    const marker = await this.store.getReuseWait(run.project.id, run.runID, waiting.stepID)
+    if (existing?.active?.stepID === waiting.stepID && existing.active.phase === "prepared" &&
+        existing.active.sessionID === waiting.sessionID && existing.active.promptMessageID === waiting.promptMessageID &&
+        existing.blocker?.type === "ambiguous_node" && existing.blocker.message === message &&
+        marker?.sessionID === waiting.sessionID && marker.promptMessageID === waiting.promptMessageID) return run
+    await this.store.putReuseWait(run.project.id, run.runID, {
+      schemaVersion: 1, stepID: waiting.stepID, sessionID: waiting.sessionID, promptMessageID: waiting.promptMessageID, at: this.now(),
+    })
+    return this.update(run, (draft) => {
+      const current = draft.execution!.branches.find((item) => item.id === branch.id)!
+      if (current.active?.stepID !== waiting.stepID) draft.execution!.nextStep += 1
+      current.active = waiting
+      current.blocker = {
+        type: "ambiguous_node",
+        message,
+        since: this.now(),
+        nodeID: waiting.nodeID,
+        stepID: waiting.stepID,
+      }
+      delete current.permissions
+      projectCheckpoint(draft, this.now())
+    })
+  }
+
+  private async writeAssociationClaim(
+    run: RunRecord,
+    identity: SessionAssociationIdentity,
+    active: ActiveStep,
+    sessionID: string,
+    continuityKey: string,
+    existing?: SessionAssociation,
+  ): Promise<void> {
+    await this.store.putSessionAssociation({
+      schemaVersion: 1,
+      scope: identity.scope,
+      project: identity.project,
+      harnessID: identity.harnessID,
+      workflowID: identity.workflowID,
+      callPath: identity.callPath,
+      nodeID: identity.nodeID,
+      agentID: identity.agentID,
+      sessionRef: sessionID,
+      continuityKey,
+      lastRunID: run.runID,
+      lastStepID: active.stepID,
+      lastPromptMessageID: active.promptMessageID,
+      createdAt: existing?.createdAt ?? this.now(),
+      updatedAt: this.now(),
+    })
+  }
+
+  private async syncAssociation(run: RunRecord, branch: Branch, active: ActiveStep): Promise<void> {
+    if (this.harness.capabilities.sessions.reuse !== true) return
+    const context = await this.associationContext(run, branch, active)
+    await sessionAdmission.run(context.lockKey, async () => {
+      const existing = await this.store.getSessionAssociation(context.identity)
+      await this.writeAssociationClaim(run, context.identity, active, active.sessionID, context.continuityKey, existing)
+    })
+  }
+
+  /**
+   * Host-local lock for one association, so two processes cannot both resume the
+   * same native session. The in-process mutex alone only serializes one process.
+   */
+  private async admissionLease(run: RunRecord, lockKey: string): Promise<RunLock | undefined> {
+    try {
+      return await this.deps.locks.acquireSession(run.project.id, lockKey)
+    } catch (error) {
+      if (error instanceof SessionAdmissionBusyError) return undefined
+      throw error
+    }
+  }
+
+  /**
+   * Resolves whether this identity's association may be reused. Never creates a
+   * session: a blocked wait leaves a sidecar-marked prepared step for the next
+   * observation, and "none" means a fresh session is allowed.
+   */
+  private async resolveAssociation(
+    run: RunRecord,
+    branch: Branch,
+    active: ActiveStep,
+    context: { identity: SessionAssociationIdentity; continuityKey: string },
+    metadata: Record<string, string>,
+    parent: SessionRef | undefined,
+  ): Promise<
+    | { type: "none" }
+    | { type: "blocked"; run: RunRecord }
+    | { type: "resumed"; run: RunRecord; active: ActiveStep }
+  > {
+    const association = await this.store.getSessionAssociation(context.identity)
+    if (!association || (association.lastRunID === run.runID && association.lastStepID === active.stepID)) {
+      return { type: "none" }
+    }
+    const eligibility = await this.associationEligibility(run, association)
+    if (eligibility === "active" || eligibility === "unknown") {
+      const blocked: ActiveStep = { ...active, sessionID: association.sessionRef }
+      return { type: "blocked", run: await this.blockReuse(run, branch, blocked, eligibility) }
+    }
+    if (eligibility !== "eligible") return { type: "none" }
+    const state: SessionReuseState = await this.native("resume session", association.sessionRef, () =>
+      this.harness.resumeSession!({
+        ref: association.sessionRef,
+        agentRef: active.agentID,
+        metadata,
+        ...(parent === undefined ? {} : { parent }),
+      }),
+    ).catch(() => "unknown" as const)
+    if (state === "reusable") {
+      const reused: ActiveStep = { ...active, sessionID: association.sessionRef, phase: "ready", startedAt: this.now() }
+      const updated = await this.activateStep(run, branch, reused)
+      await this.writeAssociationClaim(
+        updated, context.identity, reused, reused.sessionID, context.continuityKey, association,
+      )
+      await this.store.putStep(updated.project.id, stepRecord(updated, reused))
+      return { type: "resumed", run: updated, active: reused }
+    }
+    if (state === "active" || state === "unknown") {
+      const blocked: ActiveStep = { ...active, sessionID: association.sessionRef }
+      return { type: "blocked", run: await this.blockReuse(run, branch, blocked, state) }
+    }
+    // missing / incompatible: a fresh session with handover context replaces it.
+    return { type: "none" }
+  }
+
+  private async createNodeSession(run: RunRecord, branch: Branch, active: ActiveStep, reconcile: boolean): Promise<RunRecord> {
+    const context = await this.associationContext(run, branch, active)
+    const canReuse = this.harness.capabilities.sessions.reuse === true && typeof this.harness.resumeSession === "function"
+    const node = definitionOf(run, branch.workflowID).nodes[active.nodeID]
+    const title = nodeSessionTitle(node && "label" in node && node.label ? node.label : humanizeNodeId(active.nodeID), active.stepIndex)
+    let releaseLease: (() => Promise<void>) | undefined
+    const resolution = await sessionAdmission.run(context.lockKey, async () => {
+      const lease = context.shared ? await this.admissionLease(run, context.lockKey) : undefined
+      if (context.shared && lease === undefined) {
+        // Another process is admitting or claiming this association. Never create
+        // or resume a session without the lease; show the active association as a
+        // blocker when one is already durable, otherwise retry after it releases.
+        const known = await this.store.getSessionAssociation(context.identity).catch(() => undefined)
+        if (known) {
+          const blocked: ActiveStep = { ...active, sessionID: known.sessionRef }
+          return { run: await this.blockReuse(run, branch, blocked, "active"), proceed: false as const }
+        }
+        await sleep(Math.min(this.options.pollIntervalMs, 100), undefined, { ref: false })
+        return { run, proceed: false as const }
+      }
+      if (lease !== undefined) releaseLease = () => lease.release()
+      let handoff = false
+      try {
+        const reserved = active.phase === "creating" || active.phase === "session_created"
+          ? (active.sessionID || undefined)
+          : undefined
+        const metadata = this.nodeMetadata(run, branch, active, context.continuityKey)
+        const parent = run.runSessionID === null ? undefined : run.runSessionID
+
+        if (!reconcile && canReuse) {
+          const outcome = await this.resolveAssociation(run, branch, active, context, metadata, parent)
+          if (outcome.type === "blocked") return { run: outcome.run, proceed: false as const }
+          if (outcome.type === "resumed") {
+            handoff = true
+            return { run: outcome.run, proceed: true as const, active: outcome.active }
+          }
+        }
+
+        let sessionID = reserved
+        try {
+          const state = reconcile && reserved ? await this.native("recover session", reserved, () =>
+            this.harness.recoverSession?.({
+              ref: reserved, metadata, ...(parent === undefined ? {} : { parent }),
+            }) ?? Promise.resolve("unknown" as const)).catch(() => "unknown" as const) : "missing"
+          if (state === "unknown") return { run, proceed: false as const }
+          if (state === "missing") {
+            if (reconcile && canReuse) {
+              // A reserved ref may have been persisted before a lease wait. Never
+              // create a duplicate session or steal the association claim if
+              // another run owns this identity.
+              const outcome = await this.resolveAssociation(run, branch, active, context, metadata, parent)
+              if (outcome.type === "blocked") return { run: outcome.run, proceed: false as const }
+              if (outcome.type === "resumed") {
+                handoff = true
+                return { run: outcome.run, proceed: true as const, active: outcome.active }
+              }
+            }
+            const session = await this.native("create session", `${run.runID}/${active.stepID}`, () => this.harness.createSession({
+              agentRef: active.agentID,
+              title,
+              metadata,
+              ...(parent === undefined ? {} : { parent }),
+              ...(reserved === undefined ? {} : { ref: reserved }),
+            }), true)
+            if (reserved !== undefined && session.ref !== reserved) throw new Error("harness changed the reserved session identity")
+            sessionID = session.ref
+          }
+        } catch (error) {
+          if (isTemporary(error) && reserved !== undefined) {
+            return {
+              run: await this.queueRetry(run, branch, `Could not confirm creation for node "${active.nodeID}": ${errorMessage(error)}`, { preserveActive: true }),
+              proceed: false as const,
+            }
+          }
+          return {
+            run: await this.fail(run, { code: "session_create_failed", message: errorMessage(error), nodeID: active.nodeID, nativeErrorType: errorType(error) }),
+            proceed: false as const,
+          }
+        }
+        if (!sessionID) throw new Error("harness did not return a session identity")
+        const created: ActiveStep = { ...active, sessionID, phase: "ready", startedAt: this.now() }
+        const updated = await this.activateStep(run, branch, created)
+        await this.store.putStep(updated.project.id, stepRecord(updated, created))
+        if (this.harness.capabilities.sessions.reuse === true) {
+          const existing = await this.store.getSessionAssociation(context.identity)
+          await this.writeAssociationClaim(updated, context.identity, created, sessionID, context.continuityKey, existing)
+        }
+        handoff = true
+        return { run: updated, proceed: true as const, active: created }
+      } finally {
+        if (!handoff && releaseLease) await releaseLease()
+      }
+    })
+
+    let updated = resolution.run
+    if (!resolution.proceed || resolution.active === undefined) return updated
+    const activated = resolution.active
+    try {
+      this.register(updated, branch, activated)
+      if (checkRunDeadline(updated, this.now())) return updated
+      return await this.prompt(updated, branch, activated, await this.nodePrompt(updated, branch, activated))
+    } finally {
+      await releaseLease?.()
+    }
   }
 
   private async nodePrompt(run: RunRecord, branch: Branch, active: ActiveStep): Promise<string> {
@@ -877,7 +1157,7 @@ export class WorkflowRunner {
     if (unusedSession) {
       saved = { ...stepRecord(run, active), status: "abandoned", completedAt: now }
       await this.store.putStep(run.project.id, saved)
-      this.invocations.unregister(active.sessionID)
+      this.invocations.unregister(active.sessionID, active.promptMessageID)
     }
     const accounting = saved ? await this.accountingForSteps(run, [saved]) : undefined
     const delay = options.delay ?? RETRY_DELAY_MS
@@ -922,11 +1202,15 @@ export class WorkflowRunner {
   }
 
   private register(run: RunRecord, branch: Branch, active: ActiveStep): void {
+    const previous = this.invocations.get(active.sessionID)
+    const sameStep = previous !== undefined && previous.runID === run.runID && previous.stepID === active.stepID
     this.invocations.register({
       runID: run.runID, projectID: run.project.id, stepID: active.stepID, sessionID: active.sessionID,
       nodeID: active.nodeID, agentID: active.agentID,
       allowedOutcomes: validOutcomes(buildGraph(definitionOf(run, branch.workflowID)), active.nodeID),
-      attempt: active.attempt, reported: 0,
+      attempt: active.attempt, reported: sameStep ? previous.reported : 0,
+      submission: active.promptMessageID,
+      ...(sameStep && previous?.lastReport !== undefined ? { lastReport: previous.lastReport } : {}),
     })
   }
 
@@ -937,6 +1221,8 @@ export class WorkflowRunner {
       current.phase = "prompting"
       current.submittingAt = at
     })
+    this.register(run, branch, active)
+    await this.syncAssociation(run, branch, active).catch(() => undefined)
     try {
       await this.native("submit", active.promptMessageID, () => this.harness.submit({
         session: active.sessionID, submission: active.promptMessageID, text,
@@ -1000,6 +1286,24 @@ export class WorkflowRunner {
       }
     }
     if (branch.blocker?.type === "recovery") return
+    if (await this.isReuseWait(run, active)) {
+      const timedOut = this.now() - active.startedAt >= nodeBudget(run, branch)
+      if (active.stopRequestedAt !== undefined || timedOut) {
+        return {
+          type: "blocked",
+          blocker: {
+            type: "ambiguous_node",
+            message: timedOut
+              ? `node "${nodeID}" could not prove its associated native session quiescent before timeout`
+              : `node "${nodeID}" was cancelled while waiting to reuse its associated native session`,
+            since: this.now(),
+            nodeID,
+            stepID,
+          },
+        }
+      }
+      return { type: "reuse" }
+    }
     if (active.phase === "ready") return { type: "unadmitted" }
 
     if (active.phase === "creating" && this.harness.recoverSession) {
@@ -1123,21 +1427,27 @@ export class WorkflowRunner {
       fn(draft.execution!.branches.find((item) => item.id === branch.id)!)
       projectCheckpoint(draft, this.now())
     })
-    if (run.status === "pausing" && active.resultAttempts === 0 &&
-        (observation.type === "create" || observation.type === "unadmitted")) {
+    const reuseWait = await this.isReuseWait(run, active)
+    if (run.status === "pausing" &&
+        (reuseWait || (active.resultAttempts === 0 &&
+          (observation.type === "create" || observation.type === "reuse" || observation.type === "unadmitted")))) {
       const step = await this.store.getStep(projectID, run.runID, active.stepID)
       if (step) await this.store.putStep(projectID, { ...step, status: "abandoned", completedAt: this.now() })
-      this.invocations.unregister(active.sessionID)
+      this.invocations.unregister(active.sessionID, active.promptMessageID)
       await updateBranch((draft) => {
         delete draft.active
         delete draft.blocker
         delete draft.permissions
       })
+      await this.store.removeReuseWait(projectID, run.runID, active.stepID)
       return false
     }
     switch (observation.type) {
       case "create":
         if (!checkRunDeadline(run, this.now())) await this.createNodeSession(run, branch, active, true)
+        return false
+      case "reuse":
+        if (!checkRunDeadline(run, this.now())) await this.createNodeSession(run, branch, active, false)
         return false
       case "permissions":
         await updateBranch((draft) => {
@@ -1215,7 +1525,7 @@ export class WorkflowRunner {
             completedAt: this.now(),
           }
           await this.store.putStep(projectID, step)
-          this.invocations.unregister(active.sessionID)
+          this.invocations.unregister(active.sessionID, active.promptMessageID)
           const delay = observation.retryAfterMs
           if (delay !== undefined && observation.failure.code === "native_failure") {
             await this.queueRetry(run, branch, observation.failure.message, { step, delay: Math.max(delay, RETRY_DELAY_MS) })
@@ -1275,7 +1585,7 @@ export class WorkflowRunner {
             status: "abandoned", completedAt: this.now(),
           }
           await this.store.putStep(projectID, step)
-          this.invocations.unregister(active.sessionID)
+          this.invocations.unregister(active.sessionID, active.promptMessageID)
           const accounting = await this.accountingForSteps(run, [step])
           await this.update(run, (draft) => {
             const current = draft.execution!.branches.find((item) => item.id === branch.id)!
@@ -1308,7 +1618,7 @@ export class WorkflowRunner {
         if (branch.blocker?.type === observation.blocker.type && branch.blocker.message === observation.blocker.message &&
             JSON.stringify(existing) === JSON.stringify(step)) return false
         await this.store.putStep(projectID, step)
-        if (observation.blocker.type === "node_interrupted") this.invocations.unregister(active.sessionID)
+        if (observation.blocker.type === "node_interrupted") this.invocations.unregister(active.sessionID, active.promptMessageID)
         if (observation.blocker.type === "node_interrupted" && run.status === "pausing") {
           await this.queueRetry(run, branch, observation.blocker.message, { step })
           return false
@@ -1346,7 +1656,7 @@ export class WorkflowRunner {
     const node = workflow.nodes[active.nodeID]
     if (node && "agent" in node && node.retry_on?.includes(result.outcome)) {
       await this.store.putStep(run.project.id, step)
-      this.invocations.unregister(active.sessionID)
+      this.invocations.unregister(active.sessionID, active.promptMessageID)
       await this.queueRetry(run, branch, result.summary, { step })
       return
     }
@@ -1358,7 +1668,7 @@ export class WorkflowRunner {
       return
     }
     await this.store.putStep(run.project.id, step)
-    this.invocations.unregister(active.sessionID)
+    this.invocations.unregister(active.sessionID, active.promptMessageID)
     const accounting = await this.accountingForSteps(run, [step])
     const updated = await this.update(run, (draft) => {
       draft.usage = accounting.usage
@@ -1415,21 +1725,29 @@ export class WorkflowRunner {
 
   private async cleanup(run: RunRecord): Promise<RunRecord> {
     const active = activeSteps(run)
-    if (active.length === 0 && !run.execution!.branches.length) return run
-    const request = new Set(active.filter((step) => step.stopRequestedAt === undefined).map((step) => step.stepID))
+    if (active.length === 0 && !run.execution?.branches.length) return run
+    const reuseWaiting = new Set<string>()
+    await Promise.all(active.map(async (step) => {
+      if (await this.isReuseWait(run, step)) reuseWaiting.add(step.stepID)
+    }))
+    // While reuse is unconfirmed, the referenced native session belongs to another
+    // run: never inspect or interrupt it from this run's cleanup.
+    const request = new Set(active.filter((step) => !reuseWaiting.has(step.stepID) && step.stopRequestedAt === undefined)
+      .map((step) => step.stepID))
     if (request.size > 0) run = await this.update(run, (draft) => {
       for (const step of activeSteps(draft)) {
         if (request.has(step.stepID)) step.stopRequestedAt = this.now()
       }
     })
     const stopped = await Promise.all(active.map(async (step) => {
+      if (reuseWaiting.has(step.stepID)) return { accepted: false, observation: undefined, confirmed: true }
       const before = await this.inspect(step)
       const accepted = request.has(step.stepID) && !isStopped(before) ?
         await this.interrupt(step.sessionID).catch(() => false) : false
       const after = request.has(step.stepID) && !isStopped(before) ? await this.inspect(step) : undefined
       const observation = after ?? before
       const confirmed = this.stopConfirmed(step, observation)
-      if (confirmed) this.invocations.unregister(step.sessionID)
+      if (confirmed) this.invocations.unregister(step.sessionID, step.promptMessageID)
       return {
         accepted,
         observation,
@@ -1448,7 +1766,13 @@ export class WorkflowRunner {
       const merged = stepRecord(run, step, observation, existing)
       let blocker: Blocker | undefined
       let record: StepRecord
-      if (completed) {
+      if (reuseWaiting.has(step.stepID)) {
+        // No native work was submitted for this step, so there is nothing to stop
+        // and nothing to account: just retire the placeholder.
+        record = existing !== undefined && existing.status !== "running"
+          ? mergeAccounting(existing, observation)
+          : { ...merged, status: "abandoned", completedAt: this.now() }
+      } else if (completed) {
         // Completion may race cancellation. Persist the canonical report but
         // never advance the cancelled/failed graph.
         record = completedStepRecord(run, step, observation, report.result, this.now(), existing)
@@ -1532,7 +1856,7 @@ export class WorkflowRunner {
         (!run.cancel || (run.cancel.nativeStopConfirmed === allConfirmed &&
           (run.cancel.interruptAccepted || stopped.every((item) => !item.accepted))))) return run
     const accounting = await this.accountingForSteps(run, records)
-    return this.update(run, (draft) => {
+    const updated = await this.update(run, (draft) => {
       draft.usage = accounting.usage
       draft.audit = accounting.audit
       for (const step of records) {
@@ -1566,10 +1890,14 @@ export class WorkflowRunner {
       }
       projectCheckpoint(draft, this.now())
     })
+    await Promise.all(Array.from(reuseWaiting).map((stepID) =>
+      this.store.removeReuseWait(updated.project.id, updated.runID, stepID)))
+    return updated
   }
 
   private async permissionsFor(run: RunRecord, step: ActiveStep): Promise<PermissionSummary[]> {
-    const persisted = run.execution!.branches.find((branch) => branch.active?.stepID === step.stepID)?.permissions
+    const persisted = run.execution?.branches.find((branch) => branch.active?.stepID === step.stepID)?.permissions
+    if (await this.isReuseWait(run, step)) return run.execution ? persisted ?? [] : run.pendingPermissions
     const state = await this.permissions(step.sessionID)
     if (state.state === "pending") return state.items
     if (state.state === "none") return []
@@ -1630,7 +1958,14 @@ export class WorkflowRunner {
       }
       if (runner.now() >= run.startedAt + MAX_WALL_TIME_MS) return runner.fail(run, checkRunDeadline(run, runner.now())!)
       const active = activeSteps(run)
-      const permissionStates = await Promise.all(active.map((step) => runner.permissions(step.sessionID)))
+      const reuseWaiting = new Set<string>()
+      await Promise.all(active.map(async (step) => {
+        if (await runner.isReuseWait(run, step)) reuseWaiting.add(step.stepID)
+      }))
+      // A step waiting on reuse does not own its referenced native session, so it
+      // has no permissions of its own to query or surface.
+      const permissionStates = await Promise.all(active.map((step) =>
+        reuseWaiting.has(step.stepID) ? Promise.resolve({ state: "none" as const }) : runner.permissions(step.sessionID)))
       const permissions = Array.from(new Map(
         permissionStates.flatMap((state, index) => {
           if (state.state === "pending") return state.items
@@ -1658,10 +1993,13 @@ export class WorkflowRunner {
         throw new NotResumableError("the run is waiting for a human decision; answer the human step instead")
       }
       const ambiguous = execution.branches.filter((branch) => branch.active &&
+        !reuseWaiting.has(branch.active.stepID) &&
         branch.blocker?.type !== "recovery" &&
         (branch.active.phase === "ambiguous" ||
           (branch.blocker && branch.blocker.type !== "permission") ||
           unknownPermissionSteps.has(branch.active.stepID)))
+      // Reuse waits are re-evaluated by the run loop; resume only clears the wait.
+      const reusing = execution.branches.filter((branch) => branch.active && reuseWaiting.has(branch.active.stepID))
       if (ambiguous.length > 0 && !confirmRetry) throw new AmbiguousResumeError()
       const observed = await Promise.all(ambiguous.map(async (branch) => ({ branch, snapshot: await runner.inspect(branch.active!) })))
       const requesting = observed.filter(({ branch, snapshot }) =>
@@ -1733,7 +2071,7 @@ export class WorkflowRunner {
       const pending = new Set(outcomes.filter((outcome) => outcome.pending).map((outcome) => outcome.branch.id))
       for (const record of records) {
         await runner.store.putStep(projectID, record)
-        runner.invocations.unregister(record.sessionID)
+        runner.invocations.unregister(record.sessionID, record.promptMessageID)
       }
       const accounting = await runner.accountingForSteps(run, records)
       const updated = await runner.update(run, (draft) => {
@@ -1750,6 +2088,13 @@ export class WorkflowRunner {
               delete branch.active.stopRequestedAt
               delete branch.active.retryAuthorized
             }
+            delete branch.blocker
+            delete branch.permissions
+            continue
+          }
+          if (reusing.some((candidate) => candidate.id === branch.id) && branch.active) {
+            delete branch.active.stopRequestedAt
+            delete branch.active.retryAuthorized
             delete branch.blocker
             delete branch.permissions
             continue
@@ -1983,8 +2328,15 @@ export class WorkflowRunner {
         if (owners.get(key) !== owner) return
         owner.controller.abort()
         const run = await this.store.getRun(owner.projectID, owner.runID)
-        if (run) await Promise.allSettled(activeSteps(run).filter((step) => step.stopRequestedAt === undefined)
-          .map((step) => this.interrupt(step.sessionID)))
+        if (run) {
+          const steps = activeSteps(run)
+          const reuseWaiting = new Set<string>()
+          await Promise.all(steps.map(async (step) => {
+            if (await this.isReuseWait(run, step)) reuseWaiting.add(step.stepID)
+          }))
+          await Promise.allSettled(steps.filter((step) => !reuseWaiting.has(step.stepID) && step.stopRequestedAt === undefined)
+            .map((step) => this.interrupt(step.sessionID)))
+        }
       })
       await owner.promise
     }))

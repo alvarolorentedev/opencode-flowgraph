@@ -77,6 +77,50 @@ storage with no in-flight admission; otherwise it is unknown. Do not use the
 length of a `listRuns` page as proof of absence: it is capped at 200, while
 Flowgraph's project run cap is 500.
 
+## Task context identity and native session reuse contract
+
+FlowGraph can continue an agent's own native conversation across loop revisits
+and across separate authorized runs for the same task. Taskfeed owns the
+mapping from its stable job/task identity to FlowGraph's opaque `contextID`;
+FlowGraph stays GitHub-agnostic and never derives task identity from issues,
+PRs, branches, or objectives.
+
+Minimal contract Taskfeed must implement:
+
+1. Generate or persist one opaque `contextID` (1–128 characters, no personal
+   data or secrets) per task lifecycle. Pass it on every run for that task:
+   `startRun({ workflowID, objective, requestID, contextID }, { location })`.
+   The CLI equivalent is `flowgraph run <workflow> "<objective>" --context-id
+   <id>`; the Codex MCP `flowgraph_run` tool accepts the same optional
+   `contextID`.
+2. Keep the same `contextID` for authorized implementation, review-rework and
+   external pull-request rework runs of that task in the same project/worktree
+   and harness. Do not share a `contextID` across unrelated tasks, projects, or
+   worktrees. Use a fresh `requestID` per new run; reusing one `requestID` with
+   a different `contextID` returns `idempotency_conflict`.
+3. Omitting `contextID` keeps reuse run-local to that one run. That is safe for
+   one-shot work; cross-run rework requires the stable context identity.
+4. When the task lifecycle ends (completed, failed, or cancelled) and no run for
+   that context is active or ambiguous, call `retireContext({ contextID })`
+   (CLI: `flowgraph retire-context <id>`). Retirement is idempotent, removes
+   only that project's reuse associations, and tombstones the context so old
+   native sessions are never resumed. It never deletes native sessions or
+   conversation history, and task completion alone does not delete them.
+   FlowGraph follows existing retention and harness controls.
+
+Reuse is conservative: only the same task, project/worktree, harness, workflow
+node/call path and agent with compatible profile/workspace and a proven
+quiescent native session is resumed. Missing or incompatible sessions fall back
+to a fresh session with the normal handover prompt; active or unknown native
+state blocks without creating a duplicate turn. Every invocation keeps a fresh
+step/prompt identity, so old reports or tool calls cannot advance a new
+invocation. The client never sees conversation history through FlowGraph; the
+harness owns history, compaction, prompt caching and model context.
+
+`contextID` is never logged, prompted, or emitted in run events. FlowGraph does
+not require any shared-memory storage implementation for native reuse; existing
+workflow results remain the handover fallback.
+
 ## Uncapped objective compatibility
 
 FlowGraph no longer imposes an application-level objective or prompt byte cap.
