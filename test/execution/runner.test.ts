@@ -146,8 +146,10 @@ describe("WorkflowRunner", () => {
     expect(native.sessions.get(firstFinal.runSessionID!)?.title).toBe("Sample · Implement dark mode")
     expect(native.sessions.get(secondFinal.runSessionID!)?.title).toBe("Sample · Fix the login bug")
 
-    expect(createSession).toHaveBeenCalledTimes(8)
-    const expectedTitles = ["Developer · Step 1", "Reviewer · Step 2", "Developer · Step 3", "Reviewer · Step 4"]
+    // Native session reuse keeps one implementer and one reviewer session per run
+    // across loop revisits instead of creating a session for every step.
+    expect(createSession).toHaveBeenCalledTimes(4)
+    const expectedTitles = ["Developer · Step 1", "Reviewer · Step 2"]
     const inputs = createSession.mock.calls.map(([input]) => input)
     expect(inputs.map((input) => input.title)).toEqual([...expectedTitles, ...expectedTitles])
     for (const input of inputs) {
@@ -163,7 +165,7 @@ describe("WorkflowRunner", () => {
     }
     for (const final of [firstFinal, secondFinal]) {
       const children = [...native.sessions.values()].filter((session) => session.parentID === final.runSessionID)
-      expect(children).toHaveLength(4)
+      expect(children).toHaveLength(2)
       expect(children.every((child) => typeof child.title === "string" && child.title.length > 0)).toBe(true)
       expect(final.steps).toHaveLength(4)
       expect(final.steps.every((step) => children.some((child) => child.id === step.sessionID))).toBe(true)
@@ -191,7 +193,12 @@ describe("WorkflowRunner", () => {
     expect(final.stepCount).toBe(4)
     expect(final.steps.map((step) => step.nodeID)).toEqual(["developer", "reviewer", "developer", "reviewer"])
     expect(native.prompts.map((prompt) => prompt.agent)).toEqual(["developer", "reviewer", "developer", "reviewer"])
-    expect(new Set(native.prompts.map((prompt) => prompt.sessionID)).size).toBe(4)
+    expect(new Set(native.prompts.map((prompt) => prompt.sessionID)).size).toBe(2)
+    expect(native.prompts[0]?.sessionID).toBe(native.prompts[2]?.sessionID)
+    expect(native.prompts[1]?.sessionID).toBe(native.prompts[3]?.sessionID)
+    expect(native.prompts.map((prompt) => prompt.stepID).length).toBe(new Set(native.prompts.map((prompt) => prompt.stepID)).size)
+    expect(native.prompts.map((prompt) => prompt.promptMessageID).length)
+      .toBe(new Set(native.prompts.map((prompt) => prompt.promptMessageID)).size)
   })
 
   it("routes an unsuccessful structured outcome to fail without failing the step", async () => {

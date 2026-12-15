@@ -373,6 +373,62 @@ export const RunHarnessSchema = z
   .strict()
 export type RunHarness = z.infer<typeof RunHarnessSchema>
 
+/**
+ * Sidecar for the opaque task context identity. Kept out of RunRecord so an
+ * older binary with a strict RunRecord schema can still read the run.
+ */
+export const RunContextSchema = z
+  .object({
+    schemaVersion: z.literal(1),
+    contextID: z.string().min(1).max(128),
+  })
+  .strict()
+export type RunContext = z.infer<typeof RunContextSchema>
+
+export const SessionAssociationSchema = z
+  .object({
+    schemaVersion: z.literal(1),
+    scope: z.string().min(1).max(160),
+    project: ProjectIdentitySchema,
+    harnessID: z.string().min(1).max(64),
+    workflowID: WorkflowIdSchema,
+    callPath: z.array(NodeIdSchema).max(HARD_LIMITS.maxWorkflows),
+    nodeID: z.string().min(1).max(64),
+    agentID: z.string().min(1).max(128),
+    sessionRef: z.string().min(1).max(128),
+    continuityKey: z.string().min(1).max(128),
+    lastRunID: z.string().min(1).max(64),
+    lastStepID: z.string().min(1).max(64),
+    lastPromptMessageID: z.string().min(1).max(128),
+    createdAt: z.number().int().nonnegative(),
+    updatedAt: z.number().int().nonnegative(),
+  })
+  .strict()
+export type SessionAssociation = z.infer<typeof SessionAssociationSchema>
+
+export const RetiredContextSchema = z
+  .object({
+    schemaVersion: z.literal(1),
+    retiredAt: z.number().int().nonnegative(),
+  })
+  .strict()
+export type RetiredContext = z.infer<typeof RetiredContextSchema>
+
+/**
+ * Sidecar marker for an active step waiting on a shared native session. Kept
+ * out of RunRecord so the persisted run layout stays unchanged.
+ */
+export const ReuseWaitSchema = z
+  .object({
+    schemaVersion: z.literal(1),
+    stepID: z.string().min(1).max(64),
+    sessionID: z.string().min(1).max(128),
+    promptMessageID: z.string().min(1).max(128),
+    at: z.number().int().nonnegative(),
+  })
+  .strict()
+export type ReuseWait = z.infer<typeof ReuseWaitSchema>
+
 export const RunSummarySchema = z
   .object({
     runID: z.string().min(1).max(64),

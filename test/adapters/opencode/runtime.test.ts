@@ -22,7 +22,10 @@ function context(options: {
   const calls = options.calls ?? {}
   return {
     app: { version: "2.2.5" },
-    location: { directory: options.locationDirectory ?? "/project" },
+    location: {
+      directory: options.locationDirectory ?? "/project",
+      project: { id: "prj_1", canonical: "/project", directory: "/project" },
+    },
     options: options.options ?? {},
     event: {
       subscribe: options.subscribe ?? (() => (async function* () {})()),
@@ -354,6 +357,85 @@ describe("OpenCodeAdapter", () => {
     const snapshot = await adapter.inspect("sess_node")
     expect(snapshot.state).toBe("running")
     expect(snapshot.finishedAt).toBeUndefined()
+  })
+
+  it("resumes only compatible, quiescent sessions and never submits during resume", async () => {
+    const calls: Calls = {}
+    const session = {
+      id: "sess_reuse",
+      agent: "modeled",
+      model: { providerID: "test", id: "model" },
+      location: { directory: "/project" },
+      metadata: { continuityKey: "continuity_1" },
+      time: { created: 1, updated: 2, idle: 3 },
+      outcome: "succeeded",
+    }
+    const adapterFor = (value: Record<string, unknown>, permissions: unknown[] = [], callsFor = {}) => new OpenCodeAdapter(context({
+      defaultModel: { providerID: "test", id: "model" },
+      calls: callsFor,
+      session: value,
+      permissions,
+    }))
+    const input = { ref: "sess_reuse", agentRef: "modeled", metadata: { continuityKey: "continuity_1" } }
+    const callsFresh: Calls = {}
+    const adapter = adapterFor(session, [], callsFresh)
+    expect(adapter.capabilities.sessions.reuse).toBe(true)
+    expect(await adapter.resumeSession!(input)).toBe("reusable")
+    expect(callsFresh.prompt).toBeUndefined()
+
+    expect(await adapterFor({ ...session, agent: "primary" }).resumeSession!(input)).toBe("incompatible")
+    expect(await adapterFor({ ...session, model: { providerID: "test", id: "other" } }).resumeSession!(input)).toBe("incompatible")
+    expect(await adapterFor({ ...session, metadata: { continuityKey: "other" } }).resumeSession!(input)).toBe("incompatible")
+    expect(await adapterFor({ ...session, location: { directory: "/other" } }).resumeSession!(input)).toBe("incompatible")
+    expect(await adapterFor({ ...session, outcome: "failed" }).resumeSession!(input)).toBe("incompatible")
+    expect(await adapterFor({ ...session, time: { created: 1, updated: 4, busy: 4, idle: 3 } }).resumeSession!(input)).toBe("active")
+    expect(await adapterFor(session, [{ id: "perm_1" }]).resumeSession!(input)).toBe("active")
+    expect(await adapterFor({ ...session, time: { created: 1, updated: 2 }, outcome: undefined }).resumeSession!(input)).toBe("unknown")
+
+    const missing = adapterFor(session)
+    ;(missing as unknown as { ctx: OpenCodePluginContext }).ctx.session.get = async () => { throw { status: 404 } }
+    expect(await missing.resumeSession!(input)).toBe("missing")
+    const failingPermissions = new OpenCodeAdapter({
+      ...context({ defaultModel: { providerID: "test", id: "model" } }),
+      location: { directory: "/project" },
+      session: { ...session },
+      permission: { list: async () => { throw new Error("unavailable") } },
+    } as unknown as OpenCodePluginContext)
+    expect(await failingPermissions.resumeSession!(input)).toBe("unknown")
+    expect(calls.prompt).toBeUndefined()
+  })
+
+  it("fails closed instead of submitting an overlapping turn and reports the current submission", async () => {
+    const calls: Calls = {}
+    const active = new OpenCodeAdapter(context({
+      defaultModel: { providerID: "test", id: "model" },
+      calls,
+      session: {
+        id: "sess_active",
+        time: { created: 1, updated: 4, busy: 4, idle: 3 },
+        outcome: "succeeded",
+      },
+    }))
+    await expect(active.submit({ session: "sess_active", submission: "msg_new", text: "next" }))
+      .rejects.toThrow(/already has a running turn/)
+    expect(calls.prompt).toBeUndefined()
+
+    const inspecting = new OpenCodeAdapter(context({
+      defaultModel: { providerID: "test", id: "model" },
+      session: {
+        id: "sess_inspect",
+        time: { created: 1, updated: 2, idle: 3 },
+        outcome: "succeeded",
+        cost: 0.1,
+        tokens: { input: 1, output: 1, reasoning: 0, cache: { read: 0, write: 0 } },
+      },
+      messages: [
+        { id: "msg_old", type: "user", time: { created: 1 } },
+        { id: "msg_current", type: "user", time: { created: 2 } },
+        { id: "msg_assistant", type: "assistant", time: { created: 3 }, content: [] },
+      ],
+    }))
+    expect((await inspecting.inspect("sess_inspect")).submission).toBe("msg_current")
   })
 
   it("notifies session changes from terminal events in the active location and stops on unsubscribe", async () => {

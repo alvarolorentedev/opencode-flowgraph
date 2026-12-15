@@ -53,7 +53,7 @@ export function createRpcHandlers(service: WorkflowService, capabilities: Capabi
     },
 
     startRun: async (
-      input: { workflowID: string; objective: string; requestID: string; memoryContextID?: string },
+      input: { workflowID: string; objective: string; requestID: string; contextID?: string; memoryContextID?: string },
       context: ErrorContext,
     ) => {
       try {
@@ -61,9 +61,20 @@ export function createRpcHandlers(service: WorkflowService, capabilities: Capabi
           input.workflowID,
           input.objective,
           input.requestID,
-          input.memoryContextID === undefined ? {} : { memoryContextID: input.memoryContextID },
+          {
+            ...(input.contextID === undefined ? {} : { contextID: input.contextID }),
+            ...(input.memoryContextID === undefined ? {} : { memoryContextID: input.memoryContextID }),
+          },
         )
         return { runID: run.runID, status: run.status, revision: run.revision }
+      } catch (error) {
+        throw toRpcError(context, error)
+      }
+    },
+
+    retireContext: async (input: { contextID: string }, context: ErrorContext) => {
+      try {
+        return await service.retireContext(input.contextID)
       } catch (error) {
         throw toRpcError(context, error)
       }

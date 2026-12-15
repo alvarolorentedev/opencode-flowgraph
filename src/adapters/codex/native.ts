@@ -3,6 +3,8 @@ import { promises as fs } from "node:fs"
 import path from "node:path"
 import { parse as parseToml } from "smol-toml"
 import { PLUGIN_VERSION } from "../../version.js"
+import type { SessionReuseState } from "../../execution/harness.js"
+import { sha256 } from "../../util/hash.js"
 import { startAppServer } from "./app-server.js"
 
 export type CodexProfile = {
@@ -39,6 +41,7 @@ type PendingRequest = {
 export type CodexSession = {
   ref: string
   profile: CodexProfile
+  continuityKey?: string
   turnID?: string
   submission?: string
   state: "starting" | "running" | "succeeded" | "failed" | "interrupted" | "unknown"
@@ -67,7 +70,7 @@ export type CodexCapabilities = {
   displayName: string
   version: string
   agents: { discovery: "native" | "configured" }
-  sessions: { runScope: boolean; adoptLegacyRuns: boolean }
+  sessions: { runScope: boolean; adoptLegacyRuns: boolean; reuse?: boolean }
   results: { mechanism: "native_tool" | "structured_output" | "mcp_tool" | "none"; corrections: boolean }
   permissions: { survivesRestart: boolean; approval: "native" | "host" | "none" }
   security: {
@@ -93,6 +96,19 @@ const APPROVALS = new Set([
   "item/commandExecution/requestApproval", "item/fileChange/requestApproval",
   "item/permissions/requestApproval", "applyPatchApproval", "execCommandApproval",
 ])
+
+type SessionRecord = {
+  profileID: string
+  profileFingerprint?: string
+  project?: string
+  continuityKey?: string
+  submission?: string
+  turnID?: string
+}
+
+function profileFingerprint(profile: CodexProfile): string {
+  return sha256(JSON.stringify([profile.id, profile.instructions, profile.codexModel ?? null, profile.effort ?? null]))
+}
 
 function nativeTime(value: unknown): number | undefined {
   if (typeof value !== "number" || !Number.isFinite(value)) return undefined
@@ -127,7 +143,7 @@ function agentMessageText(turn: unknown): string | undefined {
 export class CodexNativeAdapter {
   readonly capabilities: CodexCapabilities = {
     id: "codex-app-server", displayName: "Codex App Server", version: PLUGIN_VERSION,
-    agents: { discovery: "configured" as const }, sessions: { runScope: false, adoptLegacyRuns: false },
+    agents: { discovery: "configured" as const }, sessions: { runScope: false, adoptLegacyRuns: false, reuse: true },
     results: { mechanism: "none" as const, corrections: false },
     permissions: { survivesRestart: false, approval: "none" as const },
     security: { nativePermissions: true, protectedPaths: "best_effort" as const, backgroundWork: "unobservable" as const },
@@ -176,8 +192,31 @@ export class CodexNativeAdapter {
     await fs.chmod(this.options.sessionDirectory, 0o700)
     const target = this.recordPath(session.ref)
     const temporary = `${target}.${randomUUID()}.tmp`
-    await fs.writeFile(temporary, JSON.stringify({ profileID: session.profile.id, submission: session.submission, turnID: session.turnID }), { mode: 0o600 })
+    const record: SessionRecord = {
+      profileID: session.profile.id,
+      profileFingerprint: profileFingerprint(session.profile),
+      project: this.options.workspace,
+      ...(session.continuityKey === undefined ? {} : { continuityKey: session.continuityKey }),
+      ...(session.submission === undefined ? {} : { submission: session.submission }),
+      ...(session.turnID === undefined ? {} : { turnID: session.turnID }),
+    }
+    await fs.writeFile(temporary, JSON.stringify(record), { mode: 0o600 })
     await fs.rename(temporary, target)
+  }
+
+  protected async readSessionRecord(ref: string): Promise<SessionRecord | undefined> {
+    let raw: string
+    try {
+      raw = await fs.readFile(this.recordPath(ref), "utf8")
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined
+      throw error
+    }
+    const record = JSON.parse(raw) as Partial<SessionRecord>
+    if (typeof record?.profileID !== "string" || record.profileID.length === 0) {
+      throw new Error("Codex session record is invalid")
+    }
+    return record as SessionRecord
   }
 
   async start(): Promise<void> {
@@ -332,10 +371,83 @@ export class CodexNativeAdapter {
     if (started.activePermissionProfile?.id !== "flowgraph_worker") {
       throw new Error("Codex did not activate FlowGraph's restricted project profile. The workflow step was not started.")
     }
-    const session: CodexSession = { ref, profile, state: "starting", pending: new Map() }
+    const session: CodexSession = {
+      ref, profile, state: "starting", pending: new Map(),
+      ...(typeof input.metadata?.continuityKey === "string" ? { continuityKey: input.metadata.continuityKey } : {}),
+    }
     this.sessions.set(ref, session)
     await this.saveSession(session)
     return { ref }
+  }
+
+  /**
+   * Prove a persisted thread may accept another turn in this task context.
+   * Never starts a turn; only "reusable" permits continuation.
+   */
+  async resumeSession(input: {
+    ref: string
+    agentRef: string
+    metadata: Record<string, string>
+    parent?: string
+  }): Promise<SessionReuseState> {
+    if (!this.app) return "unknown"
+    let record: SessionRecord | undefined
+    try {
+      record = await this.readSessionRecord(input.ref)
+    } catch {
+      return "incompatible"
+    }
+    if (record === undefined) return "missing"
+    const continuityKey = input.metadata.continuityKey
+    if (!continuityKey || record.continuityKey !== continuityKey) return "incompatible"
+    if (record.profileID !== input.agentRef) return "incompatible"
+    if (record.project !== this.options.workspace) return "incompatible"
+    let profile: CodexProfile
+    try {
+      profile = await this.readProfile(this.profilePath(input.agentRef))
+    } catch {
+      return "incompatible"
+    }
+    if (record.profileFingerprint !== profileFingerprint(profile)) return "incompatible"
+
+    const existing = this.sessions.get(input.ref)
+    if (existing && existing.pending.size > 0) return "active"
+    if (existing && (existing.state === "running" || existing.state === "starting")) return "active"
+
+    let resumed: any
+    let thread: any
+    try {
+      resumed = await this.app.send("thread/resume", { threadId: input.ref })
+      if (resumed?.thread?.id !== input.ref) return "unknown"
+      thread = await this.app.send("thread/read", { threadId: input.ref, includeTurns: true })
+    } catch {
+      return "unknown"
+    }
+    const turns = thread?.thread?.turns ?? []
+    if (turns.some((turn: any) => turn.status === "inProgress")) return "active"
+    const recordedSubmission = record.submission
+    const target = record.turnID
+      ? turns.find((turn: any) => turn.id === record.turnID)
+      : recordedSubmission
+        ? turns.find((turn: any) => containsClientID(turn, recordedSubmission))
+        : undefined
+    if (!target) return "unknown"
+    if (target.status === "completed") {
+      this.sessions.set(input.ref, {
+        ref: input.ref,
+        profile,
+        state: "succeeded",
+        pending: new Map(),
+        turnID: target.id,
+        finishedAt: nativeTime(target.completedAt) ?? Date.now(),
+        ...(record.continuityKey === undefined ? {} : { continuityKey: record.continuityKey }),
+        ...(record.submission === undefined ? {} : { submission: record.submission }),
+        ...(existing?.audit === undefined ? {} : { audit: existing.audit }),
+      })
+      return "reusable"
+    }
+    if (target.status === "interrupted" || target.status === "failed") return "incompatible"
+    return "unknown"
   }
 
   protected turnStartOptions(_input: { correction: boolean; session: CodexSession; input: SubmitInput }): Record<string, unknown> {
@@ -345,6 +457,7 @@ export class CodexNativeAdapter {
   async submit(input: SubmitInput): Promise<void> {
     const session = await this.session(input.session)
     if (!this.app) throw new Error("Codex App Server is not initialized")
+    if (session.pending.size > 0) throw new Error("Codex session is waiting for a permission decision")
     if (session.state === "running") throw new Error("Codex session already has an active turn")
     if (session.state === "unknown") throw new Error("Codex session state is unknown; inspect and recover it before continuing")
     const correction = input.metadata?.correction === "true"
@@ -492,6 +605,8 @@ export class CodexNativeAdapter {
     await this.reconcile(session)
     return {
       sessionRef: ref, state: session.state,
+      ...(session.submission === undefined ? {} : { submission: session.submission }),
+      ...(session.turnID === undefined ? {} : { turnID: session.turnID }),
       ...(session.finishedAt ? { finishedAt: session.finishedAt } : {}),
       ...(session.summary === undefined ? {} : { summary: session.summary }),
       ...(session.audit ? { audit: session.audit } : {}),

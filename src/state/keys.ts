@@ -27,6 +27,30 @@ export const StorageKeys = {
   runHarness(projectID: string, runID: string): string {
     return `${ROOT}/run-harness/${safeSegment(projectID)}/${runID}`
   },
+  runContext(projectID: string, runID: string): string {
+    return `${ROOT}/run-context/${safeSegment(projectID)}/${runID}`
+  },
+  runReusePrefix(projectID: string, runID: string): string {
+    return `${ROOT}/run-reuse/${safeSegment(projectID)}/${runID}/`
+  },
+  runReuse(projectID: string, runID: string, stepID: string): string {
+    return `${this.runReusePrefix(projectID, runID)}${stepID}`
+  },
+  sessionAssociationsPrefix(projectID: string): string {
+    return `${ROOT}/session-associations/${safeSegment(projectID)}/`
+  },
+  sessionAssociationScopePrefix(projectID: string, scope: string): string {
+    return `${this.sessionAssociationsPrefix(projectID)}${safeSegment(scope)}/`
+  },
+  sessionAssociation(projectID: string, scope: string, hash: string): string {
+    return `${this.sessionAssociationScopePrefix(projectID, scope)}${hash}`
+  },
+  retiredContextsPrefix(projectID: string): string {
+    return `${ROOT}/retired-contexts/${safeSegment(projectID)}/`
+  },
+  retiredContext(projectID: string, contextHash: string): string {
+    return `${this.retiredContextsPrefix(projectID)}${safeSegment(contextHash)}`
+  },
   backup(projectID: string, workflowID: string, hash: string): string {
     return `${ROOT}/workflow-backups/${safeSegment(projectID)}/${workflowID}/${hash}`
   },

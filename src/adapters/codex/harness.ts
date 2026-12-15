@@ -12,7 +12,7 @@ import { CodexNativeAdapter, type CodexCapabilities, type CodexSession } from ".
 export class CodexHarness extends CodexNativeAdapter implements HarnessAdapter {
   override readonly capabilities: CodexCapabilities = {
     id: "codex-app-server", displayName: "Codex App Server", version: PLUGIN_VERSION,
-    agents: { discovery: "configured" }, sessions: { runScope: false, adoptLegacyRuns: false },
+    agents: { discovery: "configured" }, sessions: { runScope: false, adoptLegacyRuns: false, reuse: true },
     results: { mechanism: "structured_output", corrections: true },
     permissions: { survivesRestart: false, approval: "none" },
     security: { nativePermissions: true, protectedPaths: "best_effort", backgroundWork: "unobservable" },
@@ -81,10 +81,12 @@ export class CodexHarness extends CodexNativeAdapter implements HarnessAdapter {
     const message = items.filter((item: any) => item.type === "agentMessage").at(-1)
     try {
       const parsed = NodeResultSchema.parse(JSON.parse(message?.text ?? ""))
-      const invocation = this.invocations.get(session.ref)
+      const invocation = this.invocations.getBySubmission(session.ref, session.submission)
       if (!invocation) throw new Error("completed native work is waiting for FlowGraph recovery")
       await this.intake.submit({
-        session: session.ref, messageRef: message?.id ?? turn.id,
+        session: session.ref,
+        submission: invocation.submission,
+        messageRef: message?.id ?? turn.id,
         toolCallRef: syntheticReportRef(invocation.runID, invocation.stepID, session.ref, invocation.attempt), result: parsed,
       })
       session.result = parsed

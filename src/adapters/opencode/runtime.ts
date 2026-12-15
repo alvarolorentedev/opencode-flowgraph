@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto"
+import { realpathSync } from "node:fs"
 import type { AgentDescriptor } from "../../workflow/validator.js"
 import type {
   ExecutionSnapshot,
@@ -7,6 +8,7 @@ import type {
   PendingPermissions,
   SessionRecoveryState,
   SessionRef,
+  SessionReuseState,
   SubmissionState,
 } from "../../execution/harness.js"
 import { auditFromMessages, hasProviderAccounting, latestIdle, usageFromSession } from "./results.js"
@@ -27,6 +29,8 @@ export type OpenCodeSessionInfo = {
   id: string
   location?: { directory: string }
   parentID?: string
+  agent?: string
+  model?: OpenCodeModelRef
   metadata?: Record<string, unknown>
   time?: { created?: number; updated?: number; busy?: number; idle?: number }
   outcome?: "succeeded" | "failed" | "interrupted"
@@ -170,6 +174,44 @@ function epoch(value: unknown): number {
   return 0
 }
 
+function notFound(error: unknown): boolean {
+  const { _tag, type, status, statusCode } = (error ?? {}) as { _tag?: string; type?: string; status?: number; statusCode?: number }
+  return status === 404 || statusCode === 404 ||
+    [_tag, type].some((tag) => tag === "SessionNotFound" || tag === "SessionNotFoundError")
+}
+
+function sameDirectory(a: string, b: string): boolean {
+  if (a === b) return true
+  try {
+    return realpathSync(a) === realpathSync(b)
+  } catch {
+    return false
+  }
+}
+
+function sameModel(expected: ModelRef | undefined, actual: ModelRef | undefined): boolean {
+  if (expected === undefined && actual === undefined) return true
+  if (expected === undefined || actual === undefined) return false
+  if (expected.providerID !== actual.providerID || expected.id !== actual.id) return false
+  const expectedVariant = expected.variant ?? "default"
+  return expectedVariant === (actual.variant ?? "default")
+}
+
+function latestSubmission(messages: readonly SessionMessage[]): string | undefined {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index]!
+    if (message.type === "user" && typeof message.id === "string" && message.id.length > 0) return message.id
+  }
+  return undefined
+}
+
+function normalizeMessages(messages: readonly unknown[]): SessionMessage[] {
+  return (messages as SessionMessage[]).map((message) => ({
+    ...message,
+    time: { ...message.time, created: epoch(message.time?.created) },
+  }))
+}
+
 function assistantSummary(messages: readonly SessionMessage[]): string | undefined {
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index]!
@@ -245,7 +287,7 @@ export class OpenCodeAdapter implements HarnessAdapter {
       displayName: "OpenCode",
       version: ctx.app.version,
       agents: { discovery: "native" },
-      sessions: { runScope: true, adoptLegacyRuns: !direct },
+      sessions: { runScope: true, adoptLegacyRuns: !direct, reuse: true },
       results: direct
         ? { mechanism: "none", corrections: false }
         : { mechanism: "native_tool", corrections: true },
@@ -386,7 +428,8 @@ export class OpenCodeAdapter implements HarnessAdapter {
   ): void {
     if (input.ref === undefined) return
     if (session.id !== input.ref ||
-        (workspace !== undefined && session.location?.directory !== workspace) ||
+        (workspace !== undefined &&
+          (session.location?.directory === undefined || !sameDirectory(session.location.directory, workspace))) ||
         session.parentID !== input.parent ||
         Object.entries(input.metadata).some(([key, value]) => session.metadata?.[key] !== value)) {
       throw new Error("OpenCode returned a session outside the reserved execution identity")
@@ -403,16 +446,68 @@ export class OpenCodeAdapter implements HarnessAdapter {
     try {
       session = await this.ctx.session.get({ sessionID: input.ref })
     } catch (error) {
-      const { _tag, type, status, statusCode } = (error ?? {}) as { _tag?: string; type?: string; status?: number; statusCode?: number }
-      return status === 404 || statusCode === 404 ||
-        [_tag, type].some((tag) => tag === "SessionNotFound" || tag === "SessionNotFoundError") ? "missing" : "unknown"
+      return notFound(error) ? "missing" : "unknown"
     }
+    // Legacy sessions created before continuityKey existed must still reconcile.
+    const { continuityKey: _continuityKey, ...metadata } = input.metadata
     try {
-      this.verifyCreatedSession(session, input, input.workspace ?? this.workspaceOverride ?? this.ctx.location?.directory)
+      this.verifyCreatedSession(
+        session,
+        { ref: input.ref, metadata, ...(input.parent === undefined ? {} : { parent: input.parent }) },
+        input.workspace ?? this.workspaceOverride ?? this.ctx.location?.directory,
+      )
     } catch {
       return "unknown"
     }
     return "created"
+  }
+
+  async resumeSession(input: {
+    ref: SessionRef
+    agentRef: string
+    metadata: Record<string, string>
+    parent?: SessionRef
+  }): Promise<SessionReuseState> {
+    let session: OpenCodeSessionInfo
+    try {
+      session = await this.ctx.session.get({ sessionID: input.ref })
+    } catch (error) {
+      return notFound(error) ? "missing" : "unknown"
+    }
+    const workspace = this.workspaceOverride ?? this.ctx.location?.directory
+    if (session.id !== input.ref ||
+        (workspace !== undefined &&
+          (session.location?.directory === undefined || !sameDirectory(session.location.directory, workspace)))) {
+      return "incompatible"
+    }
+    const agent = await this.resolveAgent(input.agentRef).catch(() => undefined)
+    if (!agent || agent.selectable === false || session.agent !== input.agentRef) return "incompatible"
+    const expectedModel = agent.model ?? (await this.getDefaultModel().catch(() => undefined))
+    const actualModel = session.model === undefined
+      ? undefined
+      : {
+          providerID: session.model.providerID,
+          id: session.model.id,
+          ...(session.model.variant === undefined ? {} : { variant: session.model.variant }),
+        }
+    if (!sameModel(expectedModel, actualModel)) return "incompatible"
+    if (session.metadata?.continuityKey !== input.metadata.continuityKey) return "incompatible"
+
+    let permissions: readonly unknown[]
+    try {
+      permissions = await this.ctx.permission.list({ sessionID: input.ref })
+    } catch {
+      return "unknown"
+    }
+    if (permissions.length > 0) return "active"
+
+    const idle = session.time?.idle === undefined ? undefined : epoch(session.time.idle)
+    const busy = session.time?.busy === undefined ? undefined : epoch(session.time.busy)
+    if (busy !== undefined && (idle === undefined || busy > idle)) return "active"
+    if (idle === undefined) return busy === undefined && session.outcome === undefined ? "unknown" : "active"
+    if (session.outcome === "succeeded") return "reusable"
+    if (session.outcome === "failed" || session.outcome === "interrupted") return "incompatible"
+    return "unknown"
   }
 
   async submit(input: {
@@ -422,6 +517,27 @@ export class OpenCodeAdapter implements HarnessAdapter {
     metadata?: Record<string, string>
     workspace?: string
   }): Promise<void> {
+    // Fail closed rather than starting an overlapping turn in a reused session.
+    let session: OpenCodeSessionInfo
+    try {
+      session = await this.ctx.session.get({ sessionID: input.session })
+    } catch (error) {
+      throw new Error(`cannot confirm the native session is idle before submitting: ${
+        error instanceof Error ? error.message : String(error)
+      }`)
+    }
+    const idle = session.time?.idle === undefined ? undefined : epoch(session.time.idle)
+    const busy = session.time?.busy === undefined ? undefined : epoch(session.time.busy)
+    if (busy !== undefined && (idle === undefined || busy > idle)) {
+      throw new Error("OpenCode session already has a running turn")
+    }
+    if (idle === undefined) {
+      if (busy !== undefined || session.outcome !== undefined) {
+        throw new Error("OpenCode session state is unknown; refusing to start a duplicate turn")
+      }
+    } else if (session.outcome !== "succeeded") {
+      throw new Error("OpenCode session is not in a reusable terminal state")
+    }
     await this.ctx.session.prompt({
       sessionID: input.session,
       id: input.submission,
@@ -446,10 +562,14 @@ export class OpenCodeAdapter implements HarnessAdapter {
               ? "interrupted"
               : "unknown"
 
+    const messages = await this.ctx.session.context({ sessionID }).catch(() => [])
+    const normalized = normalizeMessages(messages)
+    const submission = latestSubmission(normalized)
     const accountingAvailable = hasProviderAccounting(session)
     const snapshot: ExecutionSnapshot = {
       sessionRef: session.id,
       state,
+      ...(submission === undefined ? {} : { submission }),
       // A running session only exposes a partial snapshot. Terminal accounting is
       // complete only when the provider actually returned final totals. Missing
       // totals are omitted rather than reported as confirmed zero usage.
@@ -460,11 +580,6 @@ export class OpenCodeAdapter implements HarnessAdapter {
     }
     if (running) return snapshot
 
-    const messages = await this.ctx.session.context({ sessionID }).catch(() => [])
-    const normalized = (messages as unknown as SessionMessage[]).map((message) => ({
-      ...message,
-      time: { ...message.time, created: epoch(message.time?.created) },
-    }))
     const error = session.outcome === "failed" ? latestIdle(normalized)?.error : undefined
     const summary = assistantSummary(normalized)
     return {

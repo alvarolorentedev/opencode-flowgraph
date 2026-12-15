@@ -98,7 +98,7 @@ describe("OpenCode flowgraph_memory tool", () => {
   it("registers both flowgraph tools in one namespace and executes through server binding", async () => {
     const { runtime, sessionID } = await activeRuntime()
     const plugin = fakePluginContext()
-    const tool = new ReportTool(plugin.ctx, runtime.intake, createOpenCodeMemoryTool(runtime.memoryTools))
+    const tool = new ReportTool(plugin.ctx, runtime.intake, runtime.invocations, createOpenCodeMemoryTool(runtime.memoryTools))
     await tool.register()
     expect(plugin.namespace()).toMatchObject({ name: "flowgraph" })
     expect(plugin.tools.map((item) => item.name)).toEqual(["report", "memory"])
@@ -141,7 +141,7 @@ describe("OpenCode flowgraph_memory tool", () => {
         list: async () => [{ id: "flowgraph_report", name: "report" }],
       },
     } as unknown as OpenCodePluginContext
-    const tool = new ReportTool(ctx, runtime.intake, createOpenCodeMemoryTool(runtime.memoryTools))
+    const tool = new ReportTool(ctx, runtime.intake, runtime.invocations, createOpenCodeMemoryTool(runtime.memoryTools))
     await expect(tool.requireTool()).rejects.toThrow(/flowgraph_memory tool was not registered/)
   })
 })

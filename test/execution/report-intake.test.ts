@@ -114,6 +114,20 @@ describe("ReportIntake canonical reports", () => {
       .rejects.toThrow(/only available during an active workflow node session/)
   })
 
+  it("fences stale submissions and only unregisters the matching invocation", async () => {
+    const { invocations, intake } = setup({ submission: "sub_new" })
+    invocations.unregister("session_1", "sub_old")
+    expect(invocations.has("session_1")).toBe(true)
+    expect(invocations.getBySubmission("session_1", "sub_old")).toBeUndefined()
+    expect(invocations.getBySubmission("session_1", "sub_new")?.stepID).toBe("step_000001_a001")
+    await expect(intake.submit({ ...submission, submission: "sub_old" }))
+      .rejects.toThrow(/does not belong to the current workflow invocation/)
+    const accepted = await intake.submit({ ...submission, submission: "sub_new" })
+    expect(accepted.stepID).toBe("step_000001_a001")
+    invocations.unregister("session_1", "sub_new")
+    expect(invocations.has("session_1")).toBe(false)
+  })
+
   it("recovers a persisted report after restart and keeps it canonical", async () => {
     const { store, invocations, intake } = setup()
     const first = await intake.submit(submission)
