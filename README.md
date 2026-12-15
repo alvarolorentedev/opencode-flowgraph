@@ -205,7 +205,7 @@ Public behavior changes update the matching docs in the same pull request; break
 
 ## Resources
 
-[Workflow examples](https://github.com/alvarolorentedev/opencode-flowgraph/tree/main/examples) · [Workflow guide](https://github.com/alvarolorentedev/opencode-flowgraph/blob/main/docs/guide.md) · [Setup and technical reference](docs/reference.md) · [Releases](https://github.com/alvarolorentedev/opencode-flowgraph/releases) · [Report an issue](https://github.com/alvarolorentedev/opencode-flowgraph/issues)
+[Workflow examples](https://github.com/alvarolorentedev/opencode-flowgraph/tree/main/examples) · [Workflow guide](https://github.com/alvarolorentedev/opencode-flowgraph/blob/main/docs/guide.md) · [Direct harness adapters](docs/adapters.md#direct-native-harness-use-without-the-workflow-engine) · [Setup and technical reference](docs/reference.md) · [Releases](https://github.com/alvarolorentedev/opencode-flowgraph/releases) · [Report an issue](https://github.com/alvarolorentedev/opencode-flowgraph/issues)
 
 **If FlowGraph helps you build better with AI agents, [give it a star](https://github.com/alvarolorentedev/opencode-flowgraph) and share your workflows.**
 

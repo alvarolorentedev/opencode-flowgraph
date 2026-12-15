@@ -2,6 +2,8 @@
 
 The plugin exposes the same run model through four OpenCode surfaces: RPC, the server `/flowgraph` command, the TUI, and the experimental Desktop GUI. The portable engine also has a standalone CLI surface.
 
+Hosts that need a single native agent without the workflow engine can import the typed direct harness entries `@alvarolorentedev/opencode-flowgraph/harness`, `/harness/opencode`, and `/harness/codex`. The contract version, host requirements, session/continuation/recovery states, and cancellation semantics are documented in [`adapters.md`](adapters.md#direct-native-harness-use-without-the-workflow-engine). These entries are not RPC surfaces and do not require plugin UI.
+
 ## RPC
 
 The plugin registers the `flowgraph` RPC at each OpenCode location where it is loaded. The shared contract is exported from `@alvarolorentedev/opencode-flowgraph/rpc`.

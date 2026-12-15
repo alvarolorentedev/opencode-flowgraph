@@ -1,6 +1,6 @@
 import { NodeResultSchema, type NodeResult } from "../../workflow/schema.js"
 import type { ReportIntake } from "../../execution/report-intake.js"
-import type { OpenCodePluginContext } from "./runtime.js"
+import type { OpenCodePluginContext } from "./plugin-context.js"
 
 export class ReportTool {
   constructor(
