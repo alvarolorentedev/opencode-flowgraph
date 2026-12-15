@@ -50,9 +50,31 @@ type FileProfile = {
 
 const REPORT_TOOL = "flowgraph_report"
 
+function isFlowgraphMcpServer(name: string): boolean {
+  return /^flowgraph(?:[-_](?:mcp|tools))?$/iu.test(name.trim())
+}
+
 function withReportTool(tools: string[] | null | undefined): string[] | null | undefined {
   if (tools === undefined || tools === null) return tools
-  return tools.includes(REPORT_TOOL) ? [...tools] : [...tools, REPORT_TOOL]
+  const filtered = tools.filter((tool) => tool === REPORT_TOOL || !/^flowgraph_/iu.test(tool.trim()))
+  return filtered.includes(REPORT_TOOL) ? filtered : [...filtered, REPORT_TOOL]
+}
+
+function isFlowgraphMcpEntry(name: string, config: unknown): boolean {
+  if (isFlowgraphMcpServer(name)) return true
+  if (!isRecord(config)) return false
+  const values = [config.command, ...(Array.isArray(config.args) ? config.args : [])]
+  return values.some((value) =>
+    typeof value === "string" && /(?:^|[\\/])flowgraph-mcp(?:\.(?:mjs|js|cjs))?(?:$|[\s"'\\/])/iu.test(value))
+}
+
+/** Worker profiles may never receive FlowGraph's own orchestration MCP server/tools. */
+export function stripFlowgraphMcpServers<T>(mcpServers: Record<string, T> | undefined): Record<string, T> | undefined {
+  if (mcpServers === undefined) return undefined
+  const kept = Object.fromEntries(
+    Object.entries(mcpServers).filter(([name, config]) => !isFlowgraphMcpEntry(name, config)),
+  )
+  return Object.keys(kept).length > 0 ? kept : undefined
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -196,7 +218,7 @@ export function profileFromFile(profile: FileProfile): CopilotProfile {
     ...(profile.modelPolicy === undefined ? {} : { modelPolicy: profile.modelPolicy }),
     ...(profile.reasoningEffort === undefined ? {} : { reasoningEffort: profile.reasoningEffort as CustomAgentConfig["reasoningEffort"] }),
     ...(profile.skills === undefined ? {} : { skills: profile.skills }),
-    ...(profile.mcpServers === undefined ? {} : { mcpServers: profile.mcpServers }),
+    ...(stripFlowgraphMcpServers(profile.mcpServers) === undefined ? {} : { mcpServers: stripFlowgraphMcpServers(profile.mcpServers) }),
     ...(profile.hooks === undefined ? {} : { hooks: profile.hooks }),
   }
   return { descriptor, config, selectName: profile.id, sourcePath: profile.sourcePath }
@@ -311,7 +333,9 @@ export async function profilesFromDiscoveredAgents(
       ...(modelPolicy === undefined ? {} : { modelPolicy }),
       ...(reasoningEffort === undefined ? {} : { reasoningEffort: reasoningEffort as CustomAgentConfig["reasoningEffort"] }),
       ...(skills === undefined ? {} : { skills }),
-      ...(mcpServers === undefined ? {} : { mcpServers: mcpServers as Record<string, MCPServerConfig> }),
+      ...(stripFlowgraphMcpServers(mcpServers as Record<string, MCPServerConfig> | undefined) === undefined
+        ? {}
+        : { mcpServers: stripFlowgraphMcpServers(mcpServers as Record<string, MCPServerConfig>) }),
       ...(hooks === undefined ? {} : { hooks }),
     }
     const descriptor: AgentDescriptor = {

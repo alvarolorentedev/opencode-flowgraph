@@ -56,20 +56,70 @@ function reject(feedback: string): PermissionRequestResult {
   return { kind: "reject", feedback: feedback.slice(0, 500) }
 }
 
-async function checkWorkspacePath(project: string, raw: string): Promise<{ allowed: true } | { allowed: false; reason: string }> {
+async function checkWorkspacePath(project: string, raw: string): Promise<{ allowed: true } | { allowed: false; kind: "outside" | "protected"; reason: string }> {
   const projectReal = await fs.realpath(project)
   const absolute = path.resolve(projectReal, raw)
   const resolved = await resolvePhysicalPath(absolute)
   if (!isInside(projectReal, resolved)) {
-    return { allowed: false, reason: `Path "${raw}" resolves outside the trusted workspace.` }
+    return { allowed: false, kind: "outside", reason: `Path "${raw}" resolves outside the trusted workspace.` }
   }
   const relative = path.relative(projectReal, resolved).split(path.sep).join("/")
   for (const protectedPath of PROTECTED_PATHS) {
     if (relative === protectedPath || relative.startsWith(`${protectedPath}/`)) {
-      return { allowed: false, reason: `Path "${raw}" is protected by FlowGraph (${protectedPath}).` }
+      return { allowed: false, kind: "protected", reason: `Path "${raw}" is protected by FlowGraph (${protectedPath}).` }
     }
   }
   return { allowed: true }
+}
+
+/**
+ * Classification used by the Copilot plugin's workflow harness: workspace
+ * read/write requests are approved once, protected paths are denied, and
+ * non-workspace requests become pending for an explicit user decision.
+ */
+function shellTexts(raw: Record<string, unknown>): string[] {
+  const texts: string[] = []
+  const add = (value: unknown) => {
+    if (typeof value === "string" && value.trim().length > 0) texts.push(value)
+  }
+  add(raw.fullCommandText)
+  add(raw.command)
+  if (Array.isArray(raw.commands)) {
+    for (const item of raw.commands) {
+      if (typeof item === "string") add(item)
+      else if (item && typeof item === "object") {
+        const entry = item as Record<string, unknown>
+        add(entry.fullCommandText)
+        add(entry.command)
+        add(entry.identifier)
+      }
+    }
+  }
+  return texts
+}
+
+function shellTouchesProtectedPath(raw: Record<string, unknown>): boolean {
+  const texts = shellTexts(raw).map((text) => text.replaceAll("\\", "/"))
+  return texts.some((text) => PROTECTED_PATHS.some((protectedPath) => text.includes(protectedPath)))
+}
+
+export async function classifyCopilotWorkspacePermission(
+  project: string,
+  raw: Record<string, unknown>,
+): Promise<"approve-once" | "reject" | "pending"> {
+  if (isElevatedPermissionRequest(raw)) return "reject"
+  if (raw.kind === "custom-tool" && raw.toolName === "flowgraph_report") return "approve-once"
+  if ((raw.kind === "shell" || raw.kind === "commands") && shellTouchesProtectedPath(raw)) return "reject"
+  if (raw.kind !== "read" && raw.kind !== "write") return "pending"
+  const candidate = raw.kind === "read" ? raw.path : raw.fileName
+  if (typeof candidate !== "string" || candidate.length === 0) return "reject"
+  const checked = await checkWorkspacePath(project, candidate)
+  if (checked.allowed) return "approve-once"
+  return checked.kind === "protected" ? "reject" : "pending"
+}
+
+export function createWorkspacePluginPermissionDecision(project: string): CopilotPermissionDecisionHandler {
+  return async ({ request }) => await classifyCopilotWorkspacePermission(project, request)
 }
 
 /**

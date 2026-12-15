@@ -399,16 +399,23 @@ export class WorkflowService {
   }
 
   private async ownership(run: RunRecord): Promise<{ owned: boolean; harness?: RunHarness; readOnly?: true }> {
-    const access = runHarnessAccess(
-      await this.store.getRunHarness(this.project.id, run.runID),
-      this.harness.capabilities,
-    )
-    if (access.owned) return { owned: true }
-    return {
-      owned: false,
-      ...(access.harness === undefined ? {} : { harness: access.harness }),
-      readOnly: true,
+    const owner = await this.store.getRunHarness(this.project.id, run.runID)
+    const access = runHarnessAccess(owner, this.harness.capabilities)
+    if (!access.owned) {
+      return {
+        owned: false,
+        ...(access.harness === undefined ? {} : { harness: access.harness }),
+        readOnly: true,
+      }
     }
+    if (await this.runner.ownedByOtherController(run)) {
+      return {
+        owned: false,
+        ...(owner === undefined ? {} : { harness: owner }),
+        readOnly: true,
+      }
+    }
+    return { owned: true }
   }
 
   harnessCapabilities(): HarnessCapabilities {

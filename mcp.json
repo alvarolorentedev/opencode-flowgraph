@@ -4,7 +4,7 @@
     "flowgraph": {
       "type": "stdio",
       "command": "node",
-      "args": ["${PLUGIN_ROOT}/dist/codex-mcp.js"],
+      "args": ["${PLUGIN_ROOT}/flowgraph-mcp.mjs"],
       "cwd": "${PLUGIN_ROOT}",
       "env": {
         "FLOWGRAPH_PLUGIN_ID": "flowgraph@flowgraph-alpha",

@@ -1,0 +1,143 @@
+# Install FlowGraph for GitHub Copilot Chat and Copilot CLI
+
+FlowGraph installs as a standard Agent Plugins 1.0 package for GitHub Copilot in
+VS Code and the GitHub Copilot CLI. The same plugin contributes the portable
+skills, `mcp.json`, and `com.github.copilot/hooks/hooks.json` hook. It uses the
+existing Copilot sign-in and the same workflow engine, runtime, `ReportIntake`,
+storage, lifecycle, and contract tests as OpenCode and Codex.
+
+There is no bespoke FlowGraph backend and no dedicated VS Code extension.
+
+## Supported versions and prerequisites
+
+| Component | Supported version | Verification status |
+|---|---|---|
+| VS Code with GitHub Copilot Chat | 1.150.0 | Manifest, plugin layout, and hook behavior checked locally; authenticated plugin MCP smoke is blocked by organization policy (see below). |
+| GitHub Copilot CLI | 1.0.63 | Manifest and local plugin layout checked; authenticated plugin MCP smoke is blocked by organization policy. |
+| Node.js | `>= 22.12.0` | Tested with Node.js 25.4.0 on macOS arm64. |
+| Codex Desktop / Codex CLI | Codex CLI `0.172.0+` | Existing Codex plugin path remains supported and tested. |
+| Operating systems | macOS arm64 tested | Linux and Windows are untested for the Copilot plugin path. |
+
+You also need:
+
+- an existing signed-in GitHub Copilot account (GitHub CLI/Copilot sign-in is
+  reused; FlowGraph does not store a second credential);
+- a project folder opened as a trusted workspace;
+- organization policy allowing third-party MCP servers. Copilot CLI reports
+  `Third-party MCP servers are disabled by your organization's Copilot policy.
+  Only built-in servers are available.` when policy blocks plugin MCP servers;
+- Node.js on `PATH` when the Copilot host starts the plugin hook and MCP server.
+
+Add `.flowgraph/state/` to the project's `.gitignore` before running workflows.
+The plugin stores runtime state under the canonical project's
+`.flowgraph/state`, shared with the standalone `flowgraph` CLI. That state can
+contain objectives and native session references and must not be committed.
+
+## Install
+
+### GitHub Copilot CLI
+
+Register the Git-backed marketplace from the repository:
+
+```sh
+copilot plugin marketplace add alvarolorentedev/opencode-flowgraph
+copilot plugin install flowgraph@flowgraph-alpha
+```
+
+Alternatively install directly from the repository:
+
+```sh
+copilot plugin install alvarolorentedev/opencode-flowgraph
+```
+
+Git installs do not contain the gitignored `dist/` build outputs. The committed
+`flowgraph-mcp.mjs` launcher runs the local packaged `dist/flowgraph-mcp.js`
+when present (npm/Codex installs) and otherwise launches the published
+`@alvarolorentedev/opencode-flowgraph@next` `flowgraph-mcp` bin through `npx`.
+No clone, Bun installation, or manual MCP configuration is required.
+
+Start a new Copilot CLI session in the trusted project and ask:
+
+> Use FlowGraph to show the workflows and agents in this project.
+
+### GitHub Copilot in VS Code
+
+1. Enable agent plugins in VS Code (`chat.plugins.enabled`).
+2. Open **Chat: Open Customizations** → **Plugins** → **Configure Marketplaces**
+   and add `alvarolorentedev/opencode-flowgraph` (or install from source using
+   the repository URL).
+3. Install **FlowGraph** from the **FlowGraph Alpha** marketplace.
+4. Open a trusted project folder, start a fresh Copilot session, and ask:
+   `Use FlowGraph to show the workflows and agents in this project.`
+
+Plugins installed with the Copilot CLI are discovered automatically by VS Code.
+If the FlowGraph skill or MCP tools do not appear, verify workspace trust,
+enterprise third-party MCP policy, and that a fresh session was started after
+installation.
+
+## What the plugin provides
+
+The plugin exposes discovery, setup, validation, run control, status, run
+listing, human decisions, and one-shot permission responses:
+
+- `flowgraph_list`, `flowgraph_setup`, `flowgraph_validate`
+- `flowgraph_run`, `flowgraph_runs`, `flowgraph_status`
+- `flowgraph_pause`, `flowgraph_resume`, `flowgraph_cancel`
+- `flowgraph_respond` (human workflow decision through confirmed elicitation)
+- `flowgraph_permission` (explicit user confirmation; `approve-once` or `reject`
+  only; managed, elevated, sandbox-bypass, and persistent approvals are never
+  offered)
+
+`flowgraph_setup` creates only missing starter files without overwriting
+existing files: `.flowgraph/development.yaml` and Copilot profiles
+`.github/agents/developer.agent.md` and `.github/agents/reviewer.agent.md`.
+Codex setup remains `.codex/agents/*.toml`. Existing user files are preserved.
+
+The plugin `com.github.copilot/hooks/hooks.json` `preMcpToolCall` hook passes the
+host-attested open workspace in MCP metadata only for the `flowgraph` server.
+The server rejects missing, ambiguous, conflicting, or extra workspace roots,
+model-supplied workspace tool arguments, symlinked project workspaces, and
+state paths that escape the canonical project. Generic MCP `roots` are never
+trusted. Cross-project run IDs are not visible in another workspace's state.
+
+Workflow worker profiles run with FlowGraph's narrow workspace permission
+policy: workspace file read/write requests may be approved once, protected paths
+are denied, and non-workspace requests stay pending rather than being
+auto-approved. FlowGraph's own orchestration MCP server and tools are removed
+from every worker profile, including unrestricted profiles; `flowgraph_report`
+and unrelated profile tools and MCP servers remain.
+
+Only one controller owns a run at a time through the existing host-local run
+lock. Another client reading that run gets persisted state and permissions only
+(no live adapter attachment or storage writes), and control calls fail with the
+ownership error. Graceful shutdown releases the lock. Reconnect reuses the
+existing Copilot session recovery path and never re-submits a prompt.
+
+Authenticated smoke evidence for this exact plugin MCP path is not available in
+this environment because organization policy blocks third-party MCP servers;
+that gate is recorded as blocked in
+[`docs/verification/copilot-plugin-mcp-smoke-2026-12-15.json`](verification/copilot-plugin-mcp-smoke-2026-12-15.json).
+Core adapter smoke and contract tests remain in the earlier Copilot verification
+records.
+
+## Update
+
+- **Copilot CLI:** `copilot plugin update flowgraph@flowgraph-alpha` (or
+  `copilot plugin update --all`). FlowGraph Alpha installs from Git source with
+  source `./`; updating pulls the latest Git files even if the manifest version
+  is unchanged. Reopen a session so the MCP server reconnects.
+- **VS Code:** open **Agent Customizations → Plugins** and choose **Check for and
+  Apply Updates** (or run **Chat: Update Plugins**). Reopen a Copilot session.
+- **npm/CLI standalone users:** update `@alvarolorentedev/opencode-flowgraph`
+  with your package manager; FlowGraph candidates publish to npm `@next` and
+  stable versions move to `@latest` only by maintainer promotion.
+
+## Uninstall
+
+- **Copilot CLI:** `copilot plugin uninstall flowgraph@flowgraph-alpha`.
+- **VS Code:** **Agent Customizations → Plugins → FlowGraph → Uninstall**.
+- Removing the plugin removes its cached files and stops its MCP server/hook.
+  It does **not** delete project workflow definitions in `.flowgraph/`,
+  project runtime state in `.flowgraph/state/`, or Copilot agent profiles in
+  `.github/agents/`. Review and remove those project files yourself if they are
+  no longer wanted.

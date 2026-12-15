@@ -1,0 +1,30 @@
+{
+  "date": "2026-12-15",
+  "scope": "Authenticated GitHub Copilot Chat (VS Code 1.150.0) and Copilot CLI 1.0.63 plugin MCP smoke for issue #30",
+  "status": "blocked",
+  "environment": {
+    "node": "v25.4.0",
+    "bun": "1.4.5",
+    "vsCode": "1.150.0",
+    "copilotCli": "1.0.63",
+    "pluginFormat": "Agent Plugins 1.0 (plugin.json + mcp.json + com.github.copilot/hooks/hooks.json)",
+    "os": "darwin arm64"
+  },
+  "gate": "authenticated plugin MCP install and complete workflow from VS Code and Copilot CLI",
+  "blockedReason": "Third-party MCP servers are disabled by your organization's Copilot policy. Only built-in servers are available.",
+  "observed": [
+    "Copilot CLI 1.0.63 starts and reports the organization policy blocking third-party MCP servers.",
+    "VS Code 1.150.0 and Copilot CLI 1.0.63 accept the Agent Plugins 1.0 root manifest and shared skills/mcp.json locations.",
+    "Local plugin marketplace catalog validates with source \"./\"; Git installs lack gitignored dist/, so the committed launcher falls back to npx @alvarolorentedev/opencode-flowgraph@next flowgraph-mcp.",
+    "The preMcpToolCall hook script was tested locally and filters only server \"flowgraph\", merging host workspace metadata into metaToUse."
+  ],
+  "notClaimed": [
+    "authenticated plugin MCP startup in VS Code or Copilot CLI",
+    "complete workflow execution and supervision through the installed Copilot plugin",
+    "live reconnect/multi-client smoke against the Copilot host (covered by unit/contract tests and the existing Copilot SDK smoke instead)"
+  ],
+  "notes": [
+    "Do not report this gate as passed until it is rerun in an environment whose Copilot organization policy permits third-party MCP servers.",
+    "Existing authenticated Copilot SDK smoke and durable session smoke remain in copilot-sdk-smoke-2026-12-15.json and copilot-durable-smoke-2026-12-15.json; those do not exercise the installed plugin MCP path."
+  ]
+}

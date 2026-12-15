@@ -27,27 +27,50 @@ export class SessionAdmissionBusyError extends Error {
 
 export type RunLock = { release(): Promise<void> }
 
+const LOCK_STALE_MS = 120_000
+const LOCK_UPDATE_MS = 30_000
+
 export class RunLockManager {
   private readonly base = path.join(os.tmpdir(), "opencode-flowgraph", "locks")
 
+  private lockPath(key: string): string {
+    return path.join(this.base, key)
+  }
+
   private async acquirePath(key: string): Promise<RunLock> {
     await fs.mkdir(this.base, { recursive: true })
-    const release = await lockfile.lock(path.join(this.base, key), {
+    const release = await lockfile.lock(this.lockPath(key), {
       realpath: false,
-      stale: 120_000,
-      update: 30_000,
+      stale: LOCK_STALE_MS,
+      update: LOCK_UPDATE_MS,
       retries: 0,
     })
     return { release }
   }
 
+  private runKey(projectID: string, canonical: string, runID: string): string {
+    return sha256(`${projectID}\u0000${canonical}\u0000${runID}`).slice(0, 40)
+  }
+
   async acquire(projectID: string, canonical: string, runID: string): Promise<RunLock> {
-    const key = sha256(`${projectID}\u0000${canonical}\u0000${runID}`).slice(0, 40)
+    const key = this.runKey(projectID, canonical, runID)
     try {
       return await this.acquirePath(key)
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ELOCKED") throw new RunOwnershipError()
       throw error
+    }
+  }
+
+  /** True when another controller currently holds a fresh host-local run lock. */
+  async isLocked(projectID: string, canonical: string, runID: string): Promise<boolean> {
+    try {
+      return await lockfile.check(this.lockPath(this.runKey(projectID, canonical, runID)), {
+        realpath: false,
+        stale: LOCK_STALE_MS,
+      })
+    } catch {
+      return false
     }
   }
 

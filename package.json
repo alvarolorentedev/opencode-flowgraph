@@ -35,12 +35,16 @@
     "./codex": "./dist/codex-mcp.js"
   },
   "bin": {
-    "flowgraph": "./dist/cli.js"
+    "flowgraph": "./dist/cli.js",
+    "flowgraph-mcp": "./dist/flowgraph-mcp.js"
   },
   "files": [
     "src",
     "plugin.json",
     "mcp.json",
+    "flowgraph-mcp.mjs",
+    "com.github.copilot",
+    ".github/plugin/marketplace.json",
     "skills",
     "assets",
     "index.ts",
@@ -64,8 +68,9 @@
     "build:portable": "bun build src/core.ts --outfile dist/core.js --target node --format esm --packages external && bun build src/runtime/index.ts --outfile dist/runtime.js --target node --format esm --packages external && bun build src/storage/index.ts --outfile dist/storage.js --target node --format esm --packages external && bun build src/memory/index.ts --outfile dist/memory.js --target node --format esm --packages external",
     "build:cli": "bun build src/cli.ts --outfile dist/cli.js --target node --format esm --packages external && chmod +x dist/cli.js",
     "build:codex": "bun build src/adapters/codex/mcp-server.ts --outfile dist/codex-mcp.js --target node --format esm --packages bundle",
+    "build:mcp": "bun build src/adapters/copilot/mcp-server.ts --outfile dist/flowgraph-mcp.js --target node --format esm --packages bundle --external @github/copilot-sdk",
     "build:gui": "vite build --config vite.gui.config.ts",
-    "build": "bun run build:portable && bun run build:cli && bun run build:harness && bun run build:codex && bun run build:gui",
+    "build": "bun run build:portable && bun run build:cli && bun run build:harness && bun run build:codex && bun run build:mcp && bun run build:gui",
     "verify:pack": "node scripts/verify-pack.mjs",
     "lint:commits": "FROM=$(git describe --tags --abbrev=0 --match 'v[0-9]*' 2>/dev/null || git rev-list --max-parents=0 HEAD) && COUNT=$(git rev-list --count \"$FROM..HEAD\") && if [ \"$COUNT\" -gt 0 ]; then commitlint --from \"$FROM\" --to HEAD; fi",
     "release": "semantic-release",

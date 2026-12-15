@@ -1,0 +1,23 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/marketplace.schema.json",
+  "name": "flowgraph-alpha",
+  "description": "Run and supervise FlowGraph multi-agent workflows in GitHub Copilot Chat and Copilot CLI.",
+  "owner": {
+    "name": "Alvaro Lorente",
+    "url": "https://github.com/alvarolorentedev"
+  },
+  "plugins": [
+    {
+      "name": "flowgraph",
+      "source": "./",
+      "description": "Run and supervise reusable YAML multi-agent workflows from Copilot Chat and the Copilot CLI.",
+      "category": "productivity",
+      "tags": [
+        "workflow",
+        "agents",
+        "orchestration",
+        "copilot"
+      ]
+    }
+  ]
+}

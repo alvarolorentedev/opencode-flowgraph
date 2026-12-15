@@ -6,7 +6,7 @@
 <p align="center"><strong>Stop prompting agents. Start orchestrating them.</strong></p>
 
 <p align="center">
-  Open-source AI agent workflow orchestration for <strong>OpenCode</strong> and <strong>Codex</strong>.
+  Open-source AI agent workflow orchestration for <strong>OpenCode</strong>, <strong>Codex</strong>, and <strong>GitHub Copilot</strong>.
 </p>
 
 <p align="center">
@@ -170,11 +170,26 @@ Then ask:
 
 Open the **FlowGraph** conversation tab on supported Desktop builds to watch progress, or ask `Show the FlowGraph status`. [Full Codex installation and update guide](https://github.com/alvarolorentedev/opencode-flowgraph/blob/main/docs/codex-alpha.md).
 
-### GitHub Copilot CLI
+### GitHub Copilot Chat and CLI
 
-The standalone `flowgraph` CLI can execute workflows with the official GitHub
-Copilot SDK and your existing Copilot sign-in. Add `.github/agents/*.agent.md`
-profiles (see [`examples/copilot`](examples/copilot)) and run:
+Install FlowGraph as an agent plugin using the Git-backed marketplace and your
+existing GitHub Copilot sign-in:
+
+```bash
+copilot plugin marketplace add alvarolorentedev/opencode-flowgraph
+copilot plugin install flowgraph@flowgraph-alpha
+```
+
+In VS Code, add the same marketplace under **Chat: Open Customizations →
+Plugins → Configure Marketplaces**, then install **FlowGraph** from **FlowGraph
+Alpha**. Ask `Use FlowGraph to show the workflows and agents in this project.`
+`flowgraph_setup` creates the starter workflow and `.github/agents/*.agent.md`
+profiles without overwriting existing files. See
+[`docs/copilot.md`](docs/copilot.md) for supported versions, third-party MCP
+policy prerequisites, update, and uninstall.
+
+The standalone `flowgraph` CLI can also execute workflows with the official
+GitHub Copilot SDK and your existing Copilot sign-in:
 
 ```bash
 flowgraph run development "Add retry handling" --harness copilot --copilot-permission-policy workspace
@@ -188,7 +203,7 @@ unknown admission, report-before-idle crashes, lost connections, and uncertain
 cancellation block conservatively instead of duplicating work. See
 [`docs/adapters.md`](docs/adapters.md#github-copilot-sdk-adapter).
 
-OpenCode is the established integration. Codex is early access; the read-only conversation graph depends on Desktop support. Check the [requirements and limitations](docs/reference.md#honest-limits) before use.
+OpenCode is the established integration. Codex is early access; the read-only conversation graph depends on Desktop support. GitHub Copilot plugin support requires third-party MCP servers to be allowed by organization policy. Check the [requirements and limitations](docs/reference.md#honest-limits) before use.
 
 ## From AI development to client delivery
 
