@@ -2,15 +2,18 @@
 
 This document describes how to add a harness adapter without changing the workflow schema or the scheduler.
 
-OpenCode is the reference adapter. The Codex App Server adapter is implemented and covered by its focused tests. GitHub Copilot is implemented as a built-in standalone CLI harness adapter (`--harness copilot`) using the official `@github/copilot-sdk` 1.0.34 public API. Claude Code and ACP adapters are not implemented; their notes below mark proof-of-concept assumptions.
+OpenCode is the reference adapter. The Codex App Server adapter is implemented and covered by its focused tests. GitHub Copilot is implemented as a built-in standalone CLI harness adapter (`--harness copilot`) using the official `@github/copilot-sdk` 1.0.34 public API and as an Agent Plugins 1.0 package for Copilot Chat and Copilot CLI (`docs/copilot.md`). Claude Code and ACP adapters are not implemented; their notes below mark proof-of-concept assumptions.
 
 ## GitHub Copilot SDK adapter
 
-The Copilot adapter lives under `src/adapters/copilot/` and is selected only by
-`--harness copilot`. The SDK and its bundled runtime are loaded lazily through a
-dynamic import only when that adapter is used; importing the core, runtime,
-storage, or CLI for another harness never loads them. The repository requires
-Node `>=22.12.0` to match the pinned SDK runtime.
+The Copilot adapter lives under `src/adapters/copilot/` and is selected by
+`--harness copilot`, or by the Copilot plugin MCP server (`flowgraph-mcp`) in
+the shared Agent Plugins package. The SDK and its bundled runtime are loaded
+lazily through a dynamic import only when that adapter is used; importing the
+core, runtime, storage, or CLI for another harness never loads them. The
+repository requires Node `>=22.12.0` to match the pinned SDK runtime. See
+`docs/copilot.md` for plugin install, update, uninstall, supported versions, and
+the shared workspace/hook/storage/ownership contract.
 
 ### Authentication and client
 
@@ -142,13 +145,26 @@ persistent approvals or calls `approveAll`.
 An embedding host can supply `permissionDecision` for explicit per-request
 host-authorized decisions (`approve-once`, `reject`, or `pending` to defer);
 undefined falls back to the configured policy and handler errors deny. The
-adapter also exposes `resolvePermission(ref, requestID, "approve-once"|"reject")`
+Copilot agent plugin harness uses the narrow workspace policy through
+`createWorkspacePluginPermissionDecision`: workspace reads/writes are approved
+once, protected paths (including `.flowgraph/state` and `.github/agents`) are
+rejected, and non-workspace requests such as shell, URL, or MCP calls become
+pending instead of being auto-approved. Its `flowgraph_permission` tool requires
+explicit user confirmation and only performs one-shot `approve-once` or `reject`
+decisions.
+The adapter also exposes `resolvePermission(ref, requestID, "approve-once"|"reject")`
 which resolves exactly one pending request through the public SDK
 `rpc.permissions.handlePendingPermissionRequest` API. Only one-shot approval or
 rejection is possible: session/location/permanent approvals are never offered
 or persisted, and managed-approval or sandbox-escalation requests are always
 rejected even if the host asks to approve them. The CLI has no interactive
 approval command, so it relies on the deny/workspace policy.
+
+Worker sessions disable runtime config and file-hook discovery, never inject
+`pluginDirectories`, disable the `flowgraph` MCP server for the session, and
+strip flowgraph MCP servers/tools from every profile (including unrestricted
+profiles) while preserving `flowgraph_report` and unrelated profile tools and
+MCP servers.
 
 ### Capabilities
 

@@ -1910,6 +1910,12 @@ export class WorkflowRunner {
     return Array.from(new Map(permissions.map((item) => [item.requestID, item])).values())
   }
 
+  /** True when another process holds this run's host-local ownership lock. */
+  async ownedByOtherController(run: RunRecord): Promise<boolean> {
+    if (owners.has(ownershipKey(run))) return false
+    return await this.deps.locks.isLocked(run.project.id, run.project.canonical, run.runID)
+  }
+
   private async control(
     projectID: string, runID: string, expectedRevision: number, requestID: string,
     fn: (runner: WorkflowRunner, run: RunRecord, key: string, owner: OwnedRun) => Promise<RunRecord>,

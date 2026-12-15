@@ -43,7 +43,7 @@ import {
   type CopilotPermissionDecisionHandler,
   type CopilotPermissionPolicy,
 } from "./permissions.js"
-import { discoverProjectProfiles, profilesFromDiscoveredAgents, type CopilotProfile } from "./profiles.js"
+import { discoverProjectProfiles, profilesFromDiscoveredAgents, stripFlowgraphMcpServers, type CopilotProfile } from "./profiles.js"
 
 export type CopilotHarnessOptions = {
   project: string
@@ -234,6 +234,20 @@ type LoadedRecord =
 
 const TERMINAL_STATES: ReadonlySet<ExecutionState> = new Set(["succeeded", "failed", "interrupted", "cancelled"])
 const REPORT_TOOL = "flowgraph_report"
+const WORKER_EXCLUDED_TOOLS = [
+  "flowgraph_list",
+  "flowgraph_setup",
+  "flowgraph_validate",
+  "flowgraph_run",
+  "flowgraph_runs",
+  "flowgraph_status",
+  "flowgraph_graph",
+  "flowgraph_pause",
+  "flowgraph_resume",
+  "flowgraph_cancel",
+  "flowgraph_respond",
+  "flowgraph_permission",
+]
 const STORAGE_ROOT = "v1/copilot-sessions"
 const MAX_SUBMISSIONS = 100
 const MAX_TURNS = 8
@@ -669,10 +683,15 @@ export class CopilotHarness implements HarnessAdapter {
     profile: CopilotProfile,
     project: string,
   ): Promise<SessionBaseConfig> {
+    const sanitizeAgentConfig = (config: CopilotProfile["config"]): CopilotProfile["config"] => {
+      const { mcpServers, ...rest } = config
+      const stripped = stripFlowgraphMcpServers(mcpServers)
+      return stripped === undefined ? rest : { ...rest, mcpServers: stripped }
+    }
     const customAgents = profiles
       .filter((candidate) => candidate.descriptor.selectable && candidate.config.prompt.trim().length > 0)
-      .map((candidate) => candidate.config)
-    if (!customAgents.some((agent) => agent.name === profile.selectName)) customAgents.push(profile.config)
+      .map((candidate) => sanitizeAgentConfig(candidate.config))
+    if (!customAgents.some((agent) => agent.name === profile.selectName)) customAgents.push(sanitizeAgentConfig(profile.config))
     const requiredSkills = new Set(customAgents.flatMap((agent) => agent.skills ?? []))
     let skillDirectories: string[] | undefined
     if (requiredSkills.size > 0) {
@@ -706,6 +725,10 @@ export class CopilotHarness implements HarnessAdapter {
       onPermissionRequest: createCopilotPermissionHandler(this.policy, project, this.input.permissionDecision),
       customAgentsLocalOnly: true,
       includedBuiltinAgents: [],
+      enableConfigDiscovery: false,
+      enableFileHooks: false,
+      disabledMcpServers: ["flowgraph"],
+      excludedTools: WORKER_EXCLUDED_TOOLS,
       autopilot: { continuationEnabled: false, maxContinues: 0 },
       ...(skillDirectories === undefined ? {} : { skillDirectories, enableSkills: true }),
     }
@@ -1563,6 +1586,33 @@ export class CopilotHarness implements HarnessAdapter {
     }
     if (combined.size === 0) return { state: "none" }
     return { state: "pending", items: [...combined.values()].slice(0, 50) }
+  }
+
+  async pendingPermissionRequest(ref: string, requestID: string): Promise<Record<string, any> | undefined> {
+    if (typeof requestID !== "string" || requestID.length < 1 || requestID.length > 256) return undefined
+    const session = await this.attachByRef(ref)
+    if (!session) return undefined
+    for (const [nativeID, detail] of session.pendingRequestDetails) {
+      if (nativeID === requestID || detail.summary.requestID === requestID) return detail.request
+    }
+    const permissionsRpc = (session.native as unknown as {
+      rpc?: { permissions?: { pendingRequests?: () => Promise<{ items?: Array<{ requestId?: string; request?: Record<string, any> }> }> } }
+    }).rpc?.permissions
+    if (typeof permissionsRpc?.pendingRequests !== "function") return undefined
+    try {
+      const listed = await permissionsRpc.pendingRequests.call(permissionsRpc)
+      const item = listed?.items?.find((entry) => {
+        const id = typeof entry.requestId === "string" && entry.requestId ? entry.requestId : "permission"
+        return id === requestID || boundedRef(id, "flowgraph:permission:") === requestID
+      })
+      if (!item) return undefined
+      const nativeID = typeof item.requestId === "string" && item.requestId ? item.requestId : "permission"
+      const request = item.request && typeof item.request === "object" ? item.request : {}
+      session.pendingRequestDetails.set(nativeID, { summary: summarizePermission(nativeID, request), request })
+      return request
+    } catch {
+      return undefined
+    }
   }
 
   async resolvePermission(

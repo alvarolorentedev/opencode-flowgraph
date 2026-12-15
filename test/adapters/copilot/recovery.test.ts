@@ -65,6 +65,7 @@ async function setup() {
   }
   const createRun = async () => {
     const run = await store.createRun(makeRunRecord({
+      project: { id: "prj_1", canonical: project, directory: project },
       workflowID: "single",
       workflowSnapshot: single,
       maxSteps: 2,

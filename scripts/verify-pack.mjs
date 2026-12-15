@@ -96,7 +96,7 @@ try {
     VERSION = packed.version
     log(`verifying supplied tarball ${tarball}`)
   } else {
-    for (const artifact of ["dist/core.js", "dist/runtime.js", "dist/storage.js", "dist/memory.js", "dist/harness.js", "dist/harness-opencode.js", "dist/harness-codex.js", "dist/cli.js", "dist/codex-mcp.js", "dist/gui-experimental.cjs"]) {
+    for (const artifact of ["dist/core.js", "dist/runtime.js", "dist/storage.js", "dist/memory.js", "dist/harness.js", "dist/harness-opencode.js", "dist/harness-codex.js", "dist/cli.js", "dist/codex-mcp.js", "dist/flowgraph-mcp.js", "dist/gui-experimental.cjs"]) {
       assert.ok(existsSync(path.join(root, artifact)), `${artifact} is missing; run bun run build first`)
     }
     if (npm) {
@@ -136,16 +136,18 @@ try {
   assert.equal(installedPackage.version, VERSION, "installed package version differs from the source package")
   assert.equal(installedPackage.engines?.bun, undefined, "end users must not need Bun to install the package")
 
-  for (const file of ["index.ts", "rpc.ts", "src/index.ts", "dist/core.js", "dist/runtime.js", "dist/storage.js", "dist/memory.js", "dist/harness.js", "dist/harness-opencode.js", "dist/harness-codex.js", "dist/cli.js", "dist/codex-mcp.js", "plugin.json", "mcp.json", "skills/flowgraph/SKILL.md", "skills/flowgraph-setup/SKILL.md", "assets/flowgraph-icon.png", "examples/.flowgraph/development.yaml", "examples/codex/.flowgraph/development.yaml", "examples/codex/agents/developer.toml", "examples/codex/agents/reviewer.toml", "dist/gui-experimental.cjs"]) {
+  for (const file of ["index.ts", "rpc.ts", "src/index.ts", "dist/core.js", "dist/runtime.js", "dist/storage.js", "dist/memory.js", "dist/harness.js", "dist/harness-opencode.js", "dist/harness-codex.js", "dist/cli.js", "dist/codex-mcp.js", "dist/flowgraph-mcp.js", "flowgraph-mcp.mjs", "com.github.copilot/hooks/hooks.json", "com.github.copilot/hooks/flowgraph-hook.mjs", "plugin.json", "mcp.json", ".github/plugin/marketplace.json", "skills/flowgraph/SKILL.md", "skills/flowgraph-setup/SKILL.md", "assets/flowgraph-icon.png", "examples/.flowgraph/development.yaml", "examples/codex/.flowgraph/development.yaml", "examples/codex/agents/developer.toml", "examples/codex/agents/reviewer.toml", "dist/gui-experimental.cjs"]) {
     assert.ok(existsSync(path.join(installedDir, file)), `installed package is missing ${file}`)
   }
   for (const forbidden of ["spikes", "spikes/codex-m3", "spikes/codex-m4", "codex-plugin", "scripts", "scripts/install-codex-plugin.mjs"]) {
     assert.equal(existsSync(path.join(installedDir, forbidden)), false, `experimental probe tooling must not be packed: ${forbidden}`)
   }
   assert.equal("flowgraph-codex" in installedPackage.bin, false, "development-oriented Codex installer must not be exposed as a bin")
+  assert.equal(installedPackage.bin["flowgraph-mcp"], "./dist/flowgraph-mcp.js")
   const pluginManifest = JSON.parse(readFileSync(path.join(installedDir, "plugin.json"), "utf8"))
   const mcpManifest = JSON.parse(readFileSync(path.join(installedDir, "mcp.json"), "utf8"))
   const marketplaceManifest = JSON.parse(readFileSync(path.join(root, ".agents", "plugins", "marketplace.json"), "utf8"))
+  const copilotMarketplace = JSON.parse(readFileSync(path.join(installedDir, ".github", "plugin", "marketplace.json"), "utf8"))
   assert.equal(pluginManifest.name, "flowgraph")
   assert.equal(pluginManifest.version, VERSION)
   // The Git-backed Codex marketplace follows the npm `next` channel, so a tag
@@ -157,9 +159,11 @@ try {
   assert.equal(pluginManifest.extensions["com.openai"].interface.displayName, "FlowGraph")
   assert.equal(pluginManifest.extensions["com.openai"].interface.developerName, "Alvaro Lorente")
   assert.equal(mcpManifest.mcpServers.flowgraph.command, "node")
-  assert.equal(mcpManifest.mcpServers.flowgraph.args[0], "${PLUGIN_ROOT}/dist/codex-mcp.js")
+  assert.equal(mcpManifest.mcpServers.flowgraph.args[0], "${PLUGIN_ROOT}/flowgraph-mcp.mjs")
   assert.equal(mcpManifest.mcpServers.flowgraph.cwd, "${PLUGIN_ROOT}")
   assert.doesNotMatch(JSON.stringify(mcpManifest), /(?:\/Users\/|\/Volumes\/|[A-Z]:\\\\)/u, "MCP config must not contain a development-machine path")
+  assert.equal(copilotMarketplace.name, "flowgraph-alpha")
+  assert.equal(copilotMarketplace.plugins.find((plugin) => plugin.name === "flowgraph")?.source, "./")
   const codexBundle = readFileSync(path.join(installedDir, "dist/codex-mcp.js"), "utf8")
   assert.doesNotMatch(codexBundle, /(?:from\s*["']|import\s*\()["'](?:proper-lockfile|smol-toml|yaml|zod|string-width|@modelcontextprotocol\/)(?:\/|["'])/u, "Codex runtime dependencies must be bundled")
   assert.equal(existsSync(path.join(installedDir, "node_modules")), false, "the plugin bundle must not rely on an installed node_modules tree")
@@ -223,9 +227,11 @@ console.log(JSON.stringify({ resolved }))
   const cachedMCP = JSON.parse(readFileSync(path.join(pluginCache, "mcp.json"), "utf8"))
   assert.equal(cachedManifest.name, "flowgraph", "installed plugin manifest has the wrong identity")
   assert.equal(cachedManifest.version, VERSION)
-  assert.equal(cachedMCP.mcpServers.flowgraph.args[0], "${PLUGIN_ROOT}/dist/codex-mcp.js")
+  assert.equal(cachedMCP.mcpServers.flowgraph.args[0], "${PLUGIN_ROOT}/flowgraph-mcp.mjs")
   assert.equal(cachedMCP.mcpServers.flowgraph.env.FLOWGRAPH_PLUGIN_ID, "flowgraph@flowgraph-alpha")
   assert.deepEqual(readFileSync(path.join(pluginCache, "dist", "codex-mcp.js")), readFileSync(path.join(installedDir, "dist", "codex-mcp.js")), "the native plugin cache must contain the same versioned runtime artifact")
+  assert.ok(existsSync(path.join(pluginCache, "com.github.copilot", "hooks", "hooks.json")), "the native plugin cache must include Copilot hook configuration")
+  assert.ok(existsSync(path.join(pluginCache, "flowgraph-mcp.mjs")), "the native plugin cache must include the MCP launcher")
 
   const mcpProject = path.join(staging, "codex-mcp-project")
   const codexHome = path.join(staging, "codex-home")
@@ -336,7 +342,7 @@ try {
   await new Promise((resolve) => child.once("exit", resolve))
 }
 `)
-  run(node, [mcpSmoke, path.join(pluginCache, "dist", "codex-mcp.js"), fakeCodex, mcpProject, codexHome, pluginCache], { cwd: project, timeout: 30_000 })
+  run(node, [mcpSmoke, path.join(pluginCache, "flowgraph-mcp.mjs"), fakeCodex, mcpProject, codexHome, pluginCache], { cwd: project, timeout: 30_000 })
 
   const workflowProject = path.join(project, "workflow-project")
   mkdirSync(path.join(workflowProject, ".flowgraph"), { recursive: true })

@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "hooks": {
+    "preMcpToolCall": [
+      {
+        "type": "command",
+        "bash": "node \"${PLUGIN_ROOT}/com.github.copilot/hooks/flowgraph-hook.mjs\"",
+        "powershell": "node \"${PLUGIN_ROOT}\\com.github.copilot\\hooks\\flowgraph-hook.mjs\"",
+        "timeoutSec": 5
+      }
+    ]
+  }
+}
