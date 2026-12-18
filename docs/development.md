@@ -30,9 +30,20 @@ experimental GUI bundle. CI, release verification, and `prepublishOnly` reuse
 the portable and CLI artifacts from the test hook, then run `bun run build:gui`.
 After `bun run check && bun run build:gui`, `bun run verify:pack` packs the
 project, installs the tarball in a fresh temporary project, imports the
-portable entries, runs the CLI, and executes one workflow through a test
-adapter. CI runs that verifier with real `npm pack` and
-`npm install`; local environments without npm fall back to Bun.
+portable entries, runs the CLI, exercises Copilot package MCP startup and the
+missing sign-in diagnostic, checks the Git-marketplace `@next` fallback, and
+executes one workflow through a test adapter. CI runs that verifier with real
+`npm pack` and `npm install`; local environments without npm fall back to Bun.
+After a release is published, an opt-in registry check verifies a fresh
+candidate install, an update from an older version, the sign-in diagnostic, and
+uninstall preservation:
+
+```sh
+bun run verify:published -- --from 2.0.1 --to next
+```
+
+The authenticated Copilot SDK smoke remains opt-in and credential-dependent;
+the installed Copilot plugin MCP path is a separate real-host gate.
 `bun pm pack --dry-run` (or `npm pack --dry-run` with npm 11.5.1+) must list the
 CLI, portable bundles, and the existing OpenCode plugin files.
 

@@ -11,7 +11,7 @@ You bring two things:
 
 The plugin validates the graph, then runs one node at a time. Agent nodes use fresh native sessions from the active harness, or resume the same compatible node/agent conversation on loop revisits and later authorized runs sharing an opaque `contextID` when the harness supports safe native reuse; human nodes wait for a decision. Each node reports an outcome. The validated graph — not the agent — decides where the run goes next. State is checkpointed after every step, so runs can pause and recover without losing completed work.
 
-FlowGraph is split into a portable workflow core and a harness adapter. The core owns graphs, scheduling, checkpoints, recovery, and structured outcomes. The adapter owns native agents, sessions, models, permissions, and tools. OpenCode is the stable reference adapter; Codex Desktop is alpha; the GitHub Copilot SDK adapter is available through the standalone CLI (`--harness copilot`). The core exposes the active adapter's capabilities and keeps runs written by another harness visible but read-only. A run's first valid structured report is canonical, so duplicate or conflicting reports cannot overwrite it. See [`docs/architecture.md`](architecture.md) and [`docs/adapters.md`](adapters.md).
+FlowGraph is split into a portable workflow core and a harness adapter. The core owns graphs, scheduling, checkpoints, recovery, and structured outcomes. The adapter owns native agents, sessions, models, permissions, and tools. OpenCode is the stable reference adapter; Codex Desktop is alpha; GitHub Copilot runs through the standalone `--harness copilot` CLI adapter and the Agent Plugins package for Copilot Chat and CLI. The core exposes the active adapter's capabilities and keeps runs written by another harness visible but read-only. A run's first valid structured report is canonical, so duplicate or conflicting reports cannot overwrite it. See [`docs/architecture.md`](architecture.md), [`docs/adapters.md`](adapters.md), and [`docs/copilot.md`](copilot.md).
 
 ### Workflow directory
 
@@ -27,7 +27,7 @@ The existence of `.flowgraph/` alone does not shadow workflows in either old dir
 
 ## Onboarding
 
-Follow the [complete OpenCode quick start](../README.md#opencode) or the [Codex installation guide](codex-alpha.md) for plugin installation, agent profiles, the first workflow, execution and live monitoring.
+Follow the [complete OpenCode quick start](../README.md#opencode), the [Codex installation guide](codex-alpha.md), or the [Copilot onboarding and prerequisites](copilot.md#five-minute-onboarding) for plugin installation, agent profiles, the first workflow, execution and live monitoring.
 
 For reproducible OpenCode installations, pin the desired published version in `opencode.jsonc`. Agents must be primary (or `all`), resolve to a configured model and have access to the tools they need. The workflow file stem must match `name`; every node must be reachable from `entry`. Agent nodes define exactly one of `next` or `routes`; human nodes define `routes`. See the [workflow guide](guide.md) for the full schema and limits.
 
@@ -155,7 +155,7 @@ Mermaid, and validation helpers.
 
 ## Honest limits
 
-- OpenCode is the stable reference adapter. Codex Desktop is alpha; the GitHub Copilot SDK adapter is implemented for the standalone CLI; Claude Code and ACP adapters are not included.
+- OpenCode is the stable reference adapter. Codex Desktop is alpha; GitHub Copilot provides the standalone CLI SDK adapter and an Agent Plugins package whose authenticated plugin MCP execution is currently blocked by organization policy; Claude Code and ACP adapters are not included.
 - The CLI can inspect and validate workflows without an adapter; it cannot run one until `--harness copilot` or a trusted local adapter module is supplied. Copilot persists bounded session/admission/terminal records in the CLI storage port and recovers after restart through SDK `resumeSession` without resubmitting prompts; unreconciled admission, report-before-idle crashes, lost connections, and unknown terminal state block conservatively as `unknown`. Pending permission requests can be reconstructed, but the CLI has no interactive approval command and Copilot reports `permissions.survivesRestart: false`.
 - CLI state (`.flowgraph/state/`) is separate from OpenCode plugin storage. The CLI cannot see or control runs started by OpenCode.
 - Parallel branches and concurrent runs share the checkout. Overlapping file writes can conflict.
@@ -176,6 +176,7 @@ Mermaid, and validation helpers.
 
 | Read this | For |
 |---|---|
+| [Copilot plugin and CLI](copilot.md) | Copilot onboarding, prerequisites, plugin install, compatibility, update, uninstall, and verification status |
 | [Codex alpha installation](codex-alpha.md) | Codex Desktop install, first run, mobile Remote, updates, and removal |
 | [Workflow guide](guide.md) | Agents, human steps, YAML schema, routing, outcomes, limits, examples |
 | [Operations](operations.md) | Execution, recovery, storage, concurrency, permissions, guardrails |

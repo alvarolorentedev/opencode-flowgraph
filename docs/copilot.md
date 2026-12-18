@@ -8,15 +8,40 @@ storage, lifecycle, and contract tests as OpenCode and Codex.
 
 There is no bespoke FlowGraph backend and no dedicated VS Code extension.
 
+## Five-minute onboarding
+
+1. Confirm Node.js `>= 22.12.0` is on `PATH` and your existing Copilot sign-in
+   works (`copilot` or `gh auth status`). FlowGraph does not create another
+   account or token.
+2. Register and install the plugin:
+
+   ```sh
+   copilot plugin marketplace add alvarolorentedev/opencode-flowgraph
+   copilot plugin install flowgraph@flowgraph-alpha
+   ```
+
+3. Open a trusted project in Copilot CLI or VS Code and start a fresh session.
+   Ask: `Use FlowGraph to set up a development workflow.` This creates only
+   missing starter files under `.flowgraph/` and `.github/agents/`.
+4. Ask: `Use the development workflow to implement <your task> and have the
+   reviewer validate it.` Answer the human sign-off gate from the chat tools or
+   the inline graph controls when the client supports them.
+5. Add `.flowgraph/state/` to `.gitignore`. Report setup friction or missing
+   platform support in [GitHub issues](https://github.com/alvarolorentedev/opencode-flowgraph/issues).
+
+If installation or the MCP server is blocked, check the
+[prerequisites](#supported-versions-and-prerequisites) and
+[troubleshooting](#troubleshooting) below before opening an issue.
+
 ## Supported versions and prerequisites
 
 | Component | Supported version | Verification status |
 |---|---|---|
 | VS Code with GitHub Copilot Chat | 1.150.0 (Copilot Chat 0.78.0) | Manifest, plugin layout, hook behavior, and MCP Apps protocol replies checked locally; authenticated inline graph and plugin MCP smoke are blocked by organization policy (see below). |
 | GitHub Copilot CLI | 1.0.63 | Manifest and local plugin layout checked; authenticated plugin MCP smoke is blocked by organization policy. |
-| Node.js | `>= 22.12.0` | Tested with Node.js 25.4.0 on macOS arm64. |
+| Node.js | `>= 22.12.0` | Package install and CLI checks run in CI on Linux with Node.js 22; local authenticated SDK checks used Node.js 25.4.0 on macOS arm64. |
 | Codex Desktop / Codex CLI | Codex CLI `0.172.0+` | Existing Codex plugin path remains supported and tested. |
-| Operating systems | macOS arm64 tested | Linux and Windows are untested for the Copilot plugin path. |
+| Operating systems | Package checked on Linux and macOS arm64 | Authenticated Copilot SDK checks are macOS arm64 only; Windows and authenticated Copilot plugin execution are untested. |
 
 You also need:
 
@@ -74,6 +99,21 @@ Plugins installed with the Copilot CLI are discovered automatically by VS Code.
 If the FlowGraph skill or MCP tools do not appear, verify workspace trust,
 enterprise third-party MCP policy, and that a fresh session was started after
 installation.
+
+### Standalone npm candidate
+
+The published package includes the Copilot SDK dependency, platform runtime,
+`flowgraph` CLI, `flowgraph-mcp` server, and all Agent Plugins assets. It installs
+without a source checkout or another harness:
+
+```sh
+npm install @alvarolorentedev/opencode-flowgraph@next
+npx flowgraph --help
+```
+
+Use the installed `flowgraph` binary with `--harness copilot` to execute a
+workflow through your existing Copilot sign-in. `@latest` remains the promoted
+stable channel; `@next` is the candidate channel described in this guide.
 
 ## What the plugin provides
 
@@ -184,6 +224,8 @@ recorded in
 - **npm/CLI standalone users:** update `@alvarolorentedev/opencode-flowgraph`
   with your package manager; FlowGraph candidates publish to npm `@next` and
   stable versions move to `@latest` only by maintainer promotion.
+  `npm install @alvarolorentedev/opencode-flowgraph@next` moves an existing
+  standalone install to the newest candidate.
 
 ## Uninstall
 
@@ -194,3 +236,39 @@ recorded in
   project runtime state in `.flowgraph/state/`, or Copilot agent profiles in
   `.github/agents/`. Review and remove those project files yourself if they are
   no longer wanted.
+
+## Troubleshooting
+
+- **Tools or skills do not appear:** confirm the workspace is trusted, start a
+  fresh session after installing or updating, and check that organization policy
+  allows third-party MCP servers.
+- **`GitHub Copilot is not authenticated`:** sign in with the existing Copilot
+  CLI or GitHub CLI. FlowGraph reports this before creating a session or sending
+  a prompt and never stores a second credential.
+- **The MCP launcher fails from a Git marketplace install:** the launcher runs
+  the published `@next` package through `npx` because Git installs omit `dist/`.
+  Confirm `node` and `npx` are on `PATH`. An installed npm package uses its local
+  `dist/flowgraph-mcp.js` instead.
+- **Uninstall removed the plugin but not my workflow:** that is intentional;
+  plugin uninstall preserves project definitions, profiles, and state.
+
+## Verification status
+
+The packed npm candidate is verified by `bun run verify:pack`, including
+package-only MCP startup, host-workspace checks, the Git-marketplace `@next`
+fallback, lazy SDK loading, and the missing sign-in diagnostic. CI verifies
+installation and startup on Linux with Node.js 22. After a candidate is
+published, maintainers can check fresh install, update, sign-in diagnostics, and
+uninstall preservation against the registry:
+
+```sh
+bun run verify:published -- --from <previous-version> --to next
+```
+
+Authenticated workflow execution through the standalone Copilot SDK is covered
+by the opt-in smoke suite. Authenticated execution through the installed
+Copilot plugin MCP path remains blocked in the current environment by
+organization policy; it is not claimed as verified until that gate is recorded
+with a passing result. Do not put credentials in CI. The source-checkout
+package checks and remaining unverified gates are recorded in
+[`docs/verification/copilot-package-2026-12-18.json`](verification/copilot-package-2026-12-18.json).

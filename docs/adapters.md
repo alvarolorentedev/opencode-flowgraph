@@ -12,8 +12,8 @@ the shared Agent Plugins package. The SDK and its bundled runtime are loaded
 lazily through a dynamic import only when that adapter is used; importing the
 core, runtime, storage, or CLI for another harness never loads them. The
 repository requires Node `>=22.12.0` to match the pinned SDK runtime. See
-`docs/copilot.md` for plugin install, update, uninstall, supported versions, and
-the shared workspace/hook/storage/ownership contract.
+`docs/copilot.md` for plugin install, update, uninstall, supported versions,
+verification status, and the shared workspace/hook/storage/ownership contract.
 
 ### Authentication and client
 

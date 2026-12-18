@@ -3,6 +3,7 @@ import assert from "node:assert/strict"
 import { spawnSync } from "node:child_process"
 import {
   copyFileSync,
+  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -41,11 +42,17 @@ function commandExists(command) {
   return !result.error && result.status === 0
 }
 
+function commandEnv(options) {
+  const env = { ...process.env, ...options.env }
+  for (const key of options.unset ?? []) delete env[key]
+  return env
+}
+
 function run(command, args, options = {}) {
   const result = spawnSync(command, args, {
     cwd: options.cwd ?? root,
     encoding: "utf8",
-    env: { ...process.env, ...options.env },
+    env: commandEnv(options),
     timeout: options.timeout ?? 120_000,
   })
   if (result.error) throw result.error
@@ -61,7 +68,7 @@ function runExpectedFailure(command, args, options = {}) {
   const result = spawnSync(command, args, {
     cwd: options.cwd ?? root,
     encoding: "utf8",
-    env: { ...process.env, ...options.env },
+    env: commandEnv(options),
     timeout: options.timeout ?? 120_000,
   })
   if (result.error) throw result.error
@@ -148,6 +155,7 @@ try {
   const mcpManifest = JSON.parse(readFileSync(path.join(installedDir, "mcp.json"), "utf8"))
   const marketplaceManifest = JSON.parse(readFileSync(path.join(root, ".agents", "plugins", "marketplace.json"), "utf8"))
   const copilotMarketplace = JSON.parse(readFileSync(path.join(installedDir, ".github", "plugin", "marketplace.json"), "utf8"))
+  const copilotHooks = JSON.parse(readFileSync(path.join(installedDir, "com.github.copilot", "hooks", "hooks.json"), "utf8"))
   assert.equal(pluginManifest.name, "flowgraph")
   assert.equal(pluginManifest.version, VERSION)
   // The Git-backed Codex marketplace follows the npm `next` channel, so a tag
@@ -164,6 +172,7 @@ try {
   assert.doesNotMatch(JSON.stringify(mcpManifest), /(?:\/Users\/|\/Volumes\/|[A-Z]:\\\\)/u, "MCP config must not contain a development-machine path")
   assert.equal(copilotMarketplace.name, "flowgraph-alpha")
   assert.equal(copilotMarketplace.plugins.find((plugin) => plugin.name === "flowgraph")?.source, "./")
+  assert.match(JSON.stringify(copilotHooks), /\$\{PLUGIN_ROOT\}\/com\.github\.copilot\/hooks\/flowgraph-hook\.mjs/u)
   const codexBundle = readFileSync(path.join(installedDir, "dist/codex-mcp.js"), "utf8")
   assert.doesNotMatch(codexBundle, /(?:from\s*["']|import\s*\()["'](?:proper-lockfile|smol-toml|yaml|zod|string-width|@modelcontextprotocol\/)(?:\/|["'])/u, "Codex runtime dependencies must be bundled")
   assert.equal(existsSync(path.join(installedDir, "node_modules")), false, "the plugin bundle must not rely on an installed node_modules tree")
@@ -175,6 +184,13 @@ try {
   }
   assert.doesNotMatch(readFileSync(path.join(installedDir, "dist/harness-opencode.js"), "utf8"), /codex-app-server/u, "the OpenCode harness must stay isolated from Codex")
   assert.doesNotMatch(readFileSync(path.join(installedDir, "dist/harness.js"), "utf8"), /codex-app-server|createOpenCodeHarnessAdapter/u, "the shared harness export must stay adapter-neutral")
+  for (const file of ["dist/core.js", "dist/runtime.js", "dist/storage.js", "dist/memory.js", "dist/harness.js", "dist/harness-opencode.js", "dist/harness-codex.js", "dist/cli.js", "dist/flowgraph-mcp.js"]) {
+    assert.doesNotMatch(
+      readFileSync(path.join(installedDir, file), "utf8"),
+      /(?:^|\n)\s*import\s[^\n]*["']@github\/copilot-sdk["']|from\s*["']@github\/copilot-sdk["']/u,
+      `${file} must load the Copilot SDK lazily`,
+    )
+  }
 
   const importCheck = path.join(project, "imports.mjs")
   writeFileSync(importCheck, `
@@ -210,10 +226,12 @@ const direct = opencode.createOpenCodeHarnessAdapter({ connection: {
 if ((await direct.listAgents())[0]?.id !== "developer") throw new Error("direct OpenCode harness discovery failed")
 if (direct.capabilities.results.mechanism !== "none") throw new Error("direct OpenCode capabilities are not isolated from workflow results")
 const resolved = ["core", "runtime", "storage", "memory", "harness", "harness/opencode", "harness/codex"].map((entry) => require.resolve(pkg + "/" + entry))
-console.log(JSON.stringify({ resolved }))
+const copilotSdk = require.resolve("@github/copilot-sdk", { paths: [${JSON.stringify(installedDir)}] })
+console.log(JSON.stringify({ resolved, copilotSdk }))
 `)
   const importOutput = JSON.parse(run(node, [importCheck], { cwd: project, env: { NODE_PATH: "" } }))
   for (const resolved of importOutput.resolved) assertInside(path.join(project, "node_modules"), resolved, "portable import")
+  assertInside(path.join(project, "node_modules"), importOutput.copilotSdk, "Copilot SDK dependency")
 
   const bin = path.join(project, "node_modules", ".bin", process.platform === "win32" ? "flowgraph.cmd" : "flowgraph")
   assert.ok(existsSync(bin), "flowgraph executable is missing")
@@ -343,6 +361,103 @@ try {
 }
 `)
   run(node, [mcpSmoke, path.join(pluginCache, "flowgraph-mcp.mjs"), fakeCodex, mcpProject, codexHome, pluginCache], { cwd: project, timeout: 30_000 })
+
+  const marketplacePlugin = path.join(staging, "copilot-marketplace-plugin")
+  cpSync(pluginCache, marketplacePlugin, { recursive: true })
+  rmSync(path.join(marketplacePlugin, "dist"), { recursive: true, force: true })
+  const fakeBin = path.join(staging, "fake-bin")
+  const fakeArgs = path.join(staging, "fake-npx-args")
+  mkdirSync(fakeBin, { recursive: true })
+  const fakeNpx = path.join(fakeBin, "npx")
+  writeFileSync(fakeNpx, `#!/bin/sh\nprintf '%s\\n' "$@" > "$FLOWGRAPH_FAKE_NPX_ARGS"\n`)
+  run("chmod", ["+x", fakeNpx])
+  run(node, [path.join(marketplacePlugin, "flowgraph-mcp.mjs")], {
+    cwd: staging,
+    env: { PATH: `${fakeBin}:${process.env.PATH}`, FLOWGRAPH_FAKE_NPX_ARGS: fakeArgs },
+    timeout: 15_000,
+  })
+  assert.deepEqual(
+    readFileSync(fakeArgs, "utf8").trim().split("\n"),
+    ["--yes", "--package", "@alvarolorentedev/opencode-flowgraph@next", "flowgraph-mcp"],
+    "a Git marketplace install without dist must launch the published @next MCP binary",
+  )
+
+  const copilotProject = path.join(staging, "copilot-plugin-project")
+  mkdirSync(path.join(copilotProject, ".flowgraph"), { recursive: true })
+  mkdirSync(path.join(copilotProject, ".github", "agents"), { recursive: true })
+  writeFileSync(path.join(copilotProject, ".flowgraph", "sample.yaml"), `version: 1
+name: sample
+entry: developer
+limits: { max_steps: 1 }
+nodes:
+  developer: { agent: developer, routes: { done: complete } }
+`)
+  writeFileSync(path.join(copilotProject, ".github", "agents", "developer.agent.md"), `---
+name: developer
+description: Fixture developer
+tools: [view, grep, glob]
+---
+Return a structured result.
+`)
+  const copilotMcpSmoke = path.join(staging, "copilot-mcp-smoke.mjs")
+  writeFileSync(copilotMcpSmoke, `import assert from "node:assert/strict"
+import { spawn } from "node:child_process"
+import { createInterface } from "node:readline"
+const [server, project] = process.argv.slice(2)
+const child = spawn(process.execPath, [server], { cwd: project, stdio: ["pipe", "pipe", "inherit"] })
+const reader = createInterface({ input: child.stdout })
+const pending = new Map()
+reader.on("line", (line) => { const message = JSON.parse(line); if (pending.has(message.id)) { pending.get(message.id)(message); pending.delete(message.id) } })
+let id = 0
+const request = (method, params = {}) => new Promise((resolve, reject) => {
+  const requestID = ++id
+  const timer = setTimeout(() => reject(new Error("MCP request timed out: " + method)), 15000)
+  pending.set(requestID, (message) => { clearTimeout(timer); message.error ? reject(new Error(message.error.message)) : resolve(message.result) })
+  child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: requestID, method, params }) + String.fromCharCode(10))
+})
+try {
+  const initialized = await request("initialize", { protocolVersion: "2025-06-18", capabilities: { elicitation: {} }, clientInfo: { name: "pack-smoke", version: "1" } })
+  assert.equal(initialized.serverInfo.name, "flowgraph")
+  child.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) + String.fromCharCode(10))
+  const listed = await request("tools/list")
+  assert.ok(listed.tools.some((tool) => tool.name === "flowgraph_run"))
+  assert.ok(listed.tools.some((tool) => tool.name === "flowgraph_app_respond"))
+  const meta = { "flowgraph/workspace": project }
+  const result = await request("tools/call", { name: "flowgraph_list", arguments: {}, _meta: meta })
+  const value = JSON.parse(result.content[0].text)
+  assert.ok(value.workflows.some((workflow) => workflow.id === "sample"))
+  assert.ok(value.agents.some((agent) => agent.id === "developer"))
+  const missingContext = await request("tools/call", { name: "flowgraph_list", arguments: {} })
+  assert.equal(missingContext.isError, true)
+} finally {
+  child.kill("SIGTERM")
+  await new Promise((resolve) => child.once("exit", resolve))
+}
+`)
+  run(node, [copilotMcpSmoke, path.join(installedDir, "dist", "flowgraph-mcp.js"), copilotProject], { cwd: project, timeout: 30_000 })
+
+  const emptyHome = path.join(staging, "copilot-empty-home")
+  mkdirSync(emptyHome, { recursive: true })
+  const unauthenticated = runExpectedFailure(
+    node,
+    [bin, "--project", copilotProject, "--harness", "copilot", "--json", "run", "sample", "pack sign-in check"],
+    {
+      cwd: project,
+      timeout: 60_000,
+      env: {
+        HOME: emptyHome,
+        COPILOT_HOME: path.join(emptyHome, "copilot"),
+        GH_CONFIG_DIR: path.join(emptyHome, "gh"),
+        XDG_CONFIG_HOME: path.join(emptyHome, "config"),
+      },
+      unset: ["COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"],
+    },
+  )
+  assert.equal(unauthenticated.status, 1, "an unauthenticated Copilot run must fail instead of running")
+  const signInOutput = `${unauthenticated.stdout}\n${unauthenticated.stderr}`
+  assert.match(signInOutput, /GitHub Copilot is not authenticated/u)
+  assert.match(signInOutput, /Sign in with the existing Copilot CLI or GitHub CLI/u)
+  assert.match(signInOutput, /session_create_failed/u)
 
   const workflowProject = path.join(project, "workflow-project")
   mkdirSync(path.join(workflowProject, ".flowgraph"), { recursive: true })

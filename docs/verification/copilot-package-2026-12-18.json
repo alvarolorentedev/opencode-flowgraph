@@ -1,0 +1,51 @@
+{
+  "date": "2026-12-18",
+  "scope": "Copilot Alpha package verification for issue #32",
+  "status": "partial",
+  "environment": {
+    "node": "v25.4.0",
+    "bun": "1.4.5",
+    "os": "darwin arm64",
+    "package": "@alvarolorentedev/opencode-flowgraph@2.0.1 source checkout",
+    "installer": "npm from packed tarball"
+  },
+  "passed": [
+    {
+      "command": "bun run check",
+      "result": "typecheck passed; 66 test files and 642 tests passed, 17 skipped opt-in tests"
+    },
+    {
+      "command": "bun run build",
+      "result": "portable entries, harnesses, CLI, Codex MCP, Copilot MCP, and GUI bundles built"
+    },
+    {
+      "command": "bun run verify:pack",
+      "result": "packed tarball installed with npm without OpenCode or Codex dependencies; portable imports, Copilot package MCP startup and host-workspace checks, Git-marketplace @next fallback, lazy Copilot SDK loading, missing-sign-in diagnostic, Codex MCP path, CLI, and workflow execution passed"
+    }
+  ],
+  "notRun": [
+    {
+      "gate": "published @next fresh install, update, uninstall, and sign-in diagnostic against the registry",
+      "reason": "No release was published as part of this task; run `bun run verify:published -- --from <older-version> --to next` after the candidate exists."
+    },
+    {
+      "gate": "authenticated sequential/parallel/rework workflow, human gate, denial, cancel, and restart recovery through the installed published candidate",
+      "reason": "The published candidate is not available yet; existing source-checkout Copilot smoke tests are not evidence for a registry candidate."
+    },
+    {
+      "gate": "authenticated installed Copilot plugin MCP workflow in VS Code and Copilot CLI",
+      "reason": "Previously blocked by organization policy disallowing third-party MCP servers; not rerun or reported as passed."
+    },
+    {
+      "gate": "Linux CI and Windows package or host execution",
+      "reason": "CI will verify packed installation on Linux after merge; Windows remains untested."
+    }
+  ],
+  "notClaimed": [
+    "published candidate installability",
+    "authenticated Copilot execution from the published package",
+    "authenticated Copilot plugin MCP execution",
+    "Windows or Linux host support beyond package installation checks",
+    "promotion of @latest"
+  ]
+}

@@ -19,6 +19,7 @@
 <p align="center">
   <a href="#opencode"><strong>Install for OpenCode</strong></a> ·
   <a href="#codex"><strong>Install for Codex</strong></a> ·
+  <a href="#github-copilot-chat-and-cli"><strong>Install for Copilot</strong></a> ·
   <a href="https://github.com/alvarolorentedev/opencode-flowgraph/tree/main/examples">Explore workflows</a>
 </p>
 
@@ -184,9 +185,12 @@ In VS Code, add the same marketplace under **Chat: Open Customizations →
 Plugins → Configure Marketplaces**, then install **FlowGraph** from **FlowGraph
 Alpha**. Ask `Use FlowGraph to show the workflows and agents in this project.`
 `flowgraph_setup` creates the starter workflow and `.github/agents/*.agent.md`
-profiles without overwriting existing files. See
-[`docs/copilot.md`](docs/copilot.md) for supported versions, third-party MCP
-policy prerequisites, update, and uninstall.
+profiles without overwriting existing files. See the
+[five-minute onboarding guide](docs/copilot.md#five-minute-onboarding),
+[supported versions and prerequisites](docs/copilot.md#supported-versions-and-prerequisites),
+and [troubleshooting](docs/copilot.md#troubleshooting). Report onboarding
+friction or missing platform support in
+[GitHub issues](https://github.com/alvarolorentedev/opencode-flowgraph/issues).
 
 The standalone `flowgraph` CLI can also execute workflows with the official
 GitHub Copilot SDK and your existing Copilot sign-in:
@@ -203,7 +207,7 @@ unknown admission, report-before-idle crashes, lost connections, and uncertain
 cancellation block conservatively instead of duplicating work. See
 [`docs/adapters.md`](docs/adapters.md#github-copilot-sdk-adapter).
 
-OpenCode is the established integration. Codex is early access; the read-only conversation graph depends on Desktop support. GitHub Copilot plugin support requires third-party MCP servers to be allowed by organization policy. Check the [requirements and limitations](docs/reference.md#honest-limits) before use.
+OpenCode is the established integration. Codex is early access; the read-only conversation graph depends on Desktop support. GitHub Copilot plugin support requires third-party MCP servers to be allowed by organization policy; authenticated plugin MCP verification is recorded as blocked rather than passed. Check the [requirements and limitations](docs/reference.md#honest-limits) and [Copilot verification status](docs/copilot.md#verification-status) before use.
 
 ## From AI development to client delivery
 
