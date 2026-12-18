@@ -17,7 +17,7 @@ import {
   zeroUsage,
 } from "./results.js"
 import { RevisionConflictError, type WorkflowStore } from "../state/store.js"
-import type { ActiveStep, Blocker, Branch, FailureInfo, PermissionSummary, RunRecord, RunStatus, SessionAssociation, StepRecord, StepSummary } from "../state/types.js"
+import type { ActiveStep, Blocker, Branch, FailureInfo, InterruptionDiagnostic, PermissionSummary, RunRecord, RunStatus, SessionAssociation, StepRecord, StepSummary, StopIntent } from "../state/types.js"
 import {
   contextHash,
   contextScope,
@@ -38,6 +38,7 @@ const OBSERVATION_MS = 5_000
 const NATIVE_REQUEST_MS = 20_000
 export const STOP_RECONCILIATION_MS = 30_000
 const RETRY_DELAY_MS = 5_000
+const RECOVERY_BACKOFF_CAP_MS = 300_000
 const RUN_SCOPE_TITLE_MAX = 100
 
 /** Presentation-only grouping title; never exposes internal run or step IDs. */
@@ -101,6 +102,8 @@ export type RunnerDeps = {
   options?: Partial<RunnerOptions>
   instanceID?: string
   memory?: WorkflowMemory
+  /** Injectable jitter source for deterministic recovery backoff tests. */
+  random?: () => number
 }
 
 export class RunNotFoundError extends Error {
@@ -202,6 +205,21 @@ type OwnedRun = {
 
 type NativeObservation = Pick<ExecutionSnapshot, "usage" | "audit" | "turnAccounting">
 
+type RecoveryFacts = {
+  cause: InterruptionDiagnostic["cause"]
+  confidence: InterruptionDiagnostic["confidence"]
+  source: InterruptionDiagnostic["source"]
+  message?: string
+  nativeErrorType?: string
+  retryAfterMs?: number
+  permissions: InterruptionDiagnostic["permissions"]
+  cleanup: InterruptionDiagnostic["cleanup"]
+  replay: InterruptionDiagnostic["replay"]
+  automatic: boolean
+  nextAction: string
+  delay?: number
+}
+
 type Observation =
   | { type: "permissions"; permissions: PermissionSummary[] }
   | { type: "create" }
@@ -213,7 +231,25 @@ type Observation =
   | { type: "completed"; step: StepRecord & { result: NonNullable<StepRecord["result"]> } }
   | { type: "failed"; failure: FailureInfo; observation?: NativeObservation; retryAfterMs?: number }
   | { type: "timeout" }
+  | { type: "recovery"; blocker: Blocker; observation?: NativeObservation; recovery: RecoveryFacts }
   | { type: "blocked"; blocker: Blocker; observation?: NativeObservation }
+
+function replaySafety(snapshot: ExecutionSnapshot | undefined): InterruptionDiagnostic["replay"] {
+  const audit = snapshot?.audit
+  if (audit === undefined) return "unknown"
+  if (audit.mutatingToolCalls > 0 || audit.toolCalls.some((tool) => tool.mutating)) return "unsafe"
+  return "safe"
+}
+
+function cleanupState(snapshot: ExecutionSnapshot | undefined, replay: InterruptionDiagnostic["replay"]): InterruptionDiagnostic["cleanup"] {
+  const work = snapshot?.backgroundWork
+  if (work?.state === "pending") return work.cleanupConfirmed ? "confirmed" : "unconfirmed"
+  if (work?.state === "unknown") return "unknown"
+  if (work?.state === "none") return "confirmed"
+  // With a complete audit and no mutating calls, no background work could have
+  // been started through a tool. Without that evidence cleanup is unknown.
+  return replay === "safe" ? "confirmed" : "unknown"
+}
 
 const gate = new KeyedMutex()
 const sessionAdmission = new KeyedMutex()
@@ -234,8 +270,9 @@ function canAdmitStep(run: RunRecord): boolean {
 }
 
 function stepSummary(step: StepRecord): StepSummary {
-  const { stepID, seq, nodeID, workflowID, callPath, status, sessionID, startedAt, completedAt, result } = step
-  return { stepID, seq, nodeID, workflowID, callPath, status, sessionID, startedAt, completedAt, ...(result && { outcome: result.outcome }) }
+  const { stepID, seq, nodeID, workflowID, callPath, status, sessionID, startedAt, completedAt, result, interruption } = step
+  return { stepID, seq, nodeID, workflowID, callPath, status, sessionID, startedAt, completedAt,
+    ...(result && { outcome: result.outcome }), ...(interruption && { interruption }) }
 }
 
 function recordStep(run: RunRecord, step: StepRecord): void {
@@ -339,6 +376,7 @@ export class WorkflowRunner {
   private readonly invocations: InvocationRegistry
   private readonly memory: WorkflowMemory | undefined
   private readonly now: () => number
+  private readonly random: () => number
   private readonly options: RunnerOptions
   private readonly shutdownSignal = new AbortController()
   private readonly deferredRecovery = new Set<string>()
@@ -353,6 +391,7 @@ export class WorkflowRunner {
     this.invocations = deps.invocations
     this.memory = deps.memory
     this.now = deps.now ?? Date.now
+    this.random = deps.random ?? Math.random
     this.options = {
       pollIntervalMs: deps.options?.pollIntervalMs ?? 1_000,
       recoveryGraceMs: deps.options?.recoveryGraceMs ?? 5_000,
@@ -1143,54 +1182,160 @@ export class WorkflowRunner {
     if (extension > 0) run.recoveryExtensionMs = extension
   }
 
+  private recoveryFacts(
+    run: RunRecord,
+    active: ActiveStep,
+    snapshot: ExecutionSnapshot | undefined,
+    permissions: InterruptionDiagnostic["permissions"],
+    input: {
+      cause: InterruptionDiagnostic["cause"]
+      confidence: InterruptionDiagnostic["confidence"]
+      source: InterruptionDiagnostic["source"]
+      message?: string
+      nativeErrorType?: string
+      retryAfterMs?: number
+    },
+  ): RecoveryFacts {
+    const replay = replaySafety(snapshot)
+    const cleanup = cleanupState(snapshot, replay)
+    const userStop = active.stopIntent === "user_cancel" || active.stopIntent === "user_pause" ||
+      run.cancel !== null || run.pause !== null || run.status === "pausing" || run.status === "paused"
+    const retryableCause = input.cause === "engine_timeout" || input.cause === "transient_provider_failure"
+    const automatic = retryableCause && replay === "safe" && cleanup === "confirmed" && permissions === "none" &&
+      retryBudgetAvailable(run) && !userStop && !active.retryAuthorized && run.status !== "cancelled" &&
+      checkRunDeadline(run, this.now()) === undefined
+    const backoff = Math.min(RECOVERY_BACKOFF_CAP_MS, RETRY_DELAY_MS * 2 ** Math.min(run.recovery.attempts, 6))
+    const delay = Math.ceil(Math.max(backoff * (0.8 + this.random() * 0.4), input.retryAfterMs ?? 0))
+    let nextAction: string
+    if (automatic) nextAction = `Retry this node automatically (attempt ${run.recovery.attempts + 1} of ${run.workflowSnapshot.limits.max_recovery_attempts}).`
+    else if (userStop) nextAction = "Explicit resume is required; this stop is never retried automatically."
+    else if (!retryBudgetAvailable(run)) nextAction = "Recovery budget exhausted; confirm a retry or increase max_recovery_attempts."
+    else if (permissions !== "none") nextAction = "Resolve permission state before retrying this node."
+    else if (replay === "unsafe") nextAction = "Previous work may have external side effects; confirm a retry manually."
+    else if (replay !== "safe") nextAction = "Replay safety could not be verified; confirm a retry manually."
+    else if (cleanup !== "confirmed") nextAction = "Confirm native execution and background cleanup before retrying this node."
+    else nextAction = "The interruption was not proven transient; confirm a retry manually."
+    return {
+      cause: input.cause, confidence: input.confidence, source: input.source,
+      ...(input.message === undefined ? {} : { message: input.message }),
+      ...(input.nativeErrorType === undefined ? {} : { nativeErrorType: input.nativeErrorType }),
+      ...(input.retryAfterMs === undefined ? {} : { retryAfterMs: input.retryAfterMs }),
+      permissions, cleanup, replay, automatic, nextAction, delay,
+    }
+  }
+
+  private interruptionDiagnostic(
+    run: RunRecord,
+    active: ActiveStep,
+    facts: RecoveryFacts,
+    recovery: Pick<InterruptionDiagnostic["recovery"], "mode" | "status" | "attempts" | "nextRetryAt" | "nextAction">,
+  ): InterruptionDiagnostic {
+    const stop = active.stopRequestedAt === undefined && active.stopIntent === undefined
+      ? undefined
+      : {
+          ...(active.stopIntent === undefined ? {} : { intent: active.stopIntent }),
+          ...(active.stopRequestedAt === undefined ? {} : { requestedAt: active.stopRequestedAt }),
+        }
+    return {
+      cause: facts.cause, confidence: facts.confidence, source: facts.source,
+      ...(facts.message === undefined ? {} : { message: facts.message }),
+      ...(facts.nativeErrorType === undefined ? {} : { nativeErrorType: facts.nativeErrorType }),
+      ...(facts.retryAfterMs === undefined ? {} : { retryAfterMs: facts.retryAfterMs }),
+      detectedAt: this.now(),
+      ...(active.promptedAt === undefined ? {} : { durationMs: Math.max(0, this.now() - active.startedAt) }),
+      sessionID: active.sessionID, submission: active.promptMessageID,
+      ...(stop === undefined ? {} : { stop }),
+      permissions: facts.permissions, cleanup: facts.cleanup, replay: facts.replay,
+      recovery: {
+        ...recovery,
+        attempts: recovery.attempts,
+        maxAttempts: run.workflowSnapshot.limits.max_recovery_attempts,
+        ...(recovery.nextRetryAt === undefined ? {} : { nextRetryAt: recovery.nextRetryAt }),
+        nextAction: recovery.nextAction.slice(0, 500),
+      },
+    }
+  }
+
   private async queueRetry(
     run: RunRecord,
     branch: Branch,
     message: string,
-    options: { preserveActive?: boolean; step?: StepRecord; delay?: number } = {},
+    options: { preserveActive?: boolean; step?: StepRecord; delay?: number; automatic?: boolean; consumeAttempt?: boolean } = {},
   ): Promise<RunRecord> {
     const now = this.now()
-    const retry = run.status !== "pausing" && retryBudgetAvailable(run)
+    const retry = (options.automatic ?? true) && run.status !== "pausing" && retryBudgetAvailable(run)
     const active = run.execution!.branches.find((current) => current.id === branch.id)!.active
     const unusedSession = !retry && options.preserveActive && active?.phase === "ready" && active.resultAttempts === 0
     let saved = options.step
+    const delay = options.delay ?? RETRY_DELAY_MS
+    if (saved?.interruption !== undefined) {
+      const attempts = run.recovery.attempts + (retry && options.consumeAttempt === true ? 1 : 0)
+      saved = {
+        ...saved,
+        interruption: {
+          ...saved.interruption,
+          recovery: {
+            mode: retry ? "automatic" : "manual",
+            status: retry ? "scheduled" : "blocked",
+            attempts,
+            maxAttempts: run.workflowSnapshot.limits.max_recovery_attempts,
+            ...(retry ? { nextRetryAt: now + delay } : {}),
+            nextAction: retry
+              ? `Retry this node automatically (attempt ${attempts} of ${run.workflowSnapshot.limits.max_recovery_attempts}).`
+              : saved.interruption.recovery.nextAction,
+          },
+        },
+      }
+      await this.store.putStep(run.project.id, saved)
+    }
     if (unusedSession) {
       saved = { ...stepRecord(run, active), status: "abandoned", completedAt: now }
       await this.store.putStep(run.project.id, saved)
       this.invocations.unregister(active.sessionID, active.promptMessageID)
     }
     const accounting = saved ? await this.accountingForSteps(run, [saved]) : undefined
-    const delay = options.delay ?? RETRY_DELAY_MS
     return this.update(run, (draft) => {
       const current = draft.execution!.branches.find((item) => item.id === branch.id)!
       const stepID = saved?.stepID ?? current.active?.stepID
       if (!options.preserveActive || unusedSession) delete current.active
       delete current.permissions
       delete current.retryAt
+      delete current.retryConsumed
       if (saved) {
         recordStep(draft, saved)
         if (!unusedSession) current.previous = [...current.previous.slice(-2), saved.stepID]
       }
       if (accounting) { draft.usage = accounting.usage; draft.audit = accounting.audit }
+      if (retry && options.consumeAttempt === true) {
+        draft.recovery.attempts += 1
+        draft.recovery.lastAttemptAt = now
+        draft.recovery.reason = `retrying node "${branch.nodeID}" after interruption`
+      }
       current.blocker = { type: "recovery", nodeID: branch.nodeID, since: now,
         message: retry ? message.slice(0, 1000) : `${message.slice(0, 880)} Retry requires confirmation.`,
         ...(stepID === undefined ? {} : { stepID }) }
-      if (retry) current.retryAt = now + (Number.isFinite(delay) ? Math.ceil(delay) : RETRY_DELAY_MS)
+      if (retry) {
+        current.retryAt = now + (Number.isFinite(delay) ? Math.ceil(delay) : RETRY_DELAY_MS)
+        if (options.consumeAttempt === true) current.retryConsumed = true
+      }
       projectCheckpoint(draft, now)
     })
   }
 
   private async releaseRetry(run: RunRecord, branch: Branch): Promise<RunRecord> {
-    if (!retryBudgetAvailable(run)) {
+    if (branch.retryConsumed !== true && !retryBudgetAvailable(run)) {
       return this.queueRetry(run, branch, branch.blocker?.message ?? "The node needs another attempt.", { preserveActive: branch.active !== undefined })
     }
     const now = this.now()
     const updated = await this.update(run, (draft) => {
       const current = draft.execution!.branches.find((item) => item.id === branch.id)!
       delete current.retryAt
-      draft.recovery.attempts += 1
-      draft.recovery.lastAttemptAt = now
-      draft.recovery.reason = `retrying node "${branch.nodeID}"`
+      if (current.retryConsumed !== true) {
+        draft.recovery.attempts += 1
+        draft.recovery.lastAttemptAt = now
+        draft.recovery.reason = `retrying node "${branch.nodeID}"`
+      }
+      delete current.retryConsumed
       if (!current.active || (current.active.phase === "ready" && current.active.resultAttempts === 0)) {
         this.extendRetryBudget(draft, current, now)
         if (current.active) current.active.startedAt = now
@@ -1324,7 +1469,8 @@ export class WorkflowRunner {
           type: "blocked", blocker: branch.blocker, observation: snapshot,
         }
     }
-    if (active.stopRequestedAt !== undefined) return { type: "timeout" }
+    if (active.stopRequestedAt !== undefined &&
+        (active.stopIntent === undefined || active.stopIntent === "engine_timeout")) return { type: "timeout" }
 
     if (active.phase === "prepared" || active.phase === "session_created" || active.phase === "prompting" ||
         (active.phase === "ambiguous" && active.promptedAt === undefined)) {
@@ -1408,14 +1554,71 @@ export class WorkflowRunner {
           nodeID, stepID,
         } }
       }
-      case "failed":
-        return { type: "failed", observation: snapshot, failure: {
+      case "failed": {
+        const retryable = snapshot.error?.retryAfterMs !== undefined || snapshot.interruption?.retryable === true
+        if (!retryable) return { type: "failed", observation: snapshot, failure: {
           code: "native_failure", message: errorMessage(snapshot.error?.message, "native agent execution failed"),
           nodeID, stepID, nativeErrorType: snapshot.error?.type,
         }, ...(snapshot.error?.retryAfterMs === undefined ? {} : { retryAfterMs: snapshot.error.retryAfterMs }) }
+        const facts = this.recoveryFacts(run, active, snapshot, permissions.state, {
+          cause: "transient_provider_failure", confidence: "confirmed", source: "adapter",
+          message: errorMessage(snapshot.error?.message ?? snapshot.interruption?.message, "transient provider failure"),
+          ...(snapshot.error?.type === undefined && snapshot.interruption?.type === undefined ? {} :
+            { nativeErrorType: snapshot.error?.type ?? snapshot.interruption?.type }),
+          ...(snapshot.error?.retryAfterMs === undefined && snapshot.interruption?.retryAfterMs === undefined ? {} :
+            { retryAfterMs: snapshot.error?.retryAfterMs ?? snapshot.interruption?.retryAfterMs }),
+        })
+        return {
+          type: "recovery",
+          blocker: { type: "recovery", message: facts.automatic ? `node "${nodeID}" failed transiently; automatic retry is scheduled` :
+            `node "${nodeID}" failed transiently and requires manual recovery`, since: this.now(), nodeID, stepID },
+          observation: snapshot, recovery: facts,
+        }
+      }
       case "interrupted":
-      case "cancelled":
-        return blocked("node_interrupted", `node "${nodeID}" was interrupted; resume with explicit confirmation to retry it`, snapshot)
+      case "cancelled": {
+        const report = await this.canonicalReport(run, stepID, sessionID)
+        if (report !== undefined) {
+          return { type: "completed", step: completedStepRecord(run, active, snapshot, report.result, this.now()) }
+        }
+        const native = snapshot.interruption
+        const stop = active.stopIntent
+        const cause: InterruptionDiagnostic["cause"] =
+          stop === "user_cancel" || run.status === "cancelled" ? "user_cancel" :
+          stop === "user_pause" || run.status === "pausing" ? "user_pause" :
+          stop === "engine_timeout" ? "engine_timeout" :
+          native?.retryable === true ? "transient_provider_failure" :
+          native?.cause === "provider_failure" ? "provider_failure" :
+          stop === "shutdown" ? "host_restart" :
+          snapshot.state === "cancelled" && stop === undefined ? "user_cancel" :
+          native === undefined || native.cause === "unknown" ? "unknown" : "unexpected_interruption"
+        const confidence: InterruptionDiagnostic["confidence"] =
+          cause === "engine_timeout" || cause === "user_cancel" || cause === "user_pause" ? "confirmed" :
+          cause === "unknown" ? "unknown" : native === undefined ? "inferred" : "confirmed"
+        const source: InterruptionDiagnostic["source"] = cause === "engine_timeout" || stop !== undefined ? "engine" : "adapter"
+        const facts = this.recoveryFacts(run, active, snapshot, permissions.state, {
+          cause, confidence, source,
+          message: errorMessage(native?.message ?? snapshot.error?.message, `node "${nodeID}" was interrupted`),
+          ...(native?.type === undefined && snapshot.error?.type === undefined ? {} :
+            { nativeErrorType: native?.type ?? snapshot.error?.type }),
+          ...(native?.retryAfterMs === undefined && snapshot.error?.retryAfterMs === undefined ? {} :
+            { retryAfterMs: native?.retryAfterMs ?? snapshot.error?.retryAfterMs }),
+        })
+        const manualMessage = cause === "engine_timeout"
+          ? `node "${nodeID}" exceeded its timeout and was interrupted; resume with explicit confirmation to retry it`
+          : `node "${nodeID}" was interrupted; resume with explicit confirmation to retry it`
+        return {
+          type: "recovery",
+          blocker: {
+            type: facts.automatic ? "recovery" : cause === "transient_provider_failure" ? "recovery" : "node_interrupted",
+            message: facts.automatic
+              ? `node "${nodeID}" was interrupted; automatic retry is scheduled`
+              : `${manualMessage} ${facts.nextAction}`.slice(0, 1_000),
+            since: this.now(), nodeID, stepID,
+          },
+          observation: snapshot, recovery: facts,
+        }
+      }
       default:
         return blocked("ambiguous_node", `node "${nodeID}" is idle without a terminal outcome`, snapshot)
     }
@@ -1526,11 +1729,6 @@ export class WorkflowRunner {
           }
           await this.store.putStep(projectID, step)
           this.invocations.unregister(active.sessionID, active.promptMessageID)
-          const delay = observation.retryAfterMs
-          if (delay !== undefined && observation.failure.code === "native_failure") {
-            await this.queueRetry(run, branch, observation.failure.message, { step, delay: Math.max(delay, RETRY_DELAY_MS) })
-            return false
-          }
         }
         await this.fail(run, observation.failure)
         return false
@@ -1538,13 +1736,19 @@ export class WorkflowRunner {
       case "timeout": {
         let snapshot = await this.inspect(active)
         if (!this.stopConfirmed(active, snapshot) && active.stopRequestedAt === undefined) {
-          run = await updateBranch((draft) => { draft.active!.stopRequestedAt = this.now() })
+          run = await updateBranch((draft) => {
+            draft.active!.stopRequestedAt = this.now()
+            draft.active!.stopIntent = "engine_timeout"
+          })
           void this.interrupt(active.sessionID).catch(() => undefined)
           return false
         }
         if (!this.stopConfirmed(active, snapshot) && this.now() - (active.stopRequestedAt ?? this.now()) < STOP_RECONCILIATION_MS) {
           return this.applyObservation(run, branch, active, { type: "blocked", blocker: {
-            type: "ambiguous_node", message: `node "${active.nodeID}" exceeded its timeout; native execution could not be confirmed stopped yet`,
+            type: "ambiguous_node",
+            message: snapshot === undefined
+              ? `node "${active.nodeID}" exceeded its timeout and could not be inspected to confirm it stopped yet`
+              : `node "${active.nodeID}" exceeded its timeout; native execution could not be confirmed stopped yet`,
             since: this.now(), nodeID: active.nodeID, stepID: active.stepID,
           }, ...(snapshot === undefined ? {} : { observation: snapshot }) })
         }
@@ -1570,6 +1774,25 @@ export class WorkflowRunner {
           })
         }
         if (snapshot?.state === "failed") {
+          const retryable = snapshot.error?.retryAfterMs !== undefined || snapshot.interruption?.retryable === true
+          if (retryable) {
+            const permissions = await this.permissions(active.sessionID)
+            const facts = this.recoveryFacts(run, active, snapshot, permissions.state, {
+              cause: "transient_provider_failure", confidence: "confirmed", source: "adapter",
+              message: errorMessage(snapshot.error?.message ?? snapshot.interruption?.message, "transient provider failure"),
+              ...(snapshot.error?.type === undefined && snapshot.interruption?.type === undefined ? {} :
+                { nativeErrorType: snapshot.error?.type ?? snapshot.interruption?.type }),
+              ...(snapshot.error?.retryAfterMs === undefined && snapshot.interruption?.retryAfterMs === undefined ? {} :
+                { retryAfterMs: snapshot.error?.retryAfterMs ?? snapshot.interruption?.retryAfterMs }),
+            })
+            return this.applyObservation(run, branch, active, {
+              type: "recovery",
+              blocker: { type: facts.automatic ? "recovery" : "recovery",
+                message: `node "${active.nodeID}" failed transiently around its timeout`,
+                since: this.now(), nodeID: active.nodeID, stepID: active.stepID },
+              observation: snapshot, recovery: facts,
+            })
+          }
           return this.applyObservation(run, branch, active, { type: "failed", observation: snapshot, failure: {
             code: "native_failure", message: errorMessage(snapshot.error?.message, "native agent execution failed"),
             nodeID: active.nodeID, stepID: active.stepID, nativeErrorType: snapshot.error?.type,
@@ -1600,13 +1823,74 @@ export class WorkflowRunner {
           })
           return false
         }
-        return this.applyObservation(run, branch, active, { type: "blocked", blocker: {
-          type: stopped ? "node_interrupted" : "ambiguous_node",
-          message: stopped
-            ? `node "${active.nodeID}" exceeded its timeout and was interrupted; resume with explicit confirmation to retry it`
-            : `node "${active.nodeID}" exceeded its timeout but native execution could not be confirmed stopped`,
+        if (!stopped) {
+          return this.applyObservation(run, branch, active, { type: "blocked", blocker: {
+            type: "ambiguous_node",
+            message: snapshot === undefined
+              ? `node "${active.nodeID}" exceeded its timeout and could not be inspected to confirm it stopped`
+              : `node "${active.nodeID}" exceeded its timeout but native execution could not be confirmed stopped`,
+            since: this.now(), nodeID: active.nodeID, stepID: active.stepID,
+          }, ...(snapshot === undefined ? {} : { observation: snapshot }) })
+        }
+        const permissions = await this.permissions(active.sessionID)
+        const facts = this.recoveryFacts(run, active, snapshot, permissions.state, {
+          cause: "engine_timeout", confidence: "confirmed", source: "engine",
+          message: `node "${active.nodeID}" exceeded its node timeout`,
+        })
+        return this.applyObservation(run, branch, active, { type: "recovery", blocker: {
+          type: facts.automatic ? "recovery" : "node_interrupted",
+          message: facts.automatic
+            ? `node "${active.nodeID}" exceeded its timeout and is scheduled for automatic recovery`
+            : `node "${active.nodeID}" exceeded its timeout and was interrupted; resume with explicit confirmation to retry it`,
           since: this.now(), nodeID: active.nodeID, stepID: active.stepID,
-        }, ...(snapshot === undefined ? {} : { observation: snapshot }) })
+        }, observation: snapshot, recovery: facts })
+      }
+      case "recovery": {
+        const facts = observation.recovery
+        const now = this.now()
+        const ok = facts.automatic
+        const recovery = ok
+          ? { mode: "automatic" as const, status: "scheduled" as const, attempts: run.recovery.attempts + 1,
+              nextRetryAt: now + (facts.delay ?? RETRY_DELAY_MS), nextAction: facts.nextAction }
+          : { mode: "manual" as const, status: "blocked" as const, attempts: run.recovery.attempts, nextAction: facts.nextAction }
+        const diagnostic = this.interruptionDiagnostic(run, active, facts, recovery)
+        const failed = facts.cause === "transient_provider_failure" || facts.cause === "provider_failure"
+        const step: StepRecord = {
+          ...stepRecord(run, active, observation.observation, await this.store.getStep(projectID, run.runID, active.stepID)),
+          status: failed ? "failed" : "interrupted",
+          ...(failed ? { error: {
+            code: "native_failure",
+            message: facts.message ?? "native agent execution failed",
+            nodeID: active.nodeID, stepID: active.stepID,
+            ...(facts.nativeErrorType === undefined ? {} : { nativeErrorType: facts.nativeErrorType }),
+          } } : {}),
+          interruption: diagnostic,
+          completedAt: now,
+        }
+        this.invocations.unregister(active.sessionID, active.promptMessageID)
+        if (ok) {
+          await this.queueRetry(run, branch, `node "${active.nodeID}" will retry automatically: ${facts.message ?? "transient interruption"}`, {
+            step, delay: facts.delay, consumeAttempt: true,
+          })
+          return false
+        }
+        if (run.status === "pausing") {
+          await this.queueRetry(run, branch, `node "${active.nodeID}" was interrupted while pausing: ${facts.message ?? "pause drain"}`, { step })
+          return false
+        }
+        await this.store.putStep(projectID, step)
+        const accounting = await this.accountingForSteps(run, [step])
+        await this.update(run, (draft) => {
+          const current = draft.execution!.branches.find((item) => item.id === branch.id)!
+          if (current.active) current.active.phase = "ambiguous"
+          current.blocker = observation.blocker
+          delete current.permissions
+          draft.usage = accounting.usage
+          draft.audit = accounting.audit
+          recordStep(draft, step)
+          projectCheckpoint(draft, now)
+        })
+        return false
       }
       case "blocked": {
         const existing = await this.store.getStep(projectID, run.runID, active.stepID)
@@ -1723,9 +2007,11 @@ export class WorkflowRunner {
     return this.cleanup(failed)
   }
 
-  private async cleanup(run: RunRecord): Promise<RunRecord> {
-    const active = activeSteps(run)
+  private async cleanup(run: RunRecord, intent?: StopIntent): Promise<RunRecord> {
+    let active = activeSteps(run)
     if (active.length === 0 && !run.execution?.branches.length) return run
+    const stopIntent: StopIntent = intent ?? (run.status === "cancelled" ? "user_cancel" :
+      run.status === "pausing" || run.status === "paused" ? "user_pause" : "recovery")
     const reuseWaiting = new Set<string>()
     await Promise.all(active.map(async (step) => {
       if (await this.isReuseWait(run, step)) reuseWaiting.add(step.stepID)
@@ -1734,11 +2020,17 @@ export class WorkflowRunner {
     // run: never inspect or interrupt it from this run's cleanup.
     const request = new Set(active.filter((step) => !reuseWaiting.has(step.stepID) && step.stopRequestedAt === undefined)
       .map((step) => step.stepID))
-    if (request.size > 0) run = await this.update(run, (draft) => {
-      for (const step of activeSteps(draft)) {
-        if (request.has(step.stepID)) step.stopRequestedAt = this.now()
-      }
-    })
+    if (request.size > 0) {
+      run = await this.update(run, (draft) => {
+        for (const step of activeSteps(draft)) {
+          if (request.has(step.stepID)) {
+            step.stopRequestedAt = this.now()
+            step.stopIntent ??= stopIntent
+          }
+        }
+      })
+      active = activeSteps(run)
+    }
     const stopped = await Promise.all(active.map(async (step) => {
       if (reuseWaiting.has(step.stepID)) return { accepted: false, observation: undefined, confirmed: true }
       const before = await this.inspect(step)
@@ -1838,6 +2130,35 @@ export class WorkflowRunner {
           status: failure === undefined ? "interrupted" : "failed",
           ...(failure === undefined ? {} : { error: failure }),
           completedAt: this.now(),
+        }
+      }
+      if (!reuseWaiting.has(step.stepID) && record.status !== "completed" &&
+          record.status !== "abandoned" && record.interruption === undefined) {
+        const intent = step.stopIntent ?? stopIntent
+        const cause: InterruptionDiagnostic["cause"] =
+          intent === "user_cancel" ? "user_cancel" :
+          intent === "user_pause" ? "user_pause" :
+          intent === "engine_timeout" ? "engine_timeout" :
+          intent === "shutdown" ? "host_restart" :
+          observation?.interruption?.retryable === true ? "transient_provider_failure" :
+          observation?.interruption?.cause === "provider_failure" ? "provider_failure" :
+          observation === undefined ? "unknown" :
+          observation.state === "failed" ? "provider_failure" : "unexpected_interruption"
+        const pending = run.execution!.branches.find((branch) => branch.active?.stepID === step.stepID)?.permissions
+        const permissions = pending !== undefined && pending.length > 0 ? "pending" as const : "unknown" as const
+        const facts = this.recoveryFacts(run, step, observation, permissions, {
+          cause, confidence: cause === "unknown" ? "unknown" : "confirmed",
+          source: intent === stopIntent ? "engine" : "adapter",
+          message: blocker?.message ?? failure?.message ?? `node "${step.nodeID}" was interrupted`,
+        })
+        record = {
+          ...record,
+          interruption: this.interruptionDiagnostic(run, step, facts, {
+            mode: "none", status: "blocked", attempts: run.recovery.attempts,
+            nextAction: !confirmed
+              ? "Confirm native execution and background cleanup before starting another run."
+              : "This run ended; start a new run or explicitly resume when allowed.",
+          }),
         }
       }
       const previousBlocker = run.execution!.branches.find((branch) => branch.active?.stepID === step.stepID)?.blocker
@@ -2012,7 +2333,10 @@ export class WorkflowRunner {
         branch.active!.stopRequestedAt === undefined && !runner.stopConfirmed(branch.active!, snapshot))
       if (requesting.length > 0) run = await runner.update(run, (draft) => {
         for (const branch of draft.execution!.branches) {
-          if (requesting.some((item) => item.branch.id === branch.id)) branch.active!.stopRequestedAt = runner.now()
+          if (requesting.some((item) => item.branch.id === branch.id)) {
+            branch.active!.stopRequestedAt = runner.now()
+            branch.active!.stopIntent = "recovery"
+          }
         }
       })
       const outcomes = []
@@ -2092,6 +2416,7 @@ export class WorkflowRunner {
             if (branch.active) {
               branch.active.phase = "prompted"
               delete branch.active.stopRequestedAt
+              delete branch.active.stopIntent
               delete branch.active.retryAuthorized
             }
             delete branch.blocker
@@ -2100,6 +2425,7 @@ export class WorkflowRunner {
           }
           if (reusing.some((candidate) => candidate.id === branch.id) && branch.active) {
             delete branch.active.stopRequestedAt
+            delete branch.active.stopIntent
             delete branch.active.retryAuthorized
             delete branch.blocker
             delete branch.permissions
@@ -2115,6 +2441,7 @@ export class WorkflowRunner {
             if (!branch.active || branch.active.phase === "ready") runner.extendRetryBudget(draft, branch, runner.now())
             delete branch.blocker
             delete branch.retryAt
+            delete branch.retryConsumed
           }
         }
         draft.usage = accounting.usage
@@ -2333,15 +2660,25 @@ export class WorkflowRunner {
       await gate.run(key, async () => {
         if (owners.get(key) !== owner) return
         owner.controller.abort()
-        const run = await this.store.getRun(owner.projectID, owner.runID)
+        let run = await this.store.getRun(owner.projectID, owner.runID)
         if (run) {
           const steps = activeSteps(run)
           const reuseWaiting = new Set<string>()
           await Promise.all(steps.map(async (step) => {
-            if (await this.isReuseWait(run, step)) reuseWaiting.add(step.stepID)
+            if (await this.isReuseWait(run!, step)) reuseWaiting.add(step.stepID)
           }))
-          await Promise.allSettled(steps.filter((step) => !reuseWaiting.has(step.stepID) && step.stopRequestedAt === undefined)
-            .map((step) => this.interrupt(step.sessionID)))
+          const request = steps.filter((step) => !reuseWaiting.has(step.stepID) && step.stopRequestedAt === undefined)
+          if (request.length > 0) {
+            run = await this.update(run, (draft) => {
+              for (const step of activeSteps(draft)) {
+                if (request.some((item) => item.stepID === step.stepID)) {
+                  step.stopRequestedAt = this.now()
+                  step.stopIntent ??= "shutdown"
+                }
+              }
+            })
+          }
+          await Promise.allSettled(request.map((step) => this.interrupt(step.sessionID)))
         }
       })
       await owner.promise

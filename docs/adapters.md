@@ -656,7 +656,7 @@ completion state cannot be proven.
 | Permission pending | `pendingPermissions` returns items | Block with `permission`; wait for the harness UI | Auto-approve |
 | Native terminal state unknown | `inspect` returns `unknown` or idle without an outcome | Block `ambiguous_node` after the recovery grace | Retry the node |
 | Native failure | `inspect` returns `failed` | Retry the affected checkpoint when the adapter identifies a temporary failure. Otherwise fail with `native_failure`. | Replay completed nodes |
-| Interrupted or cancelled | `inspect` returns `interrupted`/`cancelled` | Block `node_interrupted`; retry only with `confirmRetry` | Re-prompt automatically |
+| Interrupted or cancelled | `inspect` returns `interrupted`/`cancelled` with adapter-proven retryable interruption | Automatic retry only with proven inactive execution, clear permissions, confirmed cleanup, safe tool audit, budget and stop intent not user cancellation/pause; otherwise block `node_interrupted` for `confirmRetry` | Re-prompt automatically only when every proof is present |
 | Node timeout | The engine's node deadline expires while execution is active | Request interruption and keep observing. Confirmed stops retain the checkpoint for retry within the hard wall-clock limit. | Retry before termination is confirmed |
 | Missing admission after restart | `submissionState` returns `not_admitted` | Reuse the prepared session and exact submission when non-admission is proven. | Treat an empty transcript as proof of non-admission |
 

@@ -402,7 +402,8 @@ nodes:
     await runner.shutdown()
 
     const { service: next } = newService()
-    await next.pauseRun(started.runID, "pause-after-restart", active.revision)
+    const current = await store.getRun(project.id, started.runID)
+    await next.pauseRun(started.runID, "pause-after-restart", current!.revision)
     const paused = await waitForRun(store, project.id, started.runID, (run) => run.status === "paused")
     expect(paused.pause?.reason).toBe("user")
   })

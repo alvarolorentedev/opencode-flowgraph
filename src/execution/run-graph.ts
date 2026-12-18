@@ -81,6 +81,7 @@ export function buildRunGraph(
       routedBack,
       sessionIDs: Array.from(new Set(entries.map((step) => step.sessionID))),
       stepCount: entries.length,
+      ...(latest?.interruption === undefined ? {} : { interruption: latest.interruption }),
     }
   })
 

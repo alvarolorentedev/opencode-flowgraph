@@ -203,7 +203,18 @@ describe("direct OpenCode harness entrypoint", () => {
       time: { created: 1, updated: 7, idle: 7, busy: 6 },
       outcome: "interrupted",
     })
-    expect((await adapter.inspect("ses_live")).state).toBe("interrupted")
+    fixture.setMessages([
+      { id: "msg_1", type: "user", time: { created: 1 } },
+      {
+        id: "msg_idle", type: "idle", time: { created: 7 }, outcome: "interrupted",
+        error: { type: "ProviderRateLimit", message: "rate limited", status: 429, retryAfterMs: 9_000 },
+      },
+    ])
+    expect(await adapter.inspect("ses_live")).toMatchObject({
+      state: "interrupted",
+      error: { message: "rate limited", type: "ProviderRateLimit", retryAfterMs: 9_000 },
+      interruption: { cause: "transient_provider_failure", retryable: true, type: "ProviderRateLimit", retryAfterMs: 9_000 },
+    })
 
     await expect(adapter.recoverSession({
       ref: "ses_live",

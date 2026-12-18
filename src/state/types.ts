@@ -49,6 +49,59 @@ export const BlockerSchema = z
   .strict()
 export type Blocker = z.infer<typeof BlockerSchema>
 
+export const StopIntentSchema = z.enum(["user_cancel", "user_pause", "engine_timeout", "recovery", "shutdown"])
+export type StopIntent = z.infer<typeof StopIntentSchema>
+
+/**
+ * Bounded, redacted evidence for an interrupted execution. Core owns the policy
+ * fields; adapters only provide native facts through ExecutionSnapshot.
+ */
+export const InterruptionDiagnosticSchema = z
+  .object({
+    cause: z.enum([
+      "user_cancel",
+      "user_pause",
+      "engine_timeout",
+      "transient_provider_failure",
+      "provider_failure",
+      "unexpected_interruption",
+      "host_restart",
+      "unknown",
+    ]),
+    confidence: z.enum(["confirmed", "inferred", "unknown"]),
+    source: z.enum(["engine", "adapter"]),
+    message: z.string().max(1_000).optional(),
+    nativeErrorType: z.string().max(120).optional(),
+    retryAfterMs: z.number().int().nonnegative().optional(),
+    detectedAt: z.number().int().nonnegative(),
+    durationMs: z.number().int().nonnegative().optional(),
+    sessionID: z.string().max(128).optional(),
+    submission: z.string().max(128).optional(),
+    stop: z
+      .object({
+        intent: StopIntentSchema.optional(),
+        requestedAt: z.number().int().nonnegative().optional(),
+        accepted: z.boolean().optional(),
+      })
+      .strict()
+      .optional(),
+    permissions: z.enum(["none", "pending", "unknown"]),
+    cleanup: z.enum(["none", "confirmed", "unconfirmed", "unknown"]),
+    replay: z.enum(["safe", "unsafe", "unknown"]),
+    recovery: z
+      .object({
+        mode: z.enum(["automatic", "manual", "none"]),
+        status: z.enum(["scheduled", "blocked", "completed"]),
+        attempts: z.number().int().nonnegative(),
+        maxAttempts: z.number().int().nonnegative(),
+        nextRetryAt: z.number().int().nonnegative().optional(),
+        nextAction: z.string().max(500),
+      })
+      .strict(),
+  })
+  .strict()
+export type InterruptionDiagnostic = z.infer<typeof InterruptionDiagnosticSchema>
+
 export const ReviewGateSchema = z
   .object({
     gateID: z.string().min(1).max(64),
@@ -150,6 +203,7 @@ export const StepSummarySchema = z
     sessionID: z.string().min(1).max(128),
     startedAt: z.number().int().nonnegative(),
     completedAt: z.number().int().nonnegative().optional(),
+    interruption: InterruptionDiagnosticSchema.optional(),
   })
   .strict()
 export type StepSummary = z.infer<typeof StepSummarySchema>
@@ -169,6 +223,7 @@ export const ActiveStepSchema = z
     promptedAt: z.number().int().nonnegative().optional(),
     submittingAt: z.number().int().nonnegative().optional(),
     stopRequestedAt: z.number().int().nonnegative().optional(),
+    stopIntent: StopIntentSchema.optional(),
     retryAuthorized: z.literal(true).optional(),
     permissionWaitMs: z.number().int().nonnegative().optional(),
     resultAttempts: z.number().int().nonnegative().default(0),
@@ -221,6 +276,8 @@ const BranchSchema = z.object({
   blocker: BlockerSchema.optional(),
   permissions: z.array(PermissionSummarySchema).max(50).optional(),
     retryAt: z.number().int().nonnegative().optional(),
+    /** True when the scheduled recovery already consumed its durable attempt budget. */
+    retryConsumed: z.literal(true).optional(),
 }).strict()
 export type Branch = z.infer<typeof BranchSchema>
 
@@ -344,6 +401,7 @@ export const StepRecordSchema = z
     /** Per-native-turn accounting for transports such as same-thread result correction. */
     turnAccounting: z.array(TurnAccountingSchema).max(8).optional(),
     error: FailureInfoSchema.optional(),
+    interruption: InterruptionDiagnosticSchema.optional(),
     startedAt: z.number().int().nonnegative(),
     completedAt: z.number().int().nonnegative().optional(),
   })

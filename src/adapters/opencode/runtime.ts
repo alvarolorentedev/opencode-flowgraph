@@ -580,7 +580,8 @@ export class OpenCodeAdapter implements HarnessAdapter {
     }
     if (running) return snapshot
 
-    const error = session.outcome === "failed" ? latestIdle(normalized)?.error : undefined
+    const error = session.outcome === "failed" || session.outcome === "interrupted" ? latestIdle(normalized)?.error : undefined
+    const retryable = [408, 429, 500, 502, 503, 504].includes(error?.status ?? 0) || error?.retryAfterMs !== undefined
     const summary = assistantSummary(normalized)
     return {
       ...snapshot,
@@ -588,9 +589,15 @@ export class OpenCodeAdapter implements HarnessAdapter {
       ...(summary === undefined ? {} : { summary }),
       ...(error === undefined ? {} : { error: {
         message: error.message, type: error.type,
-        ...([408, 429, 500, 502, 503, 504].includes(error.status ?? 0)
-          ? { retryAfterMs: Math.max(0, error.retryAfterMs ?? 5_000) } : {}),
+        ...(retryable ? { retryAfterMs: Math.max(0, error.retryAfterMs ?? 5_000) } : {}),
       } }),
+      ...(session.outcome === "interrupted" ? { interruption: {
+        cause: retryable ? "transient_provider_failure" as const : "interrupted" as const,
+        retryable,
+        message: error?.message ?? "native session was interrupted",
+        ...(error === undefined ? {} : { type: error.type }),
+        ...(retryable ? { retryAfterMs: Math.max(0, error?.retryAfterMs ?? 5_000) } : {}),
+      } } : {}),
     }
   }
 

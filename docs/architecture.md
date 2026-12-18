@@ -377,7 +377,8 @@ from the active one is inconsistent evidence: it raises `invalid_state` (never
 Portable recovery remains conservative:
 - A succeeded node without a report can use the remaining corrections when the harness supports them.
 - Unknown admission, permission, and terminal state retain the same invocation for bounded observation.
-- Node timeout requests interruption and verifies termination. Confirmed interruptions preserve a checkpoint for retry. A verified retry can receive one extension of the workflow execution budget, within the seven-day wall-clock limit.
+- Node timeout persists engine stop intent before interruption and verifies termination. Confirmed safe interruptions preserve a checkpoint for automatic or explicit retry; unsafe mutation/replay evidence, unknown permissions or cleanup, user stop, and exhausted budgets remain blockers. A verified retry can receive one extension of the workflow execution budget, within the seven-day wall-clock limit.
+- Interruption diagnostics are bounded optional step fields exposed through run and graph APIs: cause/confidence/source, stop intent, permissions, cleanup, replay safety, attempts, next retry and next action. Native errors are preserved for interrupted and cancelled observations too; prompts and transcripts are never copied.
 - `resume` refuses when permission state cannot be confirmed unless the user explicitly confirms a retry; confirmed retry cancels and verifies the affected execution stopped before abandoning it.
 - A foreign harness’s run is read-only and cannot be resumed or controlled.
 - A user pause drains admitted steps without spending recovery attempts. Confirmed interrupted work retains a recovery checkpoint after the drain.

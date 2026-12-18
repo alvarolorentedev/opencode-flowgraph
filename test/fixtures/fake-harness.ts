@@ -23,6 +23,7 @@ export type Behavior = {
   turnAccounting?: TurnAccounting[]
   backgroundWork?: BackgroundWorkObservation
   backgroundWorkOnCancel?: BackgroundWorkObservation
+  interruption?: ExecutionSnapshot["interruption"]
   completeOnCancel?: NodeResult
   /** Finish the session without a terminal outcome. */
   unknownTerminal?: boolean
@@ -344,6 +345,7 @@ export class FakeHarness implements HarnessAdapter {
       usage: this.options.usage ?? session.behavior?.usage ?? { ...zeroUsage(), costUSD: 0.01, input: 10, output: 5 },
       audit: session.behavior?.audit ?? { toolCalls: [], mutatingToolCalls: 0 },
       ...(session.behavior?.turnAccounting === undefined ? {} : { turnAccounting: session.behavior.turnAccounting }),
+      ...(session.behavior?.interruption === undefined ? {} : { interruption: session.behavior.interruption }),
       ...((session.cancelBackgroundWork ?? session.behavior?.backgroundWork) === undefined
         ? {}
         : { backgroundWork: session.cancelBackgroundWork ?? session.behavior?.backgroundWork }),

@@ -35,6 +35,17 @@ export type ExecutionSnapshot = {
   /** Terminal assistant text observed for direct native use; never parsed by the workflow engine. */
   summary?: string
   error?: { message: string; type?: string; retryAfterMs?: number }
+  /**
+   * Adapter-proven interruption facts. Absence or retryable=false never permits
+   * automatic replay; the engine keeps the existing manual recovery path.
+   */
+  interruption?: {
+    cause: "transient_provider_failure" | "provider_failure" | "cancelled" | "interrupted" | "unknown"
+    retryable: boolean
+    message?: string
+    type?: string
+    retryAfterMs?: number
+  }
 }
 
 export type PendingPermissions =

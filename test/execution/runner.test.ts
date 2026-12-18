@@ -458,7 +458,8 @@ nodes:
     await runner.shutdown()
 
     const next = newRunner()
-    expect((await next.pause("prj_1", run.runID, active.revision, "pause-drain")).status).toBe("pausing")
+    const current = await store.getRun("prj_1", run.runID)
+    expect((await next.pause("prj_1", run.runID, current!.revision, "pause-drain")).status).toBe("pausing")
     // The launch update is what used to increment recovery.attempts.
     await new Promise((resolve) => setTimeout(resolve, 20))
     const draining = await store.getRun("prj_1", run.runID)
@@ -559,6 +560,12 @@ nodes:
     expect(cancelled.status).toBe("cancelled")
     const final = await waitForRun(store, "prj_1", run.runID, (item) => item.status === "cancelled")
     expect(final.status).toBe("cancelled")
+    const step = await store.getStep("prj_1", run.runID, final.steps[0]!.stepID)
+    expect(step?.interruption).toMatchObject({
+      cause: "user_cancel", confidence: "confirmed", source: "engine",
+      stop: { intent: "user_cancel" },
+      recovery: { mode: "none", status: "blocked" },
+    })
   })
 
   it("recovers a node that completed before the run checkpoint", async () => {
@@ -876,6 +883,120 @@ nodes:
     advanceTime(MAX_WALL_TIME_MS)
     const failed = await waitForRun(store, "prj_1", run.runID, (item) => item.status === "failed")
     expect(failed.failure?.code).toBe("run_timeout")
+  })
+
+  it("automatically retries a verified transient interruption once and records durable diagnostics", async () => {
+    const done = { outcome: "done", summary: "recovered", feedback: "", evidence: [] }
+    const { store, native, runner, advanceTime } = setup((_input, call) => call === 1
+      ? { outcome: "interrupted", interruption: {
+          cause: "transient_provider_failure", retryable: true, message: "rate limited", type: "rate_limit", retryAfterMs: 7_000,
+        } }
+      : { report: done })
+    const run = await createRun(store, {}, single)
+    await runner.start("prj_1", run.runID)
+    const scheduled = await waitForRun(store, "prj_1", run.runID, (item) =>
+      item.blocker?.type === "recovery" && item.execution?.branches[0]?.retryAt !== undefined)
+    expect(scheduled.recovery.attempts).toBe(1)
+    expect(scheduled.execution?.branches[0]?.retryConsumed).toBe(true)
+    expect(scheduled.execution?.branches[0]?.retryAt).toBeGreaterThanOrEqual(9_000)
+    const interrupted = await store.getStep("prj_1", run.runID, scheduled.steps[0]!.stepID)
+    expect(interrupted?.interruption).toMatchObject({
+      cause: "transient_provider_failure", confidence: "confirmed", source: "adapter", replay: "safe", cleanup: "confirmed",
+      permissions: "none", recovery: { mode: "automatic", status: "scheduled", attempts: 1, maxAttempts: 3 },
+    })
+    advanceTime(7_001)
+    const completed = await waitForRun(store, "prj_1", run.runID, (item) => item.status === "completed")
+    expect(native.prompts).toHaveLength(2)
+    expect(completed.recovery.attempts).toBe(1)
+    expect(completed.steps.map((step) => step.status)).toEqual(["failed", "completed"])
+  })
+
+  it("schedules a verified engine timeout for automatic recovery with persisted stop intent", async () => {
+    const timed = single.replace("node_timeout_seconds: 30", "node_timeout_seconds: 1")
+    const done = { outcome: "done", summary: "done", feedback: "", evidence: [] }
+    const { store, native, runner, advanceTime } = setup((_input, call) => call === 1 ? { delayMs: 10_000 } : { report: done })
+    const run = await createRun(store, {}, timed)
+    await runner.start("prj_1", run.runID)
+    const active = await waitForRun(store, "prj_1", run.runID, (item) => item.activeStep !== null)
+    await store.mutateRun("prj_1", run.runID, active.revision, (draft) => {
+      draft.execution!.branches[0]!.active!.startedAt = 0
+    })
+    const scheduled = await waitForRun(store, "prj_1", run.runID, (item) =>
+      item.blocker?.type === "recovery" && item.execution?.branches[0]?.retryAt !== undefined)
+    const ignored = await store.getStep("prj_1", run.runID, scheduled.steps[0]!.stepID)
+    expect(ignored?.interruption).toMatchObject({
+      cause: "engine_timeout", source: "engine",
+      stop: { intent: "engine_timeout" },
+      recovery: { mode: "automatic", status: "scheduled", attempts: 1 },
+    })
+    advanceTime(7_001)
+    const completed = await waitForRun(store, "prj_1", run.runID, (item) => item.status === "completed")
+    expect(completed.steps[0]?.status).toBe("interrupted")
+    expect(native.prompts).toHaveLength(2)
+  })
+
+  it("never automatically replays a transient interruption after mutating work", async () => {
+    const mutating = { toolCalls: [{ name: "shell", status: "completed" as const, at: 1, mutating: true }], mutatingToolCalls: 1 }
+    const { store, native, runner, advanceTime } = setup(() => ({
+      outcome: "interrupted",
+      interruption: { cause: "transient_provider_failure", retryable: true, message: "rate limited" },
+      audit: mutating,
+    }))
+    const run = await createRun(store, {}, single)
+    await runner.start("prj_1", run.runID)
+    const blocked = await waitForRun(store, "prj_1", run.runID, (item) => item.blocker?.type === "recovery")
+    expect(blocked.recovery.attempts).toBe(0)
+    expect(blocked.execution?.branches[0]?.retryAt).toBeUndefined()
+    const step = await store.getStep("prj_1", run.runID, blocked.steps[0]!.stepID)
+    expect(step?.interruption).toMatchObject({
+      replay: "unsafe",
+      recovery: { mode: "manual", status: "blocked", attempts: 0,
+        nextAction: "Previous work may have external side effects; confirm a retry manually." },
+    })
+    expect(buildRunGraph(blocked).nodes.find((node) => node.nodeID === "developer")?.interruption).toMatchObject({
+      cause: "transient_provider_failure", replay: "unsafe",
+    })
+    advanceTime(20_000)
+    expect(native.prompts).toHaveLength(1)
+  })
+
+  it("honours a zero recovery budget without consuming attempts", async () => {
+    const limited = single.replace("node_timeout_seconds: 30", "node_timeout_seconds: 30, max_recovery_attempts: 0")
+    const { store, native, runner, advanceTime } = setup(() => ({
+      outcome: "interrupted",
+      interruption: { cause: "transient_provider_failure", retryable: true },
+    }))
+    const run = await createRun(store, {}, limited)
+    await runner.start("prj_1", run.runID)
+    const blocked = await waitForRun(store, "prj_1", run.runID, (item) => item.blocker?.type === "recovery")
+    expect(blocked.recovery.attempts).toBe(0)
+    expect(blocked.execution?.branches[0]?.retryAt).toBeUndefined()
+    const step = await store.getStep("prj_1", run.runID, blocked.steps[0]!.stepID)
+    expect(step?.interruption?.recovery).toMatchObject({ mode: "manual", status: "blocked", attempts: 0, maxAttempts: 0 })
+    advanceTime(20_000)
+    expect(native.prompts).toHaveLength(1)
+  })
+
+  it("keeps an already-consumed recovery retry across restart without charging it again", async () => {
+    const done = { outcome: "done", summary: "recovered", feedback: "", evidence: [] }
+    const { store, native, runner, newRunner, advanceTime } = setup((_input, call) => call === 1
+      ? { outcome: "interrupted", interruption: {
+          cause: "transient_provider_failure", retryable: true, retryAfterMs: 6_000,
+        } }
+      : { report: done })
+    const run = await createRun(store, {}, single)
+    await runner.start("prj_1", run.runID)
+    const scheduled = await waitForRun(store, "prj_1", run.runID, (item) =>
+      item.blocker?.type === "recovery" && item.execution?.branches[0]?.retryAt !== undefined)
+    const retryAt = scheduled.execution!.branches[0]!.retryAt
+    await runner.shutdown()
+    advanceTime(7_001)
+    await newRunner().recoverProject("prj_1")
+    const completed = await waitForRun(store, "prj_1", run.runID, (item) => item.status === "completed")
+    expect(completed.recovery.attempts).toBe(1)
+    expect(completed.execution?.branches[0]?.retryAt).toBeUndefined()
+    expect(native.prompts).toHaveLength(2)
+    expect(retryAt).toBeLessThanOrEqual(9_001)
   })
 
   it("keeps a recoverable node checkpoint when the automatic retry budget is exhausted", async () => {
@@ -1924,9 +2045,10 @@ nodes:
 
   it("retries only the ambiguous branch while another branch is live", async () => {
     const { store, native, runner } = setup(({ nodeID }, count) => ({
-      ...(nodeID === "left" && count === 1 ? { outcome: "interrupted" } : {}),
+      ...(nodeID === "left" && count === 1
+        ? { outcome: "interrupted" }
+        : { report: { outcome: "done", summary: nodeID, feedback: "", evidence: [] } }),
       delayMs: nodeID === "right" ? 500 : 0,
-      report: { outcome: "done", summary: nodeID, feedback: "", evidence: [] },
     }))
     const run = await createRun(store, {}, parallel)
     await runner.start("prj_1", run.runID)

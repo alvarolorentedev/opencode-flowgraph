@@ -7,6 +7,7 @@ import {
   ActiveStepSchema,
   BlockerSchema,
   FailureInfoSchema,
+  InterruptionDiagnosticSchema,
   MAX_RUN_PERMISSIONS,
   MemoryContextIDSchema,
   PermissionSummarySchema,
@@ -127,6 +128,7 @@ export const RunGraphNodeSchema = z
     routedBack: z.boolean().optional(),
     sessionIDs: z.array(z.string().min(1).max(128)).max(500),
     stepCount: z.number().int().nonnegative(),
+    interruption: InterruptionDiagnosticSchema.optional(),
   })
   .strict()
 export const RunGraphEdgeSchema = z
