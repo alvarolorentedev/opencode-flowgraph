@@ -105,7 +105,31 @@ describe("native GUI package structure", () => {
     expect(pkg.devDependencies).not.toHaveProperty("vite")
     expect(pkg.devDependencies).not.toHaveProperty("vite-plugin-solid")
     expect(pkg.devDependencies).not.toHaveProperty("mermaid")
-    expect(pkg.devDependencies["@opencode/plugin"]).toBe("2.6.6")
+    expect(pkg.devDependencies).toMatchObject({
+      "@opencode/client": "2.6.6",
+      "@opencode/plugin": "2.6.6",
+      "@opencode/theme": "2.6.6",
+      "@opentui/core": "0.8.0",
+      "@opentui/solid": "0.8.0",
+    })
+  })
+
+  it("declares the OpenCode 2.6.6 and OpenTUI 0.8 peer minimums as optional", () => {
+    const pkg = JSON.parse(read("package.json")) as {
+      peerDependencies: Record<string, string>
+      peerDependenciesMeta: Record<string, { optional?: boolean }>
+    }
+    expect(pkg.peerDependencies).toMatchObject({
+      "@opencode/client": ">=2.6.6 <3",
+      "@opencode/plugin": ">=2.6.6 <3",
+      "@opencode/theme": ">=2.6.6 <3",
+      "@opentui/core": ">=0.8.0",
+      "@opentui/solid": ">=0.8.0",
+      "solid-js": ">=1.9.0",
+    })
+    for (const peer of Object.keys(pkg.peerDependencies)) {
+      expect(pkg.peerDependenciesMeta[peer]?.optional).toBe(true)
+    }
   })
 
   it("removes legacy GUI artifacts and uses no retired SDK or DOM APIs", () => {

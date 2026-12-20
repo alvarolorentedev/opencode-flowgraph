@@ -27,7 +27,7 @@ module ownership; `docs/adapters.md`, `docs/interfaces.md`, and
   typechecks them with `bun run typecheck:gui`). Run `bun run verify:pack` for
   package, export, CLI, GUI manifest, or artifact changes.
 - Run `bun run test:integration:pinned` for plugin startup, RPC, harness,
-  recovery, or model-routing changes. It pins OpenCode 2.3.2 and runs both
+  recovery, or model-routing changes. It pins OpenCode 2.6.6 and runs both
   opt-in suites against local fixtures and a mock provider.
 - When a gate needs an unavailable OpenCode binary, interactive TUI/Desktop,
   mobile device, or human decision, report the exact gate as blocked or

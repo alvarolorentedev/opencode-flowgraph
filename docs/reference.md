@@ -148,7 +148,7 @@ Mermaid, and validation helpers.
 
 ## Before you start
 
-- OpenCode V2 with `@opencode/plugin` versions `>=2.0.32 <3`.
+- OpenCode V2 with `@opencode/plugin` versions `>=2.6.6 <3`, `@opencode/client` `>=2.6.6 <3`, `@opencode/theme` `>=2.6.6 <3`, and OpenTUI `@opentui/core` and `@opentui/solid` `>=0.8.0` for the TUI.
 - Agents must be visible, `mode: primary` or `mode: all`, have a model, and be able to use tools.
 - `mode: subagent` agents are not supported directly. Change them to `mode: all` if you want them in a workflow.
 - The plugin registers `flowgraph_report`, the typed tool agents use to report outcomes, and `flowgraph_memory` for task-scoped shared findings. You do not add them yourself. Codex uses the bounded prompt index and report capture fallback without an MCP memory tool; see [`memory.md`](memory.md).

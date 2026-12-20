@@ -83,13 +83,21 @@
     "node": ">=22.12.0"
   },
   "peerDependencies": {
-    "@opencode/plugin": ">=2.0.32 <3",
-    "@opentui/core": ">=0.5.17",
-    "@opentui/solid": ">=0.5.17",
+    "@opencode/client": ">=2.6.6 <3",
+    "@opencode/plugin": ">=2.6.6 <3",
+    "@opencode/theme": ">=2.6.6 <3",
+    "@opentui/core": ">=0.8.0",
+    "@opentui/solid": ">=0.8.0",
     "solid-js": ">=1.9.0"
   },
   "peerDependenciesMeta": {
+    "@opencode/client": {
+      "optional": true
+    },
     "@opencode/plugin": {
+      "optional": true
+    },
+    "@opencode/theme": {
       "optional": true
     },
     "@opentui/core": {
@@ -114,9 +122,11 @@
   },
   "devDependencies": {
     "@commitlint/config-conventional": "21.3.0",
+    "@opencode/client": "2.6.6",
     "@opencode/plugin": "2.6.6",
-    "@opentui/core": "^0.6.6",
-    "@opentui/solid": "^0.6.6",
+    "@opencode/theme": "2.6.6",
+    "@opentui/core": "0.8.0",
+    "@opentui/solid": "0.8.0",
     "@semantic-release/commit-analyzer": "13.0.1",
     "@semantic-release/exec": "7.1.0",
     "@semantic-release/github": "12.0.11",

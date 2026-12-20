@@ -7,7 +7,7 @@ const directory = await mkdtemp(path.join(os.tmpdir(), "flowgraph-opencode-integ
 const report = path.join(directory, "vitest.json")
 const command = [
   'version="$(opencode --version)"',
-  'if [ "$version" != "opencode v2.3.2" ]; then echo "Expected OpenCode 2.3.2, got $version" >&2; exit 1; fi',
+  'if [ "$version" != "opencode v2.6.6" ]; then echo "Expected OpenCode 2.6.6, got $version" >&2; exit 1; fi',
   'export OPENCODE_BIN="$(command -v opencode)"',
   "export OPENCODE_SMOKE=1 OPENCODE_MODEL_INTEGRATION=1",
   'bun x vitest run test/integration --reporter=json --outputFile="$FLOWGRAPH_INTEGRATION_REPORT"',
@@ -16,7 +16,7 @@ const command = [
 try {
   const result = spawnSync(
     "npm",
-    ["exec", "--yes", "--package=@opencode/cli@2.3.2", "--", "sh", "-c", command],
+    ["exec", "--yes", "--package=@opencode/cli@2.6.6", "--", "sh", "-c", command],
     {
       env: { ...process.env, FLOWGRAPH_INTEGRATION_REPORT: report },
       stdio: "inherit",
@@ -47,7 +47,7 @@ try {
         `(${resultFile?.numTotalTests ?? 0} total).${failures.length ? `\n${failures.join("\n\n")}` : ""}`,
     )
   }
-  console.log("Pinned OpenCode 2.3.2 integration passed: twelve tests, zero skipped.")
+  console.log("Pinned OpenCode 2.6.6 integration passed: twelve tests, zero skipped.")
 } finally {
   await rm(directory, { recursive: true, force: true })
 }

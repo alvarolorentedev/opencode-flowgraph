@@ -11,6 +11,7 @@ import {
   harnessLines,
   harnessWarnings,
   listLocatedRuns,
+  mermaidMarkdown,
   nodeDetail,
   nodeSession,
   nodeStateView,
@@ -181,6 +182,10 @@ describe("workflow command and presentation helpers", () => {
     expect(rejected).toContain("class n0 wfRejected;")
     expect(rejected).toContain("class n1 wfFailed;")
     expect(decorateMermaid(graph({ nodes: [node({ state: "pending" })], status: "running" }))).not.toContain("classDef")
+    const markdown = mermaidMarkdown(graph({ status: "completed" }))
+    expect(markdown).toMatch(/^```mermaid\n/u)
+    expect(markdown).toContain("class n0 wfCompleted;")
+    expect(markdown.endsWith("\n```")).toBe(true)
   })
 })
 

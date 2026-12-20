@@ -147,6 +147,12 @@ try {
   const installedPackage = JSON.parse(readFileSync(path.join(installedDir, "package.json"), "utf8"))
   assert.equal(installedPackage.version, VERSION, "installed package version differs from the source package")
   assert.equal(installedPackage.engines?.bun, undefined, "end users must not need Bun to install the package")
+  assert.equal(installedPackage.peerDependencies?.["@opencode/plugin"], ">=2.6.6 <3", "the package must require the OpenCode 2.6.6 plugin SDK")
+  assert.equal(installedPackage.peerDependencies?.["@opencode/client"], ">=2.6.6 <3", "the package must require the OpenCode 2.6.6 client")
+  assert.equal(installedPackage.peerDependencies?.["@opencode/theme"], ">=2.6.6 <3", "the package must require the OpenCode 2.6.6 theme")
+  assert.equal(installedPackage.peerDependencies?.["@opentui/core"], ">=0.8.0", "the package must require OpenTUI 0.8")
+  assert.equal(installedPackage.peerDependencies?.["@opentui/solid"], ">=0.8.0", "the package must require OpenTUI Solid 0.8")
+  assert.equal(installedPackage.peerDependenciesMeta?.["@opencode/plugin"]?.optional, true, "OpenCode plugin peers must stay optional")
 
   for (const file of ["index.ts", "rpc.ts", "src/index.ts", "gui/plugin.toml", "gui/init.ts", "gui/model.ts", "gui/tsconfig.json", "dist/core.js", "dist/runtime.js", "dist/storage.js", "dist/memory.js", "dist/harness.js", "dist/harness-opencode.js", "dist/harness-codex.js", "dist/cli.js", "dist/codex-mcp.js", "dist/flowgraph-mcp.js", "flowgraph-mcp.mjs", "com.github.copilot/hooks/hooks.json", "com.github.copilot/hooks/flowgraph-hook.mjs", "plugin.json", "mcp.json", ".github/plugin/marketplace.json", "skills/flowgraph/SKILL.md", "skills/flowgraph-setup/SKILL.md", "assets/flowgraph-icon.png", "examples/.flowgraph/development.yaml", "examples/codex/.flowgraph/development.yaml", "examples/codex/agents/developer.toml", "examples/codex/agents/reviewer.toml"]) {
     assert.ok(existsSync(path.join(installedDir, file)), `installed package is missing ${file}`)

@@ -9,6 +9,7 @@ type Calls = {
 }
 
 function context(options: {
+  version?: string
   defaultModel?: { providerID: string; id: string } | undefined
   models?: { providerID: string; id: string }[]
   session?: Record<string, unknown>
@@ -21,7 +22,7 @@ function context(options: {
 } = {}): OpenCodePluginContext {
   const calls = options.calls ?? {}
   return {
-    app: { version: "2.2.5" },
+    app: { version: options.version ?? "2.2.5" },
     location: {
       directory: options.locationDirectory ?? "/project",
       project: { id: "prj_1", canonical: "/project", directory: "/project" },
@@ -111,6 +112,12 @@ function eventFeed() {
 }
 
 describe("OpenCodeAdapter", () => {
+  it("reserves native session references on supported OpenCode releases", () => {
+    expect(new OpenCodeAdapter(context({ version: "2.6.6" })).reserveSessionRef()).toMatch(/^ses_[0-9a-f]{32}$/u)
+    expect(new OpenCodeAdapter(context({ version: "2.3.2" })).reserveSessionRef()).toMatch(/^ses_[0-9a-f]{32}$/u)
+    expect(new OpenCodeAdapter(context({ version: "2.2.5" })).reserveSessionRef()).toBeUndefined()
+  })
+
   it("reports background work as blocked unless the option opts out", () => {
     expect(new OpenCodeAdapter(context()).capabilities.security.backgroundWork).toBe("blocked")
     expect(

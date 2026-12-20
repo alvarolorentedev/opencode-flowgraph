@@ -417,10 +417,11 @@ implemented in Psychoscript for the OpenCode Desktop 2.6.6 plugin contract
 
 ### What it shows
 
-- The generated Mermaid graph rendered with native `ui.markdown`, with state
-  classes for active, completed, rejected, failed, paused and completed-terminal
-  nodes.
-- An adjacent native node list with theme-token state badges, node details, and
+- The generated Mermaid graph rendered with native `ui.markdown` as a fenced
+  `mermaid` block; its source carries state classes for renderers that support
+  them.
+- An adjacent native node list with theme-token state badges for active,
+  completed, rejected, failed, paused and pending nodes, node details, and
   child sessions grouped under their call nodes.
 - Run status, current node, revision, failure reason, blocker, and pending
   permission count.

@@ -459,6 +459,10 @@ export function decorateMermaid(graph: RunGraphOutput): string {
   return `${lines.join("\n")}\n`
 }
 
+export function mermaidMarkdown(graph: RunGraphOutput): string {
+  return ["```mermaid", decorateMermaid(graph).trimEnd(), "```"].join("\n")
+}
+
 export function parseWorkflowCommand(input?: string):
   | { type: "graph" }
   | { type: "runs" }

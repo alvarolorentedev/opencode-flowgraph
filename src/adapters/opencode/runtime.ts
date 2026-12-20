@@ -335,7 +335,7 @@ export class OpenCodeAdapter implements HarnessAdapter {
   }
 
   reserveSessionRef(): SessionRef | undefined {
-    if (!/^v?2\.(?:3\.2|4\.4)$/u.test(this.ctx.app.version)) return
+    if (!/^v?2\.(?:3\.2|4\.4|6\.6)$/u.test(this.ctx.app.version)) return
     return `ses_${randomUUID().replaceAll("-", "")}`
   }
 
