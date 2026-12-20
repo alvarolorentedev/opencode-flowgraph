@@ -149,7 +149,7 @@ Restart OpenCode in your project and enter:
 | Interface | How to follow the workflow |
 |---|---|
 | TUI | Open `/flowgraph`. Press `enter` to inspect the active session, `s` to select a session, or `p` to access workflow controls and human decisions. |
-| Desktop | Open **Workflow** from the command palette and select your run. In the experimental graph panel, inspect nodes and use **Respond** at a human step. |
+| Desktop | Open **Workflow** from the command palette and select your run. In the Workflow panel, inspect the graph and nodes, and use **Respond** at a human step. |
 
 [Full OpenCode setup and workflow guide](docs/reference.md#onboarding) · [Workflow syntax](https://github.com/alvarolorentedev/opencode-flowgraph/blob/main/docs/guide.md) · [RPC and advanced controls](https://github.com/alvarolorentedev/opencode-flowgraph/blob/main/docs/interfaces.md).
 

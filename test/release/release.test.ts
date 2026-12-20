@@ -18,7 +18,8 @@ function fixture(): string {
   directories.push(directory)
   mkdirSync(path.join(directory, ".agents/plugins"), { recursive: true })
   mkdirSync(path.join(directory, "src"), { recursive: true })
-  for (const file of ["package.json", "plugin.json", ".agents/plugins/marketplace.json", "src/version.ts"]) {
+  mkdirSync(path.join(directory, "gui"), { recursive: true })
+  for (const file of ["package.json", "plugin.json", ".agents/plugins/marketplace.json", "src/version.ts", "gui/plugin.toml"]) {
     writeFileSync(path.join(directory, file), read(file))
   }
   return directory
@@ -338,6 +339,8 @@ describe("version file sync", () => {
       ).source.version,
     ).toBe("next")
     expect(readFileSync(path.join(directory, "src/version.ts"), "utf8")).toContain('PLUGIN_VERSION = "3.1.4"')
+    expect(readFileSync(path.join(directory, "gui/plugin.toml"), "utf8")).toContain('version = "3.1.4"')
+    expect(readFileSync(path.join(directory, "gui/plugin.toml"), "utf8")).toContain('contract = "1.22"')
   })
 
   it("rejects prerelease versions", () => {

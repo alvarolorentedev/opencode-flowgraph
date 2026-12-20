@@ -411,19 +411,25 @@ The page and panel also check the server plugin version through `capabilities`. 
 
 ## Desktop GUI
 
-The package ships an experimental OpenCode Desktop GUI part, `./gui-experimental`.
+The package ships a native OpenCode Desktop GUI part, `./gui-experimental`,
+implemented in Psychoscript for the OpenCode Desktop 2.6.6 plugin contract
+`1.22`.
 
 ### What it shows
 
-- The generated Mermaid graph.
-- Active nodes highlighted and child sessions grouped under their call nodes.
-- Completed nodes styled green, nodes whose latest route looped back red until a later attempt passes, active nodes yellow, and failed/paused/pending nodes styled by state.
-- Run status, revision, failure reason, blocker, and pending permission count.
+- The generated Mermaid graph rendered with native `ui.markdown` as a fenced
+  `mermaid` block; its source carries state classes for renderers that support
+  them.
+- An adjacent native node list with theme-token state badges for active,
+  completed, rejected, failed, paused and pending nodes, node details, and
+  child sessions grouped under their call nodes.
+- Run status, current node, revision, failure reason, blocker, and pending
+  permission count.
 - The active harness capability lines and warnings in the panel header, labeled
   **Active harness**.
 - Click a node to open its native session. A node without a session shows a toast instead.
-- Buttons for changing runs, pause, resume, respond to a human step, cancel, and graph zoom.
-- Live updates from `runUpdated`, with polling as a fallback.
+- Buttons for changing runs, opening the active session, pause, resume, respond to a human step, and cancel.
+- Live updates from `rpc.flowgraph.runUpdated`, with polling as a fallback.
 
 A foreign-harness run adds a read-only line to the header; its picker title
 appends ` · <id>`. Selecting it opens its graph read-only in the current
@@ -434,7 +440,7 @@ session, Pause, Resume, Respond, Cancel, and child session buttons are disabled
 with the reason `Unavailable for <id> runs` (or `Read-only run` without an
 identity). Node clicks and the run picker do not open a foreign native session,
 and a foreign/legacy run never triggers a native session lookup or waits for a
-run session. Runs and Zoom remain enabled. Desktop cannot open a panel without a
+run session. The Runs button remains enabled. Desktop cannot open a panel without a
 session, so selecting a read-only run with no session open shows
 `Open a session first: the read-only graph opens in that session's Workflow panel.`
 The target clears when the panel closes or an owned run is selected; it is not
@@ -447,25 +453,45 @@ Each workflow run has its own root session. Opening a run opens that session's t
 
 The **Workflow** command opens a run picker containing every run on the current server, across projects and worktrees. The **Runs** button in the graph panel reopens it. An unrelated session never silently shows another run's graph; a foreign run appears only when explicitly opened into that session's Workflow panel. If some project or worktree locations cannot be listed, the picker title appends ` · N location(s) unavailable`, and an empty picker says `No workflow runs visible; N location(s) unavailable.` instead of claiming there are no runs.
 
-Runs are stored in the plugin storage of the server that started them. Desktop loads GUI parts from its own background server, so the TUI and Desktop must use the same server to see the same runs.
+Runs are stored in the plugin storage of the server that started them. The GUI calls the server plugin through `Server.RpcAsync` on the panel's server, so the TUI and Desktop must use the same server to see the same runs.
 
 ### Requirements
 
-- OpenCode Desktop with the experimental GUI plugin API.
-- The plugin must be configured in the **global** `opencode.json(c)` so Desktop can load the GUI bundle.
+- OpenCode Desktop 2.6.6, which implements GUI plugin contract `1.22`.
+- The plugin must be configured in `opencode.json(c)` (global or the active local project).
+- The GUI manifest declares only `capabilities = ["server-rpc"]` for `Server.RpcAsync`.
 - The server part must load successfully. A plugin whose server part fails has no GUI.
 
-### Build
+### Native plugin layout
 
-The GUI entry must be one prebuilt CommonJS file:
+The package exports `./gui-experimental` as `./gui/plugin.toml`; OpenCode Desktop
+loads and types-strips the folder directly, with no bundle build step:
 
-```sh
-bun run build:gui
+```text
+gui/
+├── plugin.toml   FlowGraph manifest (contract 1.22, entry init.ts, server-rpc)
+├── init.ts       plugin.defineWindow: panel, command, session.panel menu item
+├── model.ts      RPC/presentation helpers for the existing FlowGraph RPC
+└── tsconfig.json extends @opencode/plugin/gui-experimental/tsconfig.json
 ```
 
-This writes `dist/gui-experimental.cjs`. The release workflow and `prepublishOnly` build it automatically.
+The panel uses native `ui.*` components (`ui.col`, `ui.markdown`, `ui.frame`,
+`ui.badge`, `ui.collapsible`, `ui.button`) and formats state with semantic
+tokens. It does not inject CSS, manipulate the DOM, or bundle a browser
+Markdown/Mermaid renderer. The server RPC and TUI graph use the stable
+structured `getRunGraph` model, so changes to the GUI part do not affect the
+orchestrator.
 
-The Desktop GUI API is experimental and may change between OpenCode releases. The server RPC and TUI graph use the stable structured `getRunGraph` model, so changes to the GUI part do not affect the orchestrator.
+Run `bun run typecheck:gui` (also part of `bun run typecheck` and CI) and
+`bun run verify:pack` to validate the authoring types and packed manifest. Local
+Desktop development uses the documented flags:
+
+```sh
+opencode-desktop --plugin-dir ./gui --plugin-hot
+opencode-desktop --plugin-index --plugin-dir ./gui
+```
+
+The Desktop GUI API is experimental and may change between OpenCode releases.
 
 ## Mermaid
 

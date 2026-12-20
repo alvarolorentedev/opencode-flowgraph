@@ -23,17 +23,19 @@ node dist/cli.js --help
 `bun run test` runs `pretest`, which builds the portable entries and the CLI
 first. That keeps the built-artifact architecture assertion and
 `test/cli/built.test.ts` meaningful in CI and on a fresh clone. `bun run check`
-runs typecheck plus the full unit suite. `bun run build` explicitly produces
-`dist/core.js`, `dist/runtime.js`, `dist/storage.js`, `dist/harness.js`,
-`dist/harness-opencode.js`, `dist/harness-codex.js`, `dist/cli.js`, and the
-experimental GUI bundle. CI, release verification, and `prepublishOnly` reuse
-the portable and CLI artifacts from the test hook, then run `bun run build:gui`.
-After `bun run check && bun run build:gui`, `bun run verify:pack` packs the
-project, installs the tarball in a fresh temporary project, imports the
-portable entries, runs the CLI, exercises Copilot package MCP startup and the
-missing sign-in diagnostic, checks the Git-marketplace `@next` fallback, and
-executes one workflow through a test adapter. CI runs that verifier with real
-`npm pack` and `npm install`; local environments without npm fall back to Bun.
+runs typecheck (including the native GUI authoring types via
+`bun run typecheck:gui`) plus the full unit suite. `bun run build` explicitly
+produces `dist/core.js`, `dist/runtime.js`, `dist/storage.js`, `dist/harness.js`,
+`dist/harness-opencode.js`, `dist/harness-codex.js`, `dist/cli.js`,
+`dist/codex-mcp.js`, and `dist/flowgraph-mcp.js`; the GUI is native source in
+`gui/` and needs no bundle build. After `bun run check && bun run build`,
+`bun run verify:pack` packs the project, installs the tarball in a fresh
+temporary project, imports the portable entries, runs the CLI, validates the
+packed GUI manifest and files, checks the absence of the legacy `.cjs` GUI
+entrypoint, exercises Copilot package MCP startup and the missing sign-in
+diagnostic, checks the Git-marketplace `@next` fallback, and executes one
+workflow through a test adapter. CI runs that verifier with real `npm pack` and
+`npm install`; local environments without npm fall back to Bun.
 After a release is published, an opt-in registry check verifies a fresh
 candidate install, an update from an older version, the sign-in diagnostic, and
 uninstall preservation:
@@ -157,8 +159,8 @@ CI and agent validation use a pinned OpenCode gate:
 bun run test:integration:pinned
 ```
 
-It installs `@opencode/cli@2.3.2`, verifies the binary version, enables both
-integration suites, and requires all eleven tests to pass with no skips. One test
+It installs `@opencode/cli@2.6.6`, verifies the binary version, enables both
+integration suites, and requires all twelve tests to pass with no skips. One test
 loads the plugin from the repository's `opencode.jsonc`. The suites use
 isolated local fixtures and a mock provider; no model credentials or paid
 inference are needed. The focused `test:smoke` and opt-in
@@ -177,6 +179,8 @@ Follow-up regression coverage: structural `list`/`validate` now walk referenced 
 **Run-scope permission regression (2026-12-09):** OpenCode V2 child sessions inherit their parent session's permission rules. FlowGraph's run scope denied `edit`, `shell`, and `subagent`, so every workflow node inherited those denies and implementers could not modify files or run shell commands. The adapter now creates the run scope without permission rules, preserving native parent/child grouping while each node keeps its selected agent's configured permissions and the host's policy. The model suite adds an implementer allowed to write and run shell commands and a reviewer denied both: the implementer's tools complete, the reviewer's write fails, and the run scope and node sessions carry no injected permissions. The pinned gate then expected ten passing integration tests.
 
 **Session-title regression (2026-12-14):** Session titles are presentation-only and no longer embed run or step IDs. The OpenCode adapter accepts an optional title, but verified released OpenCode 2.3.2 and 2.5.1 do not automatically name API-created sessions when `session.create` receives no title: after a completed child prompt the native session title remained `undefined` and the mock provider saw no title-generation request. The upstream development title generator (which requires an existing user message) is not assumed available. The runner therefore gives grouping sessions a readable title from the workflow name and objective (`Development · Implement dark mode`) and gives child sessions a concise deterministic fallback (`Analyst · Step 1`). Codex continues to ignore the title and keep its existing native thread naming. The model suite adds a real 2.3.2 run asserting parent and child titles, absent run/step IDs, parent linkage, and unchanged metadata; the pinned gate now expects eleven passing integration tests. No session update, rename, or manual-title overwrite was added.
+
+**OpenCode 2.6.6 compatibility (2026-12-20):** Upgraded `@opencode/plugin`, `@opencode/client`, and `@opencode/theme` to `2.6.6` and `@opentui/core`/`@opentui/solid` to `0.8.0`, with optional peer minimums `@opencode/plugin`/`@opencode/client`/`@opencode/theme` `>=2.6.6 <3` and OpenTUI `>=0.8.0`. The Desktop GUI is a native `gui/` Psychoscript plugin (contract `1.22`, `server-rpc` capability) with fenced native Mermaid Markdown and clickable node navigation; `./gui-experimental` points at `gui/plugin.toml` and the legacy Vite/Solid bundle is removed. Reserved native session identities are enabled for OpenCode `2.6.6`, and the model integration mock recognizes the 2.6.6 `<background-result>` parent notification. Validation: `bun run typecheck` passed (including GUI authoring types), `bun run test` passed 661 tests with 17 skipped, `bun run test:integration:pinned` passed 12 tests with zero skipped on OpenCode `2.6.6`, `bun run build` passed, and `bun run verify:pack` passed with npm pack/install. The packed package loaded on an OpenCode `2.6.6` server and answered `capabilities`, `listWorkflows`, and `harnessCapabilities`; Desktop `2.6.6 --plugin-index` discovered `flowgraph 2.0.1 (contract 1.22)` and registered the `Workflow graph` panel and `Workflow` command from both `gui/` and the packed installed package. Interactive Desktop local/remote/Web windows and the TUI were not manually exercised in this environment; permission approval prompts, live reload, reconnection, and remote file transfer remain unverified here.
 
 The adapter contract suite is reusable. `test/contract/harness-suite.ts` exports `describeHarnessContract`; a new adapter supplies a fixture factory and runs it without touching the core tests. `test/contract/harness-contract.test.ts` runs it on two `FakeHarness` capability variants, including a parentless-session variant, and includes capability-honesty and unknown-terminal recovery checks.
 
@@ -300,8 +304,9 @@ semantic-release analyzes, not only on pull-request titles:
 - `docs:`, `test:`, `ci:`, `build:`, `chore:`, `refactor:` and merge commits do
   not publish by themselves.
 
-Do not bump `package.json`, `plugin.json` or `src/version.ts` by hand. The
-Git-backed Codex catalog at `.agents/plugins/marketplace.json` deliberately
+Do not bump `package.json`, `plugin.json`, `src/version.ts` or
+`gui/plugin.toml` by hand. The Git-backed Codex catalog at
+`.agents/plugins/marketplace.json` deliberately
 selects the npm `next` dist-tag instead of a frozen version, so it never needs a
 release commit. `bun run lint:commits` runs commitlint over the commits since
 the previous release tag, skipping an empty range when the tag points at `HEAD`
@@ -319,17 +324,18 @@ strand a release. Pull-request branches never publish.
 
 1. `bun install --frozen-lockfile`.
 2. `bun run check` (typecheck and the full unit suite) plus the pinned OpenCode
-   2.3.2 integration suite. A failed check never reaches publication.
+   2.6.6 integration suite. A failed check never reaches publication.
 3. `bun run lint:commits` over the actual commit range.
 4. npm **11.21.3**, checked against the trusted-publishing range (11.21+ on
    11.x or 12.2+ on 12.x).
 5. `semantic-release` with `{ "name": "main", "channel": "next" }`. It allocates
    an ordinary SemVer version, generates notes, creates the immutable
    `v<version>` tag and a draft GitHub release with the packed tarball.
-6. The exec prepare hook syncs `package.json`, `plugin.json` and
-   `src/version.ts` and builds. `@semantic-release/npm` packs once into
-   `.release/` without publishing. The Codex marketplace selector stays `next`;
-   it is not rewritten to a version that the tagged tree cannot contain.
+6. The exec prepare hook syncs `package.json`, `plugin.json`,
+   `src/version.ts` and `gui/plugin.toml` and builds. `@semantic-release/npm`
+   packs once into `.release/` without publishing. The Codex marketplace
+   selector stays `next`; it is not rewritten to a version that the tagged tree
+   cannot contain.
 7. The exec publish hook verifies that exact file with
    `verify:pack --tarball`, records a publication attempt on the draft release,
    and runs `npm publish <tarball> --tag next --provenance --access public`.
@@ -498,18 +504,19 @@ standard plugins do not provide:
 
 | Component | Lines | Responsibility |
 | --- | ---: | --- |
-| `scripts/release.ts` | 353 | Sync the three packaged version files, prove and publish the exact tarball, attest the source SHA, bounded visibility reads, attempt marker, recovery and promotion identity checks. |
+| `scripts/release.ts` | 357 | Sync the packaged version files (including the GUI manifest), prove and publish the exact tarball, attest the source SHA, bounded visibility reads, attempt marker, recovery and promotion identity checks. |
 | `.github/workflows/release.yml` | 92 | Candidate gates, semantic-release run and exact-version recovery. |
 | `.github/workflows/promote.yml` | 89 | Exact-version promotion, tag verification and release stabilization. |
 | `.releaserc.json` | 25 | Declarative semantic-release policy and `main` -> `next`. |
 | `commitlint.config.js` | 6 | Conventional Commit enforcement policy. |
 | `scripts/verify-pack.mjs` (release delta) | 27 | `--tarball` verification without rebuilding. |
-| **Total** | **592** | |
+| **Total** | **596** | |
 
 Each remaining piece covers a guarantee standard plugins do not provide:
-`scripts/release.ts` keeps `package.json`, `plugin.json` and `src/version.ts`
-consistent, proves and publishes the already-packed tarball while attesting the
-actual source SHA, reads bounded registry visibility, records publication
+`scripts/release.ts` keeps `package.json`, `plugin.json`, `src/version.ts` and
+`gui/plugin.toml` consistent, proves and publishes the already-packed tarball
+while attesting the actual source SHA, reads bounded registry visibility,
+records publication
 attempts, recovers, and checks promotion identity; the workflows add gates,
 serialized ordering and exact-version dispatch; `.releaserc.json` and
 `commitlint.config.js` declare the standard release policy; and

@@ -92,8 +92,13 @@ try {
 
   function assertPackage(consumer, version) {
     const suffix = path.join("node_modules", ...PACKAGE.split("/"))
-    assert.ok(existsSync(path.join(consumer, suffix)), "package is missing from node_modules")
+    const packageRoot = path.join(consumer, suffix)
+    assert.ok(existsSync(packageRoot), "package is missing from node_modules")
     assert.equal(installedVersion(consumer), version)
+    const installed = JSON.parse(readFileSync(path.join(packageRoot, "package.json"), "utf8"))
+    assert.equal(installed.exports?.["./gui-experimental"], "./gui/plugin.toml", "installed package lacks the native GUI manifest export")
+    assert.ok(existsSync(path.join(packageRoot, "gui/plugin.toml")), "installed package lacks gui/plugin.toml")
+    assert.equal(existsSync(path.join(packageRoot, "dist/gui-experimental.cjs")), false, "installed package still carries the legacy GUI bundle")
     const flowgraph = cli(consumer)
     assert.equal(flowgraph(["--version"]).stdout.trim(), version)
     const listed = JSON.parse(flowgraph(["--project", project, "--json", "list"]).stdout)

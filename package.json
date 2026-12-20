@@ -12,7 +12,7 @@
     "./workflow": "./src/workflow/index.ts",
     "./server": "./src/index.ts",
     "./tui": "./src/tui.tsx",
-    "./gui-experimental": "./dist/gui-experimental.cjs",
+    "./gui-experimental": "./gui/plugin.toml",
     "./core": "./dist/core.js",
     "./runtime": "./dist/runtime.js",
     "./storage": "./dist/storage.js",
@@ -40,6 +40,7 @@
   },
   "files": [
     "src",
+    "gui",
     "plugin.json",
     "mcp.json",
     "flowgraph-mcp.mjs",
@@ -57,7 +58,8 @@
     "LICENSE"
   ],
   "scripts": {
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p gui/tsconfig.json",
+    "typecheck:gui": "tsc --noEmit -p gui/tsconfig.json",
     "pretest": "bun run build:portable && bun run build:cli && bun run build:harness",
     "test": "vitest run",
     "test:watch": "vitest",
@@ -69,8 +71,7 @@
     "build:cli": "bun build src/cli.ts --outfile dist/cli.js --target node --format esm --packages external && chmod +x dist/cli.js",
     "build:codex": "bun build src/adapters/codex/mcp-server.ts --outfile dist/codex-mcp.js --target node --format esm --packages bundle",
     "build:mcp": "bun build src/adapters/copilot/mcp-server.ts --outfile dist/flowgraph-mcp.js --target node --format esm --packages bundle --external @github/copilot-sdk",
-    "build:gui": "vite build --config vite.gui.config.ts",
-    "build": "bun run build:portable && bun run build:cli && bun run build:harness && bun run build:codex && bun run build:mcp && bun run build:gui",
+    "build": "bun run build:portable && bun run build:cli && bun run build:harness && bun run build:codex && bun run build:mcp",
     "verify:pack": "node scripts/verify-pack.mjs",
     "verify:published": "node scripts/verify-published-package.mjs",
     "lint:commits": "FROM=$(git describe --tags --abbrev=0 --match 'v[0-9]*' 2>/dev/null || git rev-list --max-parents=0 HEAD) && COUNT=$(git rev-list --count \"$FROM..HEAD\") && if [ \"$COUNT\" -gt 0 ]; then commitlint --from \"$FROM\" --to HEAD; fi",
@@ -82,13 +83,21 @@
     "node": ">=22.12.0"
   },
   "peerDependencies": {
-    "@opencode/plugin": ">=2.0.32 <3",
-    "@opentui/core": ">=0.5.17",
-    "@opentui/solid": ">=0.5.17",
+    "@opencode/client": ">=2.6.6 <3",
+    "@opencode/plugin": ">=2.6.6 <3",
+    "@opencode/theme": ">=2.6.6 <3",
+    "@opentui/core": ">=0.8.0",
+    "@opentui/solid": ">=0.8.0",
     "solid-js": ">=1.9.0"
   },
   "peerDependenciesMeta": {
+    "@opencode/client": {
+      "optional": true
+    },
     "@opencode/plugin": {
+      "optional": true
+    },
+    "@opencode/theme": {
       "optional": true
     },
     "@opentui/core": {
@@ -113,10 +122,11 @@
   },
   "devDependencies": {
     "@commitlint/config-conventional": "21.3.0",
-    "@opencode/plugin": "2.2.5",
-    "@opencode/theme": "2.2.5",
-    "@opentui/core": "^0.6.6",
-    "@opentui/solid": "^0.6.6",
+    "@opencode/client": "2.6.6",
+    "@opencode/plugin": "2.6.6",
+    "@opencode/theme": "2.6.6",
+    "@opentui/core": "0.8.0",
+    "@opentui/solid": "0.8.0",
     "@semantic-release/commit-analyzer": "13.0.1",
     "@semantic-release/exec": "7.1.0",
     "@semantic-release/github": "12.0.11",
@@ -127,13 +137,10 @@
     "@types/semver": "7.7.1",
     "commitlint": "21.3.0",
     "conventional-changelog-conventionalcommits": "9.3.1",
-    "mermaid": "^11.0.0",
     "semantic-release": "25.0.9",
     "semver": "7.8.6",
     "solid-js": "^1.9.0",
     "typescript": "^5.7.2",
-    "vite": "^7.0.0",
-    "vite-plugin-solid": "^2.11.0",
     "vitest": "^4.1.11"
   },
   "keywords": [

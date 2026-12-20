@@ -71,7 +71,8 @@ function respond(request: ModelRequest, response: ServerResponse, modelRequests:
   const reportTool = request.tools?.find((tool) => (tool.function?.name ?? tool.name) === "flowgraph_report")
   const hasToolResult = request.messages?.some((message) => message.role === "tool") ?? false
   // OpenCode 2.3+ also prompts the parent run-scope session when a child completes.
-  const notification = request.messages?.at(-1)?.content?.startsWith("<subagent ") ?? false
+  const notification = request.messages?.at(-1)?.content?.startsWith("<subagent ") ||
+    request.messages?.at(-1)?.content?.startsWith("<background-result") || false
   if (reportTool && !hasToolResult && !notification) modelRequests.push(request)
 
   response.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" })
@@ -605,7 +606,7 @@ nodes:
         }
         const hasToolResult = messages.slice(lastUser + 1).some((message) => message.role === "tool")
         const last = messages.at(-1)?.content
-        const notification = typeof last === "string" && last.startsWith("<subagent ")
+        const notification = typeof last === "string" && (last.startsWith("<subagent ") || last.startsWith("<background-result"))
         if (!reportTool || notification) {
           respond(parsed, response, [])
           return
@@ -793,7 +794,7 @@ nodes:
         const parsed = await body(request)
         const reportTool = parsed.tools?.find((tool) => (tool.function?.name ?? tool.name) === "flowgraph_report")
         const last = parsed.messages?.at(-1)?.content
-        const notification = typeof last === "string" && last.startsWith("<subagent ")
+        const notification = typeof last === "string" && (last.startsWith("<subagent ") || last.startsWith("<background-result"))
         if (!reportTool || notification) {
           respond(parsed, response, [])
           return

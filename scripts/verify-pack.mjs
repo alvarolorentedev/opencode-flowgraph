@@ -16,6 +16,7 @@ import {
 import os from "node:os"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
+import { parse as parseToml } from "smol-toml"
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 const sourcePackage = JSON.parse(readFileSync(path.join(root, "package.json"), "utf8"))
@@ -103,9 +104,13 @@ try {
     VERSION = packed.version
     log(`verifying supplied tarball ${tarball}`)
   } else {
-    for (const artifact of ["dist/core.js", "dist/runtime.js", "dist/storage.js", "dist/memory.js", "dist/harness.js", "dist/harness-opencode.js", "dist/harness-codex.js", "dist/cli.js", "dist/codex-mcp.js", "dist/flowgraph-mcp.js", "dist/gui-experimental.cjs"]) {
+    for (const artifact of ["dist/core.js", "dist/runtime.js", "dist/storage.js", "dist/memory.js", "dist/harness.js", "dist/harness-opencode.js", "dist/harness-codex.js", "dist/cli.js", "dist/codex-mcp.js", "dist/flowgraph-mcp.js"]) {
       assert.ok(existsSync(path.join(root, artifact)), `${artifact} is missing; run bun run build first`)
     }
+    for (const file of ["gui/plugin.toml", "gui/init.ts", "gui/model.ts", "gui/tsconfig.json"]) {
+      assert.ok(existsSync(path.join(root, file)), `GUI source is missing ${file}`)
+    }
+    assert.equal(existsSync(path.join(root, "dist/gui-experimental.cjs")), false, "the legacy dist/gui-experimental.cjs bundle must not exist")
     if (npm) {
       log("packing with npm")
       run(npm, ["pack", "--pack-destination", packDir, "--ignore-scripts"], { cwd: root })
@@ -142,13 +147,41 @@ try {
   const installedPackage = JSON.parse(readFileSync(path.join(installedDir, "package.json"), "utf8"))
   assert.equal(installedPackage.version, VERSION, "installed package version differs from the source package")
   assert.equal(installedPackage.engines?.bun, undefined, "end users must not need Bun to install the package")
+  assert.equal(installedPackage.peerDependencies?.["@opencode/plugin"], ">=2.6.6 <3", "the package must require the OpenCode 2.6.6 plugin SDK")
+  assert.equal(installedPackage.peerDependencies?.["@opencode/client"], ">=2.6.6 <3", "the package must require the OpenCode 2.6.6 client")
+  assert.equal(installedPackage.peerDependencies?.["@opencode/theme"], ">=2.6.6 <3", "the package must require the OpenCode 2.6.6 theme")
+  assert.equal(installedPackage.peerDependencies?.["@opentui/core"], ">=0.8.0", "the package must require OpenTUI 0.8")
+  assert.equal(installedPackage.peerDependencies?.["@opentui/solid"], ">=0.8.0", "the package must require OpenTUI Solid 0.8")
+  assert.equal(installedPackage.peerDependenciesMeta?.["@opencode/plugin"]?.optional, true, "OpenCode plugin peers must stay optional")
 
-  for (const file of ["index.ts", "rpc.ts", "src/index.ts", "dist/core.js", "dist/runtime.js", "dist/storage.js", "dist/memory.js", "dist/harness.js", "dist/harness-opencode.js", "dist/harness-codex.js", "dist/cli.js", "dist/codex-mcp.js", "dist/flowgraph-mcp.js", "flowgraph-mcp.mjs", "com.github.copilot/hooks/hooks.json", "com.github.copilot/hooks/flowgraph-hook.mjs", "plugin.json", "mcp.json", ".github/plugin/marketplace.json", "skills/flowgraph/SKILL.md", "skills/flowgraph-setup/SKILL.md", "assets/flowgraph-icon.png", "examples/.flowgraph/development.yaml", "examples/codex/.flowgraph/development.yaml", "examples/codex/agents/developer.toml", "examples/codex/agents/reviewer.toml", "dist/gui-experimental.cjs"]) {
+  for (const file of ["index.ts", "rpc.ts", "src/index.ts", "gui/plugin.toml", "gui/init.ts", "gui/model.ts", "gui/tsconfig.json", "dist/core.js", "dist/runtime.js", "dist/storage.js", "dist/memory.js", "dist/harness.js", "dist/harness-opencode.js", "dist/harness-codex.js", "dist/cli.js", "dist/codex-mcp.js", "dist/flowgraph-mcp.js", "flowgraph-mcp.mjs", "com.github.copilot/hooks/hooks.json", "com.github.copilot/hooks/flowgraph-hook.mjs", "plugin.json", "mcp.json", ".github/plugin/marketplace.json", "skills/flowgraph/SKILL.md", "skills/flowgraph-setup/SKILL.md", "assets/flowgraph-icon.png", "examples/.flowgraph/development.yaml", "examples/codex/.flowgraph/development.yaml", "examples/codex/agents/developer.toml", "examples/codex/agents/reviewer.toml"]) {
     assert.ok(existsSync(path.join(installedDir, file)), `installed package is missing ${file}`)
   }
-  for (const forbidden of ["spikes", "spikes/codex-m3", "spikes/codex-m4", "codex-plugin", "scripts", "scripts/install-codex-plugin.mjs"]) {
-    assert.equal(existsSync(path.join(installedDir, forbidden)), false, `experimental probe tooling must not be packed: ${forbidden}`)
+  for (const forbidden of ["spikes", "spikes/codex-m3", "spikes/codex-m4", "codex-plugin", "scripts", "scripts/install-codex-plugin.mjs", "src/gui.tsx", "vite.gui.config.ts", "dist/gui-experimental.cjs"]) {
+    assert.equal(existsSync(path.join(installedDir, forbidden)), false, `legacy or probe tooling must not be packed: ${forbidden}`)
   }
+  assert.equal(installedPackage.exports["./gui-experimental"], "./gui/plugin.toml", "the GUI export must point at gui/plugin.toml")
+  assert.equal(JSON.stringify(installedPackage.exports).includes("gui-experimental.cjs"), false, "the package must not export a legacy GUI bundle")
+  assert.ok(Array.isArray(installedPackage.files) && installedPackage.files.includes("gui"), "the packaged files list must include the whole gui directory")
+  const guiManifest = parseToml(readFileSync(path.join(installedDir, "gui/plugin.toml"), "utf8"))
+  assert.equal(guiManifest.id, "flowgraph")
+  assert.equal(guiManifest.name, "FlowGraph")
+  assert.equal(guiManifest.version, VERSION)
+  assert.equal(guiManifest.contract, "1.22")
+  assert.equal(guiManifest.entry, "init.ts")
+  assert.deepEqual(guiManifest.capabilities, ["server-rpc"])
+  assert.equal(typeof guiManifest.description, "string")
+  assert.equal(guiManifest.os, undefined, "the GUI must not restrict platforms")
+  const guiTsconfig = JSON.parse(readFileSync(path.join(installedDir, "gui/tsconfig.json"), "utf8"))
+  assert.equal(guiTsconfig.extends, "@opencode/plugin/gui-experimental/tsconfig.json")
+  const guiSource = [
+    readFileSync(path.join(installedDir, "gui/init.ts"), "utf8"),
+    readFileSync(path.join(installedDir, "gui/model.ts"), "utf8"),
+  ].join("\n")
+  assert.doesNotMatch(guiSource, /@opencode\/plugin\/gui|solid-js|from\s+["']mermaid["']|from\s+["']vite["']/u, "the GUI must use the native Psychoscript runtime and components")
+  assert.doesNotMatch(guiSource, /\b(?:document|window|HTMLElement|innerHTML|querySelector|createElement|addEventListener)\b/u, "the GUI must not use browser DOM APIs")
+  assert.match(guiSource, /Server\.RpcAsync\(/u, "the GUI must call the server plugin through Server.RpcAsync")
+  assert.match(guiSource, /plugin\.defineWindow\(/u, "the GUI must use the documented plugin.defineWindow API")
   assert.equal("flowgraph-codex" in installedPackage.bin, false, "development-oriented Codex installer must not be exposed as a bin")
   assert.equal(installedPackage.bin["flowgraph-mcp"], "./dist/flowgraph-mcp.js")
   const pluginManifest = JSON.parse(readFileSync(path.join(installedDir, "plugin.json"), "utf8"))

@@ -68,6 +68,10 @@ export function syncVersion(version: string, options: { root?: string; source?: 
   const runtime = readFileSync(runtimeFile, "utf8")
   if (!/PLUGIN_VERSION = "[^"]+"/u.test(runtime)) throw new Error("src/version.ts has no PLUGIN_VERSION export")
   writeFileSync(runtimeFile, runtime.replace(/PLUGIN_VERSION = "[^"]+"/u, `PLUGIN_VERSION = "${version}"`))
+  const guiManifestFile = path.join(directory, "gui/plugin.toml")
+  const guiManifest = readFileSync(guiManifestFile, "utf8")
+  if (!/^version = "[^"]+"$/mu.test(guiManifest)) throw new Error("gui/plugin.toml has no version field")
+  writeFileSync(guiManifestFile, guiManifest.replace(/^version = "[^"]+"$/mu, `version = "${version}"`))
 }
 
 function requireStable(version: string): void {
