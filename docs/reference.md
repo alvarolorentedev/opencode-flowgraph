@@ -136,7 +136,7 @@ outside is rejected with exit code `2` rather than followed.
 @alvarolorentedev/opencode-flowgraph/workflow    Workflow schemas, graph, Mermaid, and validation helpers
 @alvarolorentedev/opencode-flowgraph/server      OpenCode server entry
 @alvarolorentedev/opencode-flowgraph/tui         TUI entry
-@alvarolorentedev/opencode-flowgraph/gui-experimental  Experimental Desktop GUI bundle
+@alvarolorentedev/opencode-flowgraph/gui-experimental  Native Desktop GUI plugin manifest (gui/plugin.toml)
 @alvarolorentedev/opencode-flowgraph/core        Portable schemas, workflow loader, validator, and harness contract
 @alvarolorentedev/opencode-flowgraph/runtime     Portable runtime factory
 @alvarolorentedev/opencode-flowgraph/storage     StoragePort and FileSystemStoragePort

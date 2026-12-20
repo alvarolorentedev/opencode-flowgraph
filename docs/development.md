@@ -23,17 +23,19 @@ node dist/cli.js --help
 `bun run test` runs `pretest`, which builds the portable entries and the CLI
 first. That keeps the built-artifact architecture assertion and
 `test/cli/built.test.ts` meaningful in CI and on a fresh clone. `bun run check`
-runs typecheck plus the full unit suite. `bun run build` explicitly produces
-`dist/core.js`, `dist/runtime.js`, `dist/storage.js`, `dist/harness.js`,
-`dist/harness-opencode.js`, `dist/harness-codex.js`, `dist/cli.js`, and the
-experimental GUI bundle. CI, release verification, and `prepublishOnly` reuse
-the portable and CLI artifacts from the test hook, then run `bun run build:gui`.
-After `bun run check && bun run build:gui`, `bun run verify:pack` packs the
-project, installs the tarball in a fresh temporary project, imports the
-portable entries, runs the CLI, exercises Copilot package MCP startup and the
-missing sign-in diagnostic, checks the Git-marketplace `@next` fallback, and
-executes one workflow through a test adapter. CI runs that verifier with real
-`npm pack` and `npm install`; local environments without npm fall back to Bun.
+runs typecheck (including the native GUI authoring types via
+`bun run typecheck:gui`) plus the full unit suite. `bun run build` explicitly
+produces `dist/core.js`, `dist/runtime.js`, `dist/storage.js`, `dist/harness.js`,
+`dist/harness-opencode.js`, `dist/harness-codex.js`, `dist/cli.js`,
+`dist/codex-mcp.js`, and `dist/flowgraph-mcp.js`; the GUI is native source in
+`gui/` and needs no bundle build. After `bun run check && bun run build`,
+`bun run verify:pack` packs the project, installs the tarball in a fresh
+temporary project, imports the portable entries, runs the CLI, validates the
+packed GUI manifest and files, checks the absence of the legacy `.cjs` GUI
+entrypoint, exercises Copilot package MCP startup and the missing sign-in
+diagnostic, checks the Git-marketplace `@next` fallback, and executes one
+workflow through a test adapter. CI runs that verifier with real `npm pack` and
+`npm install`; local environments without npm fall back to Bun.
 After a release is published, an opt-in registry check verifies a fresh
 candidate install, an update from an older version, the sign-in diagnostic, and
 uninstall preservation:
@@ -300,8 +302,9 @@ semantic-release analyzes, not only on pull-request titles:
 - `docs:`, `test:`, `ci:`, `build:`, `chore:`, `refactor:` and merge commits do
   not publish by themselves.
 
-Do not bump `package.json`, `plugin.json` or `src/version.ts` by hand. The
-Git-backed Codex catalog at `.agents/plugins/marketplace.json` deliberately
+Do not bump `package.json`, `plugin.json`, `src/version.ts` or
+`gui/plugin.toml` by hand. The Git-backed Codex catalog at
+`.agents/plugins/marketplace.json` deliberately
 selects the npm `next` dist-tag instead of a frozen version, so it never needs a
 release commit. `bun run lint:commits` runs commitlint over the commits since
 the previous release tag, skipping an empty range when the tag points at `HEAD`
@@ -326,10 +329,11 @@ strand a release. Pull-request branches never publish.
 5. `semantic-release` with `{ "name": "main", "channel": "next" }`. It allocates
    an ordinary SemVer version, generates notes, creates the immutable
    `v<version>` tag and a draft GitHub release with the packed tarball.
-6. The exec prepare hook syncs `package.json`, `plugin.json` and
-   `src/version.ts` and builds. `@semantic-release/npm` packs once into
-   `.release/` without publishing. The Codex marketplace selector stays `next`;
-   it is not rewritten to a version that the tagged tree cannot contain.
+6. The exec prepare hook syncs `package.json`, `plugin.json`,
+   `src/version.ts` and `gui/plugin.toml` and builds. `@semantic-release/npm`
+   packs once into `.release/` without publishing. The Codex marketplace
+   selector stays `next`; it is not rewritten to a version that the tagged tree
+   cannot contain.
 7. The exec publish hook verifies that exact file with
    `verify:pack --tarball`, records a publication attempt on the draft release,
    and runs `npm publish <tarball> --tag next --provenance --access public`.
@@ -498,18 +502,19 @@ standard plugins do not provide:
 
 | Component | Lines | Responsibility |
 | --- | ---: | --- |
-| `scripts/release.ts` | 353 | Sync the three packaged version files, prove and publish the exact tarball, attest the source SHA, bounded visibility reads, attempt marker, recovery and promotion identity checks. |
+| `scripts/release.ts` | 357 | Sync the packaged version files (including the GUI manifest), prove and publish the exact tarball, attest the source SHA, bounded visibility reads, attempt marker, recovery and promotion identity checks. |
 | `.github/workflows/release.yml` | 92 | Candidate gates, semantic-release run and exact-version recovery. |
 | `.github/workflows/promote.yml` | 89 | Exact-version promotion, tag verification and release stabilization. |
 | `.releaserc.json` | 25 | Declarative semantic-release policy and `main` -> `next`. |
 | `commitlint.config.js` | 6 | Conventional Commit enforcement policy. |
 | `scripts/verify-pack.mjs` (release delta) | 27 | `--tarball` verification without rebuilding. |
-| **Total** | **592** | |
+| **Total** | **596** | |
 
 Each remaining piece covers a guarantee standard plugins do not provide:
-`scripts/release.ts` keeps `package.json`, `plugin.json` and `src/version.ts`
-consistent, proves and publishes the already-packed tarball while attesting the
-actual source SHA, reads bounded registry visibility, records publication
+`scripts/release.ts` keeps `package.json`, `plugin.json`, `src/version.ts` and
+`gui/plugin.toml` consistent, proves and publishes the already-packed tarball
+while attesting the actual source SHA, reads bounded registry visibility,
+records publication
 attempts, recovers, and checks promotion identity; the workflows add gates,
 serialized ordering and exact-version dispatch; `.releaserc.json` and
 `commitlint.config.js` declare the standard release policy; and

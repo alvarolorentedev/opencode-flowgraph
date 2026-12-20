@@ -1,0 +1,10 @@
+#:schema ../node_modules/@opencode/plugin/gui-experimental/plugin.schema.json
+id = "flowgraph"
+name = "FlowGraph"
+version = "2.0.1"
+contract = "1.22"
+description = "Inspect, control, and start FlowGraph workflow runs from OpenCode Desktop"
+entry = "init.ts"
+capabilities = ["server-rpc"]
+license = "Apache-2.0"
+homepage = "https://github.com/alvarolorentedev/opencode-flowgraph"

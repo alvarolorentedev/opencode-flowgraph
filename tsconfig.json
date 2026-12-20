@@ -16,5 +16,5 @@
     "noEmit": true,
     "types": ["node", "vitest/globals"]
   },
-  "include": ["src", "test", "scripts", "index.ts", "rpc.ts", "vitest.config.ts", "vite.gui.config.ts"]
+  "include": ["src", "test", "scripts", "index.ts", "rpc.ts", "vitest.config.ts"]
 }

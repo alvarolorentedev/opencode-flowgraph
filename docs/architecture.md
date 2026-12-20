@@ -97,8 +97,11 @@ src/
   cli.ts                   Standalone `flowgraph` executable
   index.ts                 Thin OpenCode plugin composition root
   rpc.ts                   Public OpenCode RPC re-export
-  tui.tsx / gui.tsx / ui/  OpenCode UI surfaces
+  tui.tsx / ui/            OpenCode TUI surfaces and shared UI helpers
     ui/harness.ts          Pure harness capability and foreign-run copy
+gui/                       Native OpenCode Desktop Psychoscript GUI part
+  plugin.toml              Manifest (contract 1.22, server-rpc capability)
+  init.ts / model.ts       Window half: panel, command, menu and RPC presentation
 ```
 
 The portable folders are `execution/`, `workflow/`, `state/`, `storage/`,
@@ -434,4 +437,4 @@ Permission approvals remain native/host concerns. The core only reads pending re
 
 The adapter boundary is internal. A package split would add build, release, and import complexity before a second adapter exists. The architecture test and the contract suite make a later split mechanical.
 
-The package exposes the OpenCode entries (`.`, `./rpc`, `./server`, `./tui`, `./gui-experimental`, `./workflow`, `./contract`), portable entries (`./core`, `./runtime`, `./storage`, `./memory`), and direct native harness entries (`./harness`, `./harness/opencode`, `./harness/codex`) built into `dist/`. The `flowgraph` bin is `dist/cli.js` with a Node shebang. Portable bundles keep `@opencode/*` out of their dependency graph. Direct harness entries are isolated Node ESM bundles; importing them does not install or require `@opencode/plugin`, `@opentui/*`, plugin UI, or the workflow engine. OpenCode plugin dependencies remain peer dependencies so an existing plugin installation keeps working; a non-OpenCode host can use the direct harness entries without importing plugin UI, or install only the portable entries when that split is justified. A Copilot direct entry is intentionally absent until the upstream Copilot adapter lands and its tests pass.
+The package exposes the OpenCode entries (`.`, `./rpc`, `./server`, `./tui`, `./gui-experimental`, `./workflow`, `./contract`), portable entries (`./core`, `./runtime`, `./storage`, `./memory`), and direct native harness entries (`./harness`, `./harness/opencode`, `./harness/codex`) built into `dist/`. `./gui-experimental` points at the native `gui/plugin.toml` manifest and `gui/` sources loaded directly by OpenCode Desktop, not a compiled `dist/` bundle. The `flowgraph` bin is `dist/cli.js` with a Node shebang. Portable bundles keep `@opencode/*` out of their dependency graph. Direct harness entries are isolated Node ESM bundles; importing them does not install or require `@opencode/plugin`, `@opentui/*`, plugin UI, or the workflow engine. OpenCode plugin dependencies remain peer dependencies so an existing plugin installation keeps working; a non-OpenCode host can use the direct harness entries without importing plugin UI, or install only the portable entries when that split is justified. A Copilot direct entry is intentionally absent until the upstream Copilot adapter lands and its tests pass.

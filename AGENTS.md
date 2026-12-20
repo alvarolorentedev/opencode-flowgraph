@@ -23,8 +23,9 @@ module ownership; `docs/adapters.md`, `docs/interfaces.md`, and
   builds or tests hang, continue from a local-disk worktree or clone while
   preserving the original working tree.
 - Start with `bun install --frozen-lockfile`, then run `bun run check` before
-  handing off. Run `bun run build:gui` for GUI changes and
-  `bun run verify:pack` for package, export, CLI, or artifact changes.
+  handing off. The native `gui/` sources need no bundle build (`bun run check`
+  typechecks them with `bun run typecheck:gui`). Run `bun run verify:pack` for
+  package, export, CLI, GUI manifest, or artifact changes.
 - Run `bun run test:integration:pinned` for plugin startup, RPC, harness,
   recovery, or model-routing changes. It pins OpenCode 2.3.2 and runs both
   opt-in suites against local fixtures and a mock provider.
@@ -59,7 +60,7 @@ the maintainer trusted-publisher setup.
 
 ```sh
 bun run check
-bun run build:gui
+bun run typecheck:gui
 bun run verify:pack
 bun run test:integration:pinned
 ```
