@@ -5,6 +5,14 @@ description: Welcome users to FlowGraph and guide first-run workflow setup.
 
 # Get started with FlowGraph
 
+If `flowgraph_list` is available, use the MCP steps below. If the FlowGraph MCP
+tools are not available, follow [CLI mode](../flowgraph/references/cli.md) for
+discovery, authorized setup, and validation, then continue with the workflow
+work. Do not call an MCP tool just to test availability or move to the CLI after
+a policy denial.
+
+## MCP mode
+
 1. Call `flowgraph_list` to discover workflows and configured agent profiles in the open project.
 2. If a workflow is missing, explain that setup creates only missing starter files in the resolved workflow directory (normally `.flowgraph/`) and the harness agent directory (`.github/agents/*.agent.md` in Copilot or `.codex/agents/*.toml` in Codex), and ask before creating them. Then call `flowgraph_setup` and `flowgraph_list` again.
 3. If discovery includes a directory warning, explain which single directory FlowGraph selected and that definitions in other directories are ignored until the user moves them. Never move or delete workflow files automatically.
@@ -17,4 +25,4 @@ description: Welcome users to FlowGraph and guide first-run workflow setup.
 
 Example: “Use the development workflow to create `flowgraph-alpha-check.txt` containing `FlowGraph alpha verified`, then have the reviewer verify the exact contents.”
 
-FlowGraph works in VS Code 1.150.0 with Copilot Chat and Copilot CLI 1.0.63 (tested on macOS arm64; other platforms are untested), and in Codex Desktop with Codex CLI 0.172.0 or later. It requires Node.js 22.12 or later, a signed-in native Copilot/Codex account, and a trusted project. Copilot organizations must allow third-party MCP servers; if policy blocks them, say so and do not claim the plugin loaded. If a prerequisite is missing, say which app or runtime to update and where to enable project trust. Never ask the user to install Bun, clone FlowGraph, edit internal MCP settings, or share credentials.
+FlowGraph works in VS Code 1.150.0 with Copilot Chat and Copilot CLI 1.0.63 (tested on macOS arm64; other platforms are untested), and in Codex Desktop with Codex CLI 0.172.0 or later. It requires Node.js 22.12 or later, a signed-in native Copilot/Codex account, and a trusted project. Copilot organizations must allow the integration being used; MCP mode needs third-party MCP servers, while CLI mode needs terminal-launched processes and the Copilot SDK to be allowed. If policy blocks both, say that administrator authorization is required. If a prerequisite is missing, say which app or runtime to update and where to enable project trust. Never ask the user to install Bun, clone FlowGraph, edit internal MCP settings, share credentials, or bypass policy.

@@ -115,6 +115,41 @@ Use the installed `flowgraph` binary with `--harness copilot` to execute a
 workflow through your existing Copilot sign-in. `@latest` remains the promoted
 stable channel; `@next` is the candidate channel described in this guide.
 
+## Use the skill without FlowGraph MCP tools
+
+The FlowGraph skill can guide Copilot through the installed `flowgraph` CLI when
+the FlowGraph MCP tools are not available in the session. This is an alternative
+for environments that permit the Copilot SDK and terminal-launched processes
+while third-party MCP servers are disabled. It does not enable MCP, change
+organization policy, or supply credentials. If policy blocks both, administrator
+authorization is required.
+
+Install the CLI separately with your package manager, for example from the
+project with a pinned dependency or globally after confirming that is acceptable
+for the machine. A plugin installed from Git does not put the CLI on `PATH`. Use
+Node.js 22.12 or later and do not use `npx` to download the CLI implicitly.
+
+With the skill and CLI available, ask Copilot to use FlowGraph in the trusted
+project. The skill checks for MCP tools first and uses the existing MCP path when
+they are available. Otherwise it checks the CLI, asks before creating starter
+files with `flowgraph setup --harness copilot`, validates workflows against the
+`.github/agents/` profiles, and runs them through the Copilot SDK. Setup uses
+the same starter templates as MCP and preserves existing files.
+
+A CLI run executes in a terminal job and reports JSON progress. Use the terminal
+view to follow it. `flowgraph graph <run-id> --json` inspects an active or
+finished CLI run without taking control. The JSON includes a static Mermaid
+diagram; Copilot Chat may render it as a code block, but it has no interactive
+controls. Interactive graphs remain part of the MCP Apps path.
+
+FlowGraph permits only one controller per run. Pause, resume, cancel, and human
+responses work after the foreground run exits. To stop an active run, ask
+Copilot to interrupt only its terminal job; interruption preserves the
+checkpoint but is not a graceful pause. A human decision blocks the run so it can
+be answered with `flowgraph respond`. Native permission requests cannot be
+answered through the CLI, so an ungranted request stays blocked. Runs listing and
+inspection cover CLI state only, not runs started through another integration.
+
 ## What the plugin provides
 
 The plugin exposes discovery, setup, validation, run control, status, run

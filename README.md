@@ -199,6 +199,12 @@ GitHub Copilot SDK and your existing Copilot sign-in:
 flowgraph run development "Add retry handling" --harness copilot --copilot-permission-policy workspace
 ```
 
+The Copilot skill also falls back to this installed CLI when the FlowGraph MCP
+tools are unavailable. It asks before setup, uses the existing starter templates
+and `.github/agents/` profiles, and keeps interactive graphs and native
+permission approvals in MCP mode. See [using the skill without FlowGraph MCP
+tools](docs/copilot.md#use-the-skill-without-flowgraph-mcp-tools).
+
 The default permission policy is `deny`; `workspace` is a narrow opt-in for
 workspace file reads/writes outside protected paths. Copilot sessions never
 auto-approve tools, persist bounded session/admission/terminal records, and

@@ -22,7 +22,10 @@ const CORE_FILES = [
 ]
 
 const FORBIDDEN_IMPORT = /(?:from|import)\s*\(?\s*["'][^"']*(?:@opencode\/|adapters\/)[^"']*["']/u
-const ALLOWED_LAZY_CLI_IMPORT = /^\s*const\s+\{[^}]*\}\s*=\s*await import\("\.\/adapters\/copilot\/harness\.js"\)\s*$/u
+const ALLOWED_LAZY_CLI_IMPORTS = [
+  /^\s*const\s+\{[^}]*\}\s*=\s*await import\("\.\/adapters\/copilot\/harness\.js"\)\s*$/u,
+  /^\s*const\s+\{[^}]*\}\s*=\s*await import\("\.\/adapters\/copilot\/setup\.js"\)\s*$/u,
+]
 
 function sourceFiles(directory: string): string[] {
   const entries = readdirSync(directory, { withFileTypes: true })
@@ -40,7 +43,7 @@ describe("core / adapter boundary", () => {
       readFileSync(file, "utf8")
         .split(/\r?\n/u)
         .map((line, index) => ({ line, number: index + 1 }))
-        .filter(({ line }) => FORBIDDEN_IMPORT.test(line) && !(file === "src/cli.ts" && ALLOWED_LAZY_CLI_IMPORT.test(line)))
+        .filter(({ line }) => FORBIDDEN_IMPORT.test(line) && !(file === "src/cli.ts" && ALLOWED_LAZY_CLI_IMPORTS.some((allowed) => allowed.test(line))))
         .map(({ line, number }) => `${file}:${number}: ${line.trim()}`),
     )
     expect(violations).toEqual([])

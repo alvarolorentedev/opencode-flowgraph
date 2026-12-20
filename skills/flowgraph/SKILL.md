@@ -5,6 +5,15 @@ description: Discover, run, and supervise FlowGraph workflows in the current pro
 
 # FlowGraph workflows
 
+Choose the integration from the tools exposed in this session before acting.
+If `flowgraph_list` is available, use the MCP instructions below. If the
+FlowGraph MCP tools are not available, follow [CLI mode](references/cli.md).
+Do not call an MCP tool just to test whether MCP works. A server that is present
+but fails a permission or policy check is not permission to bypass that policy
+through the terminal; use CLI mode only when it is an allowed alternative.
+
+## MCP mode
+
 Use the FlowGraph tools for workflow discovery and supervision. Never use FlowGraph orchestration tools from inside a workflow node session; node work reports only through `flowgraph_report`.
 
 Workflow definitions are reusable across supported harnesses and normally live directly in `.flowgraph/`. Summarize any directory warning returned by discovery; FlowGraph uses one directory at a time and never moves definitions for the user.
@@ -23,3 +32,10 @@ Workflow definitions are reusable across supported harnesses and normally live d
 - Never claim a run is complete until status reports `completed`. A run owned by another controller is read-only here; reads show persisted state and controls fail with an ownership error.
 
 Keep the user-facing explanation about workflows, agents, progress, and results. Do not expose native session identifiers or implementation details.
+
+## CLI mode
+
+When the FlowGraph MCP tools are unavailable, read and follow
+[CLI mode](references/cli.md). The skill only guides the CLI; the CLI owns
+discovery, validation, execution, state, recovery, decisions, permissions, and
+inspection.

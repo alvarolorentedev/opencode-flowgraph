@@ -48,6 +48,7 @@ Commands:
   list                             List workflows
   validate <workflow-id>           Validate a workflow
   show <workflow-id>               Print a workflow's YAML
+  setup                            Create missing Copilot starter files
   run <workflow-id> "<objective>"  Run a workflow in the foreground
   runs                             List runs in CLI state
   graph <run-id>                   Show a run's workflow graph
@@ -74,7 +75,7 @@ Options:
   -v, --version                Show the version
 
 Exit codes: 0 ok/blocked/cancelled, 1 invalid/not-found/rejected, 2 usage, 3 adapter.
-Inspection works without an adapter. Execution commands require --harness copilot or --adapter-module.`
+Inspection works without an adapter. Setup requires --harness copilot. Execution commands require --harness copilot or --adapter-module.`
 
 const POLL_MS = 50
 
@@ -795,6 +796,28 @@ async function showWorkflow(context: Context): Promise<number> {
   return 0
 }
 
+async function setupWorkflow(context: Context): Promise<number> {
+  if (context.flags.harness !== "copilot") throw new UsageError("setup needs --harness copilot")
+  if (context.positionals.length > 0) throw new UsageError("setup does not take a workflow ID or objective")
+  const runtime = await openRuntime(context)
+  try {
+    await runtime.start()
+    const { setupCopilotStarter } = await import("./adapters/copilot/setup.js")
+    const result = await setupCopilotStarter(runtime)
+    if (context.flags.json) {
+      jsonLine(context, result)
+      return 0
+    }
+    const created = Array.isArray(result.created) ? result.created.map(String) : []
+    const present = Array.isArray(result.alreadyPresent) ? result.alreadyPresent.map(String) : []
+    write(context, created.length === 0 ? "Setup complete; starter files already present." : `Setup complete. Created: ${created.join(", ")}`)
+    if (created.length > 0 && present.length > 0) write(context, `Already present: ${present.join(", ")}`)
+    return 0
+  } finally {
+    await runtime.shutdown()
+  }
+}
+
 function storeFor(context: Context): WorkflowStore {
   return new WorkflowStore(new FileSystemStoragePort({ directory: context.stateDir }))
 }
@@ -1093,6 +1116,7 @@ async function dispatch(context: Context): Promise<number> {
     case "list": return listWorkflows(context)
     case "validate": return validateWorkflow(context)
     case "show": return showWorkflow(context)
+    case "setup": return setupWorkflow(context)
     case "run": return startRun(context)
     case "runs": return listRuns(context)
     case "graph": return runGraph(context)

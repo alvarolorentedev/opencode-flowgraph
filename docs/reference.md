@@ -46,13 +46,17 @@ flowgraph validate development
 flowgraph show development
 flowgraph runs
 flowgraph graph <run-id>
+flowgraph setup --harness copilot
 ```
 
 Workflow inspection, validation, and CLI-state inspection need no adapter.
 `flowgraph graph` prints the workflow diagram with node-state colors on a TTY
 and falls back to a compact node list when the graph does not fit. `validate`
 reports structural validity separately from agent resolution and never claims a
-workflow is fully valid without a native agent check.
+workflow is fully valid without a native agent check. `setup --harness copilot`
+creates only missing Copilot starter profiles and `.flowgraph/development.yaml`,
+using the same templates as the MCP setup operation. It never overwrites an
+existing file and validates existing configuration before finishing.
 
 Execution and run control need the built-in GitHub Copilot harness or an
 explicitly configured, trusted local adapter module:

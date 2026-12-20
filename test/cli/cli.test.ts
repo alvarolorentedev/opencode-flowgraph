@@ -443,6 +443,35 @@ describe("flowgraph CLI", () => {
     expect(result.err).toContain("createHarnessAdapter")
   })
 
+  it("creates only missing Copilot starter files through setup", async () => {
+    const project = await tempProject()
+    const first = await run(["--harness", "copilot", "setup", "--json"], project)
+    expect(first.code).toBe(0)
+    expect(JSON.parse(first.out.trim())).toMatchObject({
+      workflowID: "development",
+      created: [".github/agents/developer.agent.md", ".github/agents/reviewer.agent.md", ".flowgraph/development.yaml"],
+      alreadyPresent: [],
+    })
+    const workflowPath = path.join(project, ".flowgraph/development.yaml")
+    const custom = `${await fs.readFile(workflowPath, "utf8")}# user-owned\n`
+    await fs.writeFile(workflowPath, custom)
+    const second = await run(["--harness", "copilot", "setup"], project)
+    expect(second.code).toBe(0)
+    expect(second.out).toContain("starter files already present")
+    await expect(fs.readFile(path.join(project, ".flowgraph/development.yaml"), "utf8")).resolves.toBe(custom)
+  })
+
+  it("requires the Copilot harness and refuses invalid existing configuration during setup", async () => {
+    const project = await tempProject()
+    expect((await run(["setup"], project)).code).toBe(2)
+    await writeWorkflow(project, ".flowgraph", "development", "version: 1\nname: broken\nnodes: {}\n")
+    const result = await run(["--harness", "copilot", "setup", "--json"], project)
+    expect(result.code).toBe(1)
+    expect(JSON.parse(result.out.trim()).error.message).toContain("not ready")
+    await expect(fs.readFile(path.join(project, ".flowgraph/development.yaml"), "utf8"))
+      .resolves.toBe("version: 1\nname: broken\nnodes: {}\n")
+  })
+
   it("validates agent resolution when an adapter is supplied", async () => {
     const project = await tempProject()
     await writeWorkflow(project, ".flowgraph", "sample")
