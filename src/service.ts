@@ -15,6 +15,7 @@ import { contextHash } from "./state/associations.js"
 import { RunOwnershipError } from "./state/concurrency.js"
 import { KeyedMutex } from "./util/mutex.js"
 import { activeSteps, blockersOf, definitionOf, executionBudget, executionElapsed, initialize, projectCheckpoint, reviewGateID } from "./execution/checkpoint.js"
+import { supervisionOutput } from "./supervision.js"
 import { recoveryCheckpointRequiresConfirmation, runControls } from "./execution/lifecycle.js"
 import { newRunID } from "./util/ids.js"
 import { sha256 } from "./util/hash.js"
@@ -420,6 +421,11 @@ export class WorkflowService {
 
   harnessCapabilities(): HarnessCapabilities {
     return HarnessCapabilitiesSchema.parse(this.harness.capabilities)
+  }
+
+  async supervision(): Promise<ReturnType<typeof supervisionOutput>> {
+    const runs = await this.store.listAllRuns(this.project.id)
+    return supervisionOutput(this.project, runs, this.now())
   }
 
   async listRuns(status?: RunStatus, limit = 50): Promise<RunSummary[]> {

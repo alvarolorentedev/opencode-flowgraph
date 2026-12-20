@@ -32,6 +32,7 @@ import {
 } from "../../../contract.js"
 import { RunDetailSchema, StepRecordSchema } from "../../../state/types.js"
 import { HarnessCapabilitiesSchema } from "../../../execution/harness.js"
+import { SupervisionOutputSchema } from "../../../supervision.js"
 
 const errors = {
   not_found: DeclaredErrorSchema,
@@ -60,6 +61,11 @@ export const FlowgraphRpc = Rpc.define({
     harnessCapabilities: {
       input: z.object({}).strict().optional(),
       output: HarnessCapabilitiesSchema,
+    },
+    supervision: {
+      input: z.object({}).strict().optional(),
+      output: SupervisionOutputSchema,
+      errors,
     },
     listWorkflows: {
       input: z.object({}).strict().optional(),

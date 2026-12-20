@@ -9,6 +9,14 @@ export function createRpcHandlers(service: WorkflowService, capabilities: Capabi
 
     harnessCapabilities: async () => service.harnessCapabilities(),
 
+    supervision: async (_input: unknown, context: ErrorContext) => {
+      try {
+        return await service.supervision()
+      } catch (error) {
+        throw toRpcError(context, error)
+      }
+    },
+
     listWorkflows: async (_input: unknown, context: ErrorContext) => {
       try {
         return await service.listWorkflows()

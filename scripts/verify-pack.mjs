@@ -179,7 +179,8 @@ try {
     readFileSync(path.join(installedDir, "gui/model.ts"), "utf8"),
   ].join("\n")
   assert.doesNotMatch(guiSource, /@opencode\/plugin\/gui|solid-js|from\s+["']mermaid["']|from\s+["']vite["']/u, "the GUI must use the native Psychoscript runtime and components")
-  assert.doesNotMatch(guiSource, /\b(?:document|window|HTMLElement|innerHTML|querySelector|createElement|addEventListener)\b/u, "the GUI must not use browser DOM APIs")
+  // The host slot name "window.right" is a string, not a browser global.
+  assert.doesNotMatch(guiSource.replaceAll('"window.right"', '""'), /\b(?:document|window|HTMLElement|innerHTML|querySelector|createElement|addEventListener)\b/u, "the GUI must not use browser DOM APIs")
   assert.match(guiSource, /Server\.RpcAsync\(/u, "the GUI must call the server plugin through Server.RpcAsync")
   assert.match(guiSource, /plugin\.defineWindow\(/u, "the GUI must use the documented plugin.defineWindow API")
   assert.equal("flowgraph-codex" in installedPackage.bin, false, "development-oriented Codex installer must not be exposed as a bin")

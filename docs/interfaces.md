@@ -97,6 +97,7 @@ Omit `nodeID` when exactly one human step is waiting. A decision is stored as a 
 |---|---|
 | `capabilities` | Plugin, RPC, schema, feature, and limit versions (`limits.maxObjectiveBytes` is `null` when no application objective cap is imposed) |
 | `harnessCapabilities` | Active adapter's validated harness capabilities (identity, agents, sessions, results, permissions, security, usage, audit) |
+| `supervision` | Project-key executions across its worktrees, with engine-derived attention and progress facts |
 | `listWorkflows` | Discover project workflows and validation state |
 | `getWorkflow` | Raw YAML, validated graph, agents, Mermaid |
 | `validateWorkflow` | Validate YAML without writing |
@@ -455,6 +456,46 @@ The **Workflow** command opens a run picker containing every run on the current 
 
 Runs are stored in the plugin storage of the server that started them. The GUI calls the server plugin through `Server.RpcAsync` on the panel's server, so the TUI and Desktop must use the same server to see the same runs.
 
+### Global supervision and notifications
+
+The Desktop part starts one execution supervisor per window when the plugin
+loads, independent of whether a FlowGraph graph or the global panel is mounted.
+It enumerates the directories of known sessions across servers and calls
+`supervision` for each distinct project directory. The server method reads the
+project key's complete run inventory, so sibling worktrees appear as separate
+executions grouped under their shared project identity. Only projects that
+return executions are shown; unrelated OpenCode workspaces are not.
+
+The portable projection in `src/supervision.ts` derives attention from engine
+facts: a human gate, a confirmed terminal failure, a confirmed interruption or
+manual recovery, and a permission wait. Automatic recovery retries are not
+attention. Connection failures preserve the last snapshot and show a stale
+warning; they never turn an execution into a failure or completion. Progress is
+shown as active node/agent stages, branch count, completed activity count and
+elapsed execution time, never as a percentage.
+
+The native right-hand panel opens from **Workflow activity** or from the compact
+titlebar attention item. It groups by logical project, filters by project, and
+collapses recent terminal executions. Opening a card targets that run in the
+existing Workflow graph panel in its session. An associated session header can
+show its own workflow stage or attention condition and links to the same graph;
+there is no per-conversation copy of the global overview.
+
+Native notifications are emitted only for new notifiable attention conditions.
+A deterministic ID based on server, project and condition occurrence lets the
+host deduplicate repeated observations and multiple windows. Hydration and
+reconnection snapshots are silent, so neither a reload nor a disconnect replays
+old alerts. Notification clicks open the session and target the execution's
+graph. Dismissing an OS notification does not change execution state.
+Permission waits stay visible in the panel but use the harness's native
+permission notification instead of a second FlowGraph alert. Completion and
+cancellation notifications are not emitted.
+
+FlowGraph owns workflow-level intervention notifications. When a Taskfeed job
+contains a FlowGraph execution with an actionable condition, Taskfeed should
+suppress its generic task-failure notification and link to the FlowGraph run;
+FlowGraph does not inspect Taskfeed metadata or require Taskfeed to operate.
+
 ### Requirements
 
 - OpenCode Desktop 2.6.6, which implements GUI plugin contract `1.22`.
@@ -470,8 +511,9 @@ loads and types-strips the folder directly, with no bundle build step:
 ```text
 gui/
 ├── plugin.toml   FlowGraph manifest (contract 1.22, entry init.ts, server-rpc)
-├── init.ts       plugin.defineWindow: panel, command, session.panel menu item
+├── init.ts       plugin.defineWindow: panel, global activity, session chip, notifications
 ├── model.ts      RPC/presentation helpers for the existing FlowGraph RPC
+├── supervision.ts project grouping, stale handling, notification deduplication
 └── tsconfig.json extends @opencode/plugin/gui-experimental/tsconfig.json
 ```
 

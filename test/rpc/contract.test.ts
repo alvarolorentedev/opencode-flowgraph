@@ -29,6 +29,7 @@ describe("flowgraph RPC contract", () => {
         "retireContext",
         "saveWorkflow",
         "startRun",
+        "supervision",
         "validateWorkflow",
       ].sort(),
     )

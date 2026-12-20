@@ -172,6 +172,53 @@ export type HarnessCapabilityState =
   | { status: "ready"; capabilities: HarnessCapabilities }
   | { status: "error" }
 
+export type SupervisionAttention = {
+  kind: "human_input" | "failure" | "recovery" | "permission"
+  key: string
+  message: string
+  since: number
+  nodeID?: string
+  stepID?: string
+  sessionID?: string
+  notifiable: boolean
+}
+
+export type SupervisionActiveStep = {
+  nodeID: string
+  label: string
+  agentID: string
+  sessionID: string
+  attempt: number
+  startedAt: number
+}
+
+export type SupervisionExecution = {
+  runID: string
+  workflowID: string
+  objective: string
+  project: { id: string; canonical: string; directory: string }
+  status: RunStatus
+  revision: number
+  currentNode: string | null
+  activeSteps: SupervisionActiveStep[]
+  completedSteps: number
+  attention: SupervisionAttention[]
+  runSessionID: string | null
+  startedAt: number
+  createdAt: number
+  updatedAt: number
+  completedAt?: number
+  elapsedMs: number
+  failureMessage?: string
+  blockerMessage?: string
+}
+
+export type SupervisionOutput = {
+  generatedAt: number
+  project: { id: string; canonical: string; directory: string }
+  executions: SupervisionExecution[]
+}
+
 export type LocatedRun = {
   run: RunSummary
   directory: string
@@ -341,6 +388,8 @@ export function createFlowgraphRpc(send: RpcSend) {
   return {
     harnessCapabilities: (options?: RpcOptions) =>
       call<HarnessCapabilities>("harnessCapabilities", undefined, options),
+    supervision: (options?: RpcOptions) =>
+      call<SupervisionOutput>("supervision", undefined, options),
     listWorkflows: (options?: RpcOptions) => call<ListWorkflowsOutput>("listWorkflows", undefined, options),
     startRun: (input: StartRunInput, options?: RpcOptions) =>
       call<StartRunOutput>("startRun", input, options),

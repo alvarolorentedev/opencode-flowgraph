@@ -1,6 +1,20 @@
 import plugin from "@opencode/plugin"
 import ui from "@opencode/ui"
 import {
+  attentionLabel,
+  elapsedLabel,
+  executionTitle,
+  ExecutionSupervisor,
+  isActive,
+  isTerminal,
+  projectGroupKey,
+  repositoryLabel,
+  type GlobalRow,
+  type GlobalSnapshot,
+  type ScopeTarget,
+  type SupervisorNotice,
+} from "./supervision"
+import {
   activeSessionOf,
   childStepSummary,
   createFlowgraphRpc,
@@ -38,6 +52,7 @@ import {
   type RpcSend,
   type RunGraphNode,
   type RunGraphOutput,
+  type SupervisionExecution,
 } from "./model"
 
 const TAB_ID = "graph"
@@ -340,8 +355,10 @@ export default plugin.defineWindow((ctx) => {
     Tabs.Open({ ...(serverId ? { server: serverId } : {}), sessionId, focus: true })
   }
 
-  function openRun(serverId: string, runSessionID: string, directory?: string) {
-    readOnlyTarget = undefined
+  function openRun(serverId: string, runSessionID: string, directory?: string, runID?: string) {
+    readOnlyTarget = runID && directory
+      ? { key: hostKey(serverId, runSessionID), directory, runID }
+      : undefined
     if (directory) knownDirectories.set(`${serverId}\n${runSessionID}`, directory)
     changed.Fire()
     openSession(serverId, runSessionID)
@@ -975,8 +992,407 @@ export default plugin.defineWindow((ctx) => {
     })
   }
 
+  const Notifications = ctx.GetService("Notifications")
+  const knownGlobalScopes = new Map<string, ScopeTarget>()
+  const globalChanged = ctx.CreateSignal()
+  let globalOpen = false
+  let globalFilter: string | undefined
+  let globalRecentOpen = false
+
+  function serverName(serverId: string): string {
+    return Servers.List().find((server) => server.key === serverId)?.name ?? serverId
+  }
+
+  function globalScopeTargets(): ScopeTarget[] {
+    const targets = new Map<string, ScopeTarget>()
+    const add = (serverId: string | undefined, directory: string | undefined) => {
+      if (!serverId || !directory) return
+      targets.set(`${serverId}\n${directory}`, { serverId, directory })
+    }
+    for (const session of Sessions.List({ server: "*" })) add(session.serverId, session.directory)
+    const routed = Sessions.Routed()
+    if (routed) add(routed.serverId || currentServerKey(), routed.directory)
+    for (const target of knownGlobalScopes.values()) add(target.serverId, target.directory)
+    return [...targets.values()]
+  }
+
+  async function loadGlobalScope(target: ScopeTarget) {
+    const output = await withTimeout(
+      rpcFor(target.serverId).supervision({ directory: target.directory }),
+      LOAD_TIMEOUT_MS,
+      "Workflow supervision timed out",
+    )
+    if (output.executions.length > 0) {
+      knownGlobalScopes.set(`${target.serverId}\n${target.directory}`, target)
+    }
+    return output
+  }
+
+  function openGlobalExecution(serverId: string, execution: SupervisionExecution, preferredSession?: string) {
+    const sessionId = preferredSession ?? execution.runSessionID
+    if (!sessionId) {
+      toast("This execution has no session to open.", "error")
+      return
+    }
+    openRun(serverId, sessionId, execution.project.directory, execution.runID)
+  }
+
+  function notifyGlobal(notice: SupervisorNotice) {
+    const execution = notice.execution
+    const sessionId = notice.attention.sessionID ?? execution.runSessionID ?? undefined
+    const explanation = notice.attention.kind === "human_input"
+      ? "A workflow step is waiting for your decision."
+      : notice.attention.kind === "failure"
+        ? "The workflow stopped and needs intervention."
+        : "The workflow is interrupted and needs recovery."
+    Notifications.Notify({
+      id: `flowgraph:${notice.serverId}:${execution.project.id}:${notice.attention.key}`,
+      title: `FlowGraph · ${attentionLabel(notice.attention.kind)}`,
+      body: `${repositoryLabel(execution.project.directory)} · ${execution.workflowID}\n${explanation}`,
+      ...(sessionId ? { sessionId } : {}),
+      server: notice.serverId,
+      variant: notice.attention.kind === "failure" ? "error" : "default",
+      onClick: () => openGlobalExecution(notice.serverId, execution, sessionId),
+    })
+  }
+
+  const globalSupervisor = new ExecutionSupervisor({
+    scopes: globalScopeTargets,
+    load: loadGlobalScope,
+    notify: notifyGlobal,
+    onChange: () => {
+      if (!disposed) globalChanged.Fire()
+    },
+  })
+
+  function toggleGlobal() {
+    globalOpen = !globalOpen
+    globalChanged.Fire()
+  }
+
+  function executionStatusLabel(execution: SupervisionExecution): string {
+    if (execution.attention.length > 0) return attentionLabel(execution.attention[0]!.kind)
+    switch (execution.status) {
+      case "running": return "Running"
+      case "pausing": return "Pausing"
+      case "paused": return "Paused"
+      case "blocked": return "Waiting"
+      case "completed": return "Completed"
+      case "failed": return "Failed"
+      case "cancelled": return "Cancelled"
+    }
+  }
+
+  function executionBadgeTone(execution: SupervisionExecution): "neutral" | "accent" | "subtle" | "warning" | "danger" | "success" {
+    if (execution.attention.length > 0) return execution.attention[0]!.kind === "failure" ? "danger" : "warning"
+    if (execution.status === "completed") return "success"
+    if (execution.status === "failed") return "danger"
+    if (execution.status === "cancelled") return "subtle"
+    return "accent"
+  }
+
+  function renderExecutionCard(view: View, row: GlobalRow): UiNode {
+    const execution = row.execution
+    const firstAttention = execution.attention[0]
+    const stage = execution.activeSteps
+      .map((step) => `${step.label} · ${step.agentID}`)
+      .join(" + ")
+    const progress = execution.activeSteps.length > 1
+      ? `${execution.activeSteps.length} branches · ${execution.completedSteps} steps · ${elapsedLabel(execution.elapsedMs)}`
+      : `${execution.completedSteps} steps · ${elapsedLabel(execution.elapsedMs)}`
+    return ui.frame(
+      {
+        key: `execution-${row.serverId}-${execution.project.id}-${execution.runID}`,
+        w: "full",
+        pad: 8,
+        gap: 4,
+        radius: 6,
+        fill: "surface-1",
+        border: "border-weak",
+        borderWidth: 1,
+      },
+      [
+        ui.row({ key: "head", w: "full", gap: 6, justify: "between", align: "center" }, [
+          ui.text(
+            `${repositoryLabel(execution.project.directory)} · ${execution.workflowID}`,
+            { key: "identity", size: 12, weight: "medium", color: "text-weak", grow: 1 },
+          ),
+          ui.badge({ key: "status", text: executionStatusLabel(execution), variant: executionBadgeTone(execution) }),
+        ]),
+        ui.text(executionTitle(execution), { key: "title", size: 13, weight: "semibold", color: "text-base", wrap: true }),
+        ...(firstAttention
+          ? [ui.text(`${attentionLabel(firstAttention.kind)} · ${firstAttention.message}`, {
+              key: "attention",
+              size: 12,
+              color: "text-base",
+              wrap: true,
+            })]
+          : []),
+        ...(stage ? [ui.text(stage, { key: "stage", size: 12, color: "text-weak", wrap: true })] : []),
+        ui.row({ key: "meta", w: "full", gap: 6, align: "center" }, [
+          ui.text(progress, { key: "progress", size: 11, color: "text-weak", grow: 1 }),
+          ...(globalSupervisor.snapshot().connectedServers.length > 1 || row.serverId !== "local"
+            ? [ui.text(serverName(row.serverId), { key: "server", size: 11, color: "text-weak" })]
+            : []),
+          ui.button({
+            key: "open",
+            text: "Open",
+            size: "small",
+            variant: "outline",
+            help: "Open the workflow graph for this execution",
+            onPress: view.Handler(() => {
+              openGlobalExecution(row.serverId, execution, firstAttention?.sessionID)
+            }),
+          }),
+        ]),
+      ],
+    )
+  }
+
+  function renderGlobalSection(view: View, rows: GlobalRow[], empty: string): UiNode {
+    if (rows.length === 0) {
+      return ui.text(empty, { key: "empty", size: 12, color: "text-weak" })
+    }
+    const groups = new Map<string, { label: string; directory: string; rows: GlobalRow[] }>()
+    for (const row of rows) {
+      const key = projectGroupKey(row.serverId, row.execution)
+      const directory = row.execution.project.directory
+      const group = groups.get(key) ?? { label: repositoryLabel(directory), directory, rows: [] }
+      if (directory.length < group.directory.length) {
+        group.directory = directory
+        group.label = repositoryLabel(directory)
+      }
+      group.rows.push(row)
+      groups.set(key, group)
+    }
+    const children: UiNode[] = []
+    for (const [key, group] of [...groups].sort((left, right) => left[1].label.localeCompare(right[1].label))) {
+      children.push(ui.text(group.label, { key: `repo-${key}`, size: 12, weight: "semibold", color: "text-weak" }))
+      for (const row of group.rows) children.push(renderExecutionCard(view, row))
+    }
+    return ui.col({ key: "rows", w: "full", gap: 8 }, children)
+  }
+
+  function renderGlobalPanel(view: View, props: { width?: number; height?: number }): UiNode | null {
+    return view.Memo(
+      "flowgraph-global",
+      `${globalChanged.Version()}:${globalOpen}:${globalFilter ?? ""}:${globalRecentOpen}:${props.width ?? 0}:${props.height ?? 0}`,
+      () => {
+        const snapshot = globalSupervisor.snapshot()
+        const groups = new Map<string, { label: string; directory: string; serverId: string }>()
+        for (const row of snapshot.rows) {
+          const key = projectGroupKey(row.serverId, row.execution)
+          const directory = row.execution.project.directory
+          const existing = groups.get(key)
+          if (!existing) {
+            groups.set(key, { label: repositoryLabel(directory), directory, serverId: row.serverId })
+          } else if (directory.length < existing.directory.length) {
+            existing.directory = directory
+            existing.label = repositoryLabel(directory)
+          }
+        }
+        const filter = globalFilter && groups.has(globalFilter) ? globalFilter : undefined
+        const visible = filter ? snapshot.rows.filter((row) => projectGroupKey(row.serverId, row.execution) === filter) : snapshot.rows
+        const attention = visible.filter((row) => row.execution.attention.length > 0)
+        const running = visible.filter((row) => isActive(row.execution))
+        const recent = visible.filter((row) => isTerminal(row.execution))
+        const children: UiNode[] = [
+          ui.row({ key: "header", w: "full", gap: 6, align: "center" }, [
+            ui.text("FlowGraph", { key: "title", size: 14, weight: "semibold", color: "text-base", grow: 1 }),
+            ui.text(snapshot.loading ? "Updating…" : `${snapshot.rows.length} executions`, {
+              key: "count",
+              size: 11,
+              color: "text-weak",
+            }),
+            ui.button({
+              key: "collapse",
+              text: "Collapse",
+              size: "small",
+              variant: "ghost",
+              help: "Close the global workflow panel without closing the conversation",
+              onPress: view.Handler(() => {
+                globalOpen = false
+                globalChanged.Fire()
+              }),
+            }),
+          ]),
+        ]
+        if (snapshot.failures.length > 0) {
+          const names = [...new Set(snapshot.failures.map((failure) => serverName(failure.serverId)))].join(", ")
+          children.push(ui.text(
+            `Connection unavailable (${names}). Showing last known state; no execution is marked finished.`,
+            { key: "stale", size: 12, color: "status-warning", wrap: true, w: "full", role: "alert" },
+          ))
+        }
+        if (groups.size > 1 || filter) {
+          const chips: UiNode[] = [
+            ui.button({
+              key: "filter-all",
+              text: "All projects",
+              size: "small",
+              variant: "outline",
+              pressed: filter === undefined,
+              onPress: view.Handler(() => {
+                globalFilter = undefined
+                globalChanged.Fire()
+              }),
+            }),
+          ]
+          for (const [key, group] of groups) {
+            chips.push(ui.button({
+              key: `filter-${key}`,
+              text: group.label,
+              size: "small",
+              variant: "outline",
+              pressed: filter === key,
+              onPress: view.Handler(() => {
+                globalFilter = key
+                globalChanged.Fire()
+              }),
+            }))
+          }
+          children.push(ui.row({ key: "filters", w: "full", gap: 4, wrap: true }, chips))
+        }
+        if (snapshot.rows.length === 0 && snapshot.failures.length === 0) {
+          children.push(ui.text("No FlowGraph executions in the projects with open sessions.", {
+            key: "empty",
+            size: 12,
+            color: "text-weak",
+            wrap: true,
+          }))
+        } else {
+          children.push(ui.text(`Needs attention · ${attention.length}`, {
+            key: "attention-title",
+            size: 12,
+            weight: "semibold",
+            color: attention.length > 0 ? "status-warning" : "text-weak",
+          }))
+          children.push(renderGlobalSection(view, attention, "Nothing needs attention."))
+          children.push(ui.text(`Running · ${running.length}`, {
+            key: "running-title",
+            size: 12,
+            weight: "semibold",
+            color: "text-weak",
+          }))
+          children.push(renderGlobalSection(view, running, "No active executions."))
+          children.push(ui.collapsible(
+            {
+              key: "recent",
+              title: `Recent · ${recent.length}`,
+              open: globalRecentOpen,
+              size: "small",
+              onToggle: view.Handler((event) => {
+                globalRecentOpen = event.open === true
+                globalChanged.Fire()
+              }),
+            },
+            [renderGlobalSection(view, recent, "No recent executions.")],
+          ))
+        }
+        return ui.col(
+          {
+            key: "global-panel",
+            w: "full",
+            h: "full",
+            minH: 0,
+            pad: 10,
+            gap: 10,
+            scrollY: true,
+            fill: "bg-base",
+          },
+          children,
+        )
+      },
+    )
+  }
+
+  ctx.AddCommand({
+    id: "supervision",
+    title: "Workflow activity",
+    description: "Open global workflow supervision across projects",
+    group: "Workflow",
+    run: () => toggleGlobal(),
+  })
+
+  ctx.AddTitlebarItem({
+    id: "supervision",
+    alwaysInTitlebar: true,
+    show: () => {
+      const snapshot = globalSupervisor.snapshot()
+      const attention = snapshot.rows.filter((row) => row.execution.attention.length > 0).length
+      if (attention === 0 && !globalOpen) return null
+      return {
+        label: attention > 0 ? `${attention} attention` : "FlowGraph",
+        title: attention > 0
+          ? `${attention} FlowGraph execution${attention === 1 ? "" : "s"} need attention`
+          : "FlowGraph workflow activity",
+        pressed: globalOpen,
+      }
+    },
+    run: () => toggleGlobal(),
+  })
+
+  ctx.AddSlot({
+    id: "supervision",
+    at: "window.right",
+    order: 50,
+    render: (view, props) => globalOpen ? renderGlobalPanel(view, props) : null,
+  })
+
+  ctx.AddSlot({
+    id: "session-workflow",
+    at: "session.header",
+    order: 50,
+    render: (view, props) => {
+      if (!props.sessionId) return null
+      return view.Memo(
+        "flowgraph-session-workflow",
+        `${globalChanged.Version()}:${props.sessionId}:${props.server ?? ""}`,
+        () => {
+          const snapshot = globalSupervisor.snapshot()
+          const row = snapshot.rows.find((candidate) =>
+            (!props.server || candidate.serverId === props.server) &&
+            (candidate.execution.runSessionID === props.sessionId ||
+              candidate.execution.activeSteps.some((step) => step.sessionID === props.sessionId) ||
+              candidate.execution.attention.some((attention) => attention.sessionID === props.sessionId)),
+          )
+          if (!row) return null
+          const execution = row.execution
+          const attention = execution.attention.find((item) => !props.sessionId || item.sessionID === props.sessionId) ?? execution.attention[0]
+          if (!attention && isTerminal(execution)) return null
+          const owner = execution.runSessionID === props.sessionId
+          const active = execution.activeSteps.find((step) => step.sessionID === props.sessionId) ?? execution.activeSteps[0]
+          const label = attention
+            ? attentionLabel(attention.kind)
+            : owner
+              ? active?.label ?? executionStatusLabel(execution)
+              : "part of workflow"
+          return ui.button({
+            key: "session-workflow-chip",
+            text: `${execution.workflowID} · ${label}`,
+            size: "small",
+            variant: "ghost",
+            help: `Open ${execution.workflowID} workflow details`,
+            onPress: view.Handler(() => {
+              openGlobalExecution(row.serverId, execution, props.sessionId)
+            }),
+          })
+        },
+      )
+    },
+  })
+
+  const globalEventConnections = Servers.List().map((server) =>
+    Server.OnEvent("rpc.flowgraph.runUpdated", { server: server.key }).Connect(() => {
+      globalSupervisor.requestRefresh()
+    }),
+  )
+  globalSupervisor.start()
+
   ctx.Disposing.Connect(() => {
     disposed = true
+    for (const connection of globalEventConnections) connection.Disconnect()
+    globalSupervisor.stop()
     stopWatcher(active)
     active = undefined
   })
