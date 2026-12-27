@@ -12,6 +12,11 @@ import type {
   SubmissionState,
 } from "../../execution/harness.js"
 import { auditFromMessages, hasProviderAccounting, latestIdle, usageFromSession } from "./results.js"
+import {
+  classifySessionInfo,
+  classifySessionMetadata,
+  type RunScopeGuard,
+} from "./run-scope-guard.js"
 import type { SessionMessage } from "./types.js"
 
 export type OpenCodeModelRef = { providerID: string; id: string; variant?: string }
@@ -113,7 +118,11 @@ export type OpenCodeAdapterConfig = {
   workspace?: string
   /** Host options merged over connection.options for coordinatorModel/background options. */
   options?: Readonly<Record<string, unknown>>
+  /** Plugin-mode run-scope registry; direct mode never registers a grouping session. */
+  runScopes?: Pick<RunScopeGuard, "registerRoot">
 }
+
+const MAX_DIRECT_ANCESTRY = 32
 
 type ModelRef = { providerID: string; id: string; variant?: string }
 
@@ -274,6 +283,8 @@ export class OpenCodeAdapter implements HarnessAdapter {
   readonly capabilities: HarnessCapabilities
   private readonly options: Readonly<Record<string, unknown>>
   private readonly workspaceOverride?: string
+  private readonly direct: boolean
+  private readonly runScopes?: Pick<RunScopeGuard, "registerRoot">
 
   constructor(
     private readonly ctx: OpenCodeConnection,
@@ -282,12 +293,14 @@ export class OpenCodeAdapter implements HarnessAdapter {
     this.options = { ...(ctx.options ?? {}), ...(config.options ?? {}) }
     this.workspaceOverride = config.workspace
     const direct = config.direct === true
+    this.direct = direct
+    this.runScopes = config.runScopes
     this.capabilities = {
       id: "opencode",
       displayName: "OpenCode",
       version: ctx.app.version,
       agents: { discovery: "native" },
-      sessions: { runScope: true, adoptLegacyRuns: !direct, reuse: true },
+      sessions: { runScope: !direct, adoptLegacyRuns: !direct, reuse: true },
       results: direct
         ? { mechanism: "none", corrections: false }
         : { mechanism: "native_tool", corrections: true },
@@ -367,6 +380,9 @@ export class OpenCodeAdapter implements HarnessAdapter {
     metadata: Record<string, string>
     workspace?: string
   }): Promise<{ ref: SessionRef }> {
+    if (this.direct) {
+      throw new Error("direct OpenCode adapter cannot create run scopes without an execution guard")
+    }
     const model = await this.coordinatorModel()
     const override = input.workspace ?? this.workspaceOverride
     const workspace = override ?? this.ctx.location?.directory
@@ -378,6 +394,7 @@ export class OpenCodeAdapter implements HarnessAdapter {
       ...(model === undefined ? {} : { model }),
     })
     this.verifyCreatedSession(session, input, workspace)
+    this.runScopes?.registerRoot(session.id)
     return { ref: session.id }
   }
 
@@ -389,6 +406,11 @@ export class OpenCodeAdapter implements HarnessAdapter {
     parent?: SessionRef
     workspace?: string
   }): Promise<{ ref: SessionRef }> {
+    const effectiveMetadata =
+      input.parent === undefined ? input.metadata : { ...input.metadata, runSessionID: input.parent }
+    if (this.direct) {
+      await this.assertDirectProposedSession(input.metadata, effectiveMetadata, input.parent)
+    }
     const agent = await this.resolveAgent(input.agentRef)
     if (!agent) throw new Error(`agent "${input.agentRef}" is unavailable`)
     if (agent.selectable === false) {
@@ -412,12 +434,11 @@ export class OpenCodeAdapter implements HarnessAdapter {
       // recovery. OpenCode has no supported way to stop a child completion from
       // waking its parent, so the run scope's optional coordinatorModel controls
       // that turn instead.
-      metadata:
-        input.parent === undefined ? input.metadata : { ...input.metadata, runSessionID: input.parent },
+      metadata: effectiveMetadata,
       // Leave unavailable models unset so OpenCode can use its normal model fallback.
       ...(available && model !== undefined ? { model } : {}),
     })
-    this.verifyCreatedSession(session, input, workspace)
+    this.verifyCreatedSession(session, { ...input, metadata: effectiveMetadata }, workspace)
     return { ref: session.id }
   }
 
@@ -426,13 +447,144 @@ export class OpenCodeAdapter implements HarnessAdapter {
     input: { ref?: SessionRef; metadata: Record<string, string>; parent?: SessionRef },
     workspace: string | undefined,
   ): void {
-    if (input.ref === undefined) return
-    if (session.id !== input.ref ||
+    const metadata = session.metadata
+    const invalidMetadata = metadata !== undefined &&
+      (metadata === null || typeof metadata !== "object" || Array.isArray(metadata))
+    const metadataMismatch = invalidMetadata ||
+      Object.entries(input.metadata).some(([key, value]) =>
+        metadata === null || typeof metadata !== "object" || Array.isArray(metadata)
+          ? true
+          : metadata[key] !== value)
+    if (typeof session.id !== "string" || session.id.length === 0 ||
+        (input.ref !== undefined && session.id !== input.ref) ||
         (workspace !== undefined &&
           (session.location?.directory === undefined || !sameDirectory(session.location.directory, workspace))) ||
         session.parentID !== input.parent ||
-        Object.entries(input.metadata).some(([key, value]) => session.metadata?.[key] !== value)) {
-      throw new Error("OpenCode returned a session outside the reserved execution identity")
+        metadataMismatch) {
+      throw new Error("OpenCode returned a session outside the requested execution identity")
+    }
+  }
+
+  private directMetadataRecord(metadata: unknown): Record<string, unknown> | undefined {
+    if (metadata === undefined) return undefined
+    if (metadata === null || typeof metadata !== "object" || Array.isArray(metadata)) {
+      throw new Error("cannot verify direct OpenCode session metadata")
+    }
+    return metadata as Record<string, unknown>
+  }
+
+  private directSessionLinks(
+    metadata: Record<string, unknown> | undefined,
+    parentID: unknown,
+    sessionID: string,
+  ): { parentID?: string; runSessionID?: string; workflowNode: boolean } {
+    if (parentID !== undefined && (typeof parentID !== "string" || parentID.length === 0)) {
+      throw new Error(`cannot verify direct OpenCode parent relationship for session "${sessionID}"`)
+    }
+    const hasRunSessionID = metadata !== undefined && Object.prototype.hasOwnProperty.call(metadata, "runSessionID")
+    let runSessionID: string | undefined
+    if (hasRunSessionID) {
+      const value = metadata!.runSessionID
+      if (typeof value !== "string" || value.length === 0) {
+        throw new Error(`cannot verify direct OpenCode runSessionID for session "${sessionID}"`)
+      }
+      if (typeof parentID !== "string" || value !== parentID) {
+        throw new Error(`conflicting direct OpenCode runSessionID and parentID for session "${sessionID}"`)
+      }
+      runSessionID = value
+    }
+    const workflowNode = metadata?.plugin === "flowgraph" && metadata.kind === "workflow-node"
+    if (workflowNode && (runSessionID === undefined || typeof parentID !== "string")) {
+      throw new Error(`workflow-node session "${sessionID}" is missing a matching runSessionID association`)
+    }
+    return {
+      ...(typeof parentID === "string" ? { parentID } : {}),
+      ...(runSessionID === undefined ? {} : { runSessionID }),
+      workflowNode,
+    }
+  }
+
+  private async verifyDirectGraph(
+    startID: string | undefined,
+    parentID: string | undefined,
+    initial?: OpenCodeSessionInfo,
+  ): Promise<void> {
+    const path = new Set<string>()
+    const verified = new Set<string>()
+    let fetched = 0
+
+    const visit = async (sessionID: string, prefetched?: OpenCodeSessionInfo): Promise<void> => {
+      if (path.has(sessionID)) {
+        throw new Error(`direct OpenCode session ancestry contains a cycle at "${sessionID}"`)
+      }
+      if (verified.has(sessionID)) return
+      if (fetched >= MAX_DIRECT_ANCESTRY) {
+        throw new Error(`direct OpenCode session ancestry exceeds ${MAX_DIRECT_ANCESTRY} sessions at "${sessionID}"`)
+      }
+      let session = prefetched
+      if (session === undefined) {
+        try {
+          session = await this.ctx.session.get({ sessionID })
+        } catch {
+          throw new Error(`cannot verify direct OpenCode session ancestry at "${sessionID}"`)
+        }
+      }
+      fetched += 1
+      const classification = classifySessionInfo(sessionID, session)
+      if (classification === "run-scope") {
+        throw new Error(`direct OpenCode mode cannot operate a session connected to workflow run-scope root "${sessionID}"`)
+      }
+      if (classification === "unknown") {
+        throw new Error(`cannot verify direct OpenCode session classification for "${sessionID}"`)
+      }
+      const links = this.directSessionLinks(this.directMetadataRecord(session.metadata), session.parentID, sessionID)
+      path.add(sessionID)
+      try {
+        const next = links.runSessionID ?? links.parentID
+        if (next !== undefined) await visit(next)
+        if (links.workflowNode) {
+          throw new Error(
+            `workflow-node session "${sessionID}" is not associated with a verified workflow run-scope root`,
+          )
+        }
+      } finally {
+        path.delete(sessionID)
+      }
+      verified.add(sessionID)
+    }
+
+    if (startID !== undefined) await visit(startID, initial)
+    else if (parentID !== undefined) await visit(parentID)
+  }
+
+  private async verifyDirectProposedNode(
+    metadata: unknown,
+    parentID: string | undefined,
+    label: string,
+  ): Promise<void> {
+    const classification = classifySessionMetadata(metadata)
+    if (classification === "run-scope") {
+      throw new Error(`direct OpenCode mode cannot create a root-like session using ${label} metadata`)
+    }
+    if (classification === "unknown") {
+      throw new Error(`cannot verify direct OpenCode ${label} metadata`)
+    }
+    const links = this.directSessionLinks(this.directMetadataRecord(metadata), parentID, label)
+    const next = links.runSessionID ?? links.parentID
+    if (next !== undefined) await this.verifyDirectGraph(next, undefined)
+    if (links.workflowNode) {
+      throw new Error(`direct OpenCode mode cannot create workflow-node session ancestry with ${label} metadata`)
+    }
+  }
+
+  private async assertDirectProposedSession(
+    inputMetadata: Record<string, unknown>,
+    effectiveMetadata: Record<string, unknown>,
+    parentID: string | undefined,
+  ): Promise<void> {
+    await this.verifyDirectProposedNode(inputMetadata, parentID, "proposed session")
+    if (effectiveMetadata !== inputMetadata) {
+      await this.verifyDirectProposedNode(effectiveMetadata, parentID, "proposed session")
     }
   }
 
@@ -446,7 +598,17 @@ export class OpenCodeAdapter implements HarnessAdapter {
     try {
       session = await this.ctx.session.get({ sessionID: input.ref })
     } catch (error) {
-      return notFound(error) ? "missing" : "unknown"
+      if (notFound(error)) {
+        if (this.direct && input.parent !== undefined) {
+          try {
+            await this.verifyDirectGraph(undefined, input.parent)
+          } catch {
+            return "unknown"
+          }
+        }
+        return "missing"
+      }
+      return "unknown"
     }
     // Legacy sessions created before continuityKey existed must still reconcile.
     const { continuityKey: _continuityKey, ...metadata } = input.metadata
@@ -456,8 +618,12 @@ export class OpenCodeAdapter implements HarnessAdapter {
         { ref: input.ref, metadata, ...(input.parent === undefined ? {} : { parent: input.parent }) },
         input.workspace ?? this.workspaceOverride ?? this.ctx.location?.directory,
       )
+      if (this.direct) await this.verifyDirectGraph(input.ref, undefined, session)
     } catch {
       return "unknown"
+    }
+    if (!this.direct && classifySessionMetadata(session.metadata) === "run-scope") {
+      this.runScopes?.registerRoot(input.ref)
     }
     return "created"
   }
@@ -472,13 +638,30 @@ export class OpenCodeAdapter implements HarnessAdapter {
     try {
       session = await this.ctx.session.get({ sessionID: input.ref })
     } catch (error) {
-      return notFound(error) ? "missing" : "unknown"
+      if (notFound(error)) {
+        if (this.direct && input.parent !== undefined) {
+          try {
+            await this.verifyDirectGraph(undefined, input.parent)
+          } catch {
+            return "unknown"
+          }
+        }
+        return "missing"
+      }
+      return "unknown"
     }
     const workspace = this.workspaceOverride ?? this.ctx.location?.directory
     if (session.id !== input.ref ||
         (workspace !== undefined &&
           (session.location?.directory === undefined || !sameDirectory(session.location.directory, workspace)))) {
       return "incompatible"
+    }
+    if (this.direct) {
+      try {
+        await this.verifyDirectGraph(input.ref, undefined, session)
+      } catch {
+        return "unknown"
+      }
     }
     const agent = await this.resolveAgent(input.agentRef).catch(() => undefined)
     if (!agent || agent.selectable === false || session.agent !== input.agentRef) return "incompatible"
@@ -526,6 +709,7 @@ export class OpenCodeAdapter implements HarnessAdapter {
         error instanceof Error ? error.message : String(error)
       }`)
     }
+    if (this.direct) await this.verifyDirectGraph(input.session, undefined, session)
     const idle = session.time?.idle === undefined ? undefined : epoch(session.time.idle)
     const busy = session.time?.busy === undefined ? undefined : epoch(session.time.busy)
     if (busy !== undefined && (idle === undefined || busy > idle)) {

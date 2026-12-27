@@ -90,10 +90,11 @@ describe("direct OpenCode harness entrypoint", () => {
     expect(adapter.capabilities).toMatchObject({
       id: "opencode",
       agents: { discovery: "native" },
-      sessions: { runScope: true, adoptLegacyRuns: false },
+      sessions: { runScope: false, adoptLegacyRuns: false },
       results: { mechanism: "none", corrections: false },
       security: { nativePermissions: true, protectedPaths: "none", backgroundWork: "unobservable" },
     })
+    expect("createRunScope" in adapter).toBe(false)
     const agents = await adapter.listAgents()
     expect(agents.find((agent) => agent.id === "primary")).toMatchObject({ selectable: false, reason: { code: "agent_missing_model" } })
     expect(agents.find((agent) => agent.id === "hidden")).toMatchObject({ selectable: false, reason: { code: "hidden_agent" } })

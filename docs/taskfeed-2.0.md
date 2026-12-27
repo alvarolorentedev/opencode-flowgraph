@@ -207,7 +207,11 @@ import { createCodexHarnessAdapter } from "@alvarolorentedev/opencode-flowgraph/
   `createCodexHarnessAdapter` and requires `close()`. Both support discovery,
   session creation without prompting, verbatim prompt submission, same-session
   continuation, inspection, cancellation, submission-state tri-state, and
-  conservative recovery. OpenCode absent submission proof is `unknown` (never
+  conservative recovery. OpenCode direct mode reports `sessions.runScope: false`
+  because it cannot install the plugin execution guard; it rejects root-like
+  metadata and refuses create/submit/recover/resume when recursive ancestry or
+  `runSessionID` links a session to a workflow-run root or cannot be verified.
+  OpenCode absent submission proof is `unknown` (never
   `not_admitted`); Codex can report `admitted`, `not_admitted`, or `unknown`.
   `cancel()` true only means accepted; confirmation requires a terminal
   inspection.
