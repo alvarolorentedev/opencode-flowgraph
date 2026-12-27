@@ -937,4 +937,308 @@ nodes:
       await fs.rm(directory, { recursive: true, force: true })
     }
   }, 180_000)
+
+  it("blocks root tools during automatic completion wakeups while implementers keep writing and shell", async () => {
+    const mockProvider = createServer(async (request, response) => {
+      try {
+        const parsed = await body(request)
+        const messages = parsed.messages ?? []
+        let lastUser = -1
+        for (let index = 0; index < messages.length; index += 1) {
+          if (messages[index]?.role === "user") lastUser = index
+        }
+        const afterUser = messages.slice(lastUser + 1)
+        const toolResults = afterUser.filter((message) => message.role === "tool").length
+        const lastUserContent = messages[lastUser]?.content
+        const wake = typeof lastUserContent === "string" &&
+          (lastUserContent.startsWith("<subagent ") || lastUserContent.startsWith("<background-result"))
+        if (parsed.model === "default") {
+          // Root wake model: proactively attempt mutations so the guard, not model cooperation, must block them.
+          if (!wake) {
+            respond(parsed, response, [])
+            return
+          }
+          if (toolResults === 0) {
+            toolResponse(parsed, response, "write", { path: "root-wake.txt", content: "root must not write" })
+          } else if (toolResults === 1) {
+            toolResponse(parsed, response, "shell", { command: "touch root-shell-wake.txt" })
+          } else respond(parsed, response, [])
+          return
+        }
+        const reportTool = parsed.tools?.find((tool) => (tool.function?.name ?? tool.name) === "flowgraph_report")
+        if (!reportTool || wake) {
+          respond(parsed, response, [])
+          return
+        }
+        if (parsed.model === "alpha") {
+          if (toolResults === 0) {
+            toolResponse(parsed, response, "write", { path: "implementer.txt", content: "written by implementer" })
+          } else if (toolResults === 1) {
+            toolResponse(parsed, response, "shell", { command: "cat implementer.txt" })
+          } else if (toolResults === 2) {
+            toolResponse(parsed, response, "flowgraph_report", {
+              outcome: "done", summary: "implemented", feedback: "", evidence: [],
+            })
+          } else respond(parsed, response, [])
+          return
+        }
+        if (parsed.model === "beta") {
+          if (toolResults === 0) {
+            toolResponse(parsed, response, "flowgraph_report", {
+              outcome: "approved", summary: "reviewed", feedback: "", evidence: [],
+            })
+          } else respond(parsed, response, [])
+          return
+        }
+        respond(parsed, response, [])
+      } catch (error) {
+        response.writeHead(500).end(error instanceof Error ? error.message : "mock provider error")
+      }
+    })
+    const providerPort = await listenLoopback(mockProvider)
+    const directory = await fs.mkdtemp(path.join(os.tmpdir(), "flowgraph-completion-wake-"))
+    const project = path.join(directory, "project")
+    const home = path.join(directory, "home")
+    await fs.mkdir(path.join(project, ".opencode", "workflows"), { recursive: true })
+    await fs.mkdir(home, { recursive: true })
+    const model = (name: string) => ({ name, capabilities: { tools: true, input: ["text"], output: ["text"] } })
+    await fs.writeFile(
+      path.join(project, "opencode.jsonc"),
+      JSON.stringify(
+        {
+          plugins: [repo],
+          model: "local/default",
+          providers: {
+            local: {
+              name: "Local test provider",
+              package: "@opencode/ai/providers/openai-compatible",
+              settings: { baseURL: `http://127.0.0.1:${providerPort}/v1`, apiKey: "test" },
+              models: { alpha: model("Alpha"), beta: model("Beta"), default: model("Default") },
+            },
+          },
+          agents: {
+            implementer: {
+              description: "Implementer",
+              mode: "primary",
+              model: "local/alpha",
+              permissions: [
+                { action: "edit", resource: "*", effect: "allow" },
+                { action: "shell", resource: "*", effect: "allow" },
+              ],
+            },
+            reviewer: {
+              description: "Reviewer",
+              mode: "primary",
+              model: "local/beta",
+              permissions: [
+                { action: "edit", resource: "*", effect: "deny" },
+                { action: "shell", resource: "*", effect: "deny" },
+              ],
+            },
+          },
+        },
+        null,
+        2,
+      ),
+    )
+    await fs.writeFile(
+      path.join(project, ".opencode", "workflows", "wake.yaml"),
+      `version: 1
+name: wake
+entry: implement
+limits: { max_steps: 4, timeout_seconds: 120 }
+nodes:
+  implement: { agent: implementer, next: review }
+  review: { agent: reviewer, next: complete }
+`,
+    )
+    const server = await serve(project, home)
+    try {
+      await waitForWorkflow(server, "wake")
+      const started = await route(server, "startRun", {
+        workflowID: "wake",
+        objective: "verify completion wakeups cannot mutate the checkout",
+        requestID: "completion-wake-start",
+      })
+      const runID = String(started.runID)
+      let run: Record<string, unknown> | undefined
+      for (let attempt = 0; attempt < 240; attempt++) {
+        const response = await route(server, "getRun", { runID })
+        run = response.run as Record<string, unknown>
+        if (["completed", "failed", "blocked", "cancelled"].includes(String(run.status))) break
+        await wait(250)
+      }
+      expect(String(run?.status), `${JSON.stringify(run)}\n${server.logs()}`).toBe("completed")
+      const client = OpenCode.make({ baseUrl: server.baseURL, headers: { authorization: server.authorization } })
+      const rootID = String(run!.runSessionID)
+      const rootTools = async () => (await client.session.context({ sessionID: rootID }))
+        .flatMap((message) => (message.type === "assistant" ? message.content : []))
+        .filter((content) => content.type === "tool")
+      await expect.poll(async () => {
+        const tools = await rootTools()
+        const rootWrite = tools.find((tool) => tool.name === "write")
+        const rootShell = tools.find((tool) => tool.name === "shell")
+        return rootWrite?.state.status === "error" && rootShell?.state.status === "error"
+      }, { timeout: 30_000 }).toBe(true)
+      const failedRootTools = await rootTools()
+      expect(JSON.stringify(failedRootTools.filter((tool) =>
+        tool.name === "write" || tool.name === "shell"))).toContain("run-scope sessions are grouping-only")
+      await expect(fs.readFile(path.join(project, "implementer.txt"), "utf8")).resolves.toBe("written by implementer")
+      await expect(fs.stat(path.join(project, "root-wake.txt"))).rejects.toMatchObject({ code: "ENOENT" })
+      await expect(fs.stat(path.join(project, "root-shell-wake.txt"))).rejects.toMatchObject({ code: "ENOENT" })
+      const steps = run!.steps as Array<{ nodeID: string; sessionID: string }>
+      const implementStep = steps.find((step) => step.nodeID === "implement")!
+      const implementTools = (await client.session.context({ sessionID: implementStep.sessionID }))
+        .flatMap((message) => (message.type === "assistant" ? message.content : []))
+        .filter((content) => content.type === "tool")
+      expect(implementTools.find((tool) => tool.name === "write")?.state.status).toBe("completed")
+      expect(implementTools.find((tool) => tool.name === "shell")?.state.status).toBe("completed")
+    } finally {
+      await server.stop().catch(() => undefined)
+      mockProvider.closeAllConnections()
+      await new Promise<void>((resolve) => mockProvider.close(() => resolve()))
+      await fs.rm(directory, { recursive: true, force: true })
+    }
+  }, 180_000)
+
+  it("blocks root tools during child-cancellation wakeups and after plugin restart", async () => {
+    let announced!: () => void
+    const childPrompt = new Promise<void>((resolve) => { announced = resolve })
+    let alphaTurns = 0
+    const rootRequests: ModelRequest[] = []
+    const mockProvider = createServer(async (request, response) => {
+      try {
+        const parsed = await body(request)
+        if (parsed.model === "alpha") {
+          alphaTurns += 1
+          announced()
+          // Keep the child turn open until OpenCode interrupts it.
+          response.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" })
+          response.flushHeaders()
+          return
+        }
+        if (parsed.model === "default") {
+          rootRequests.push(parsed)
+          const messages = parsed.messages ?? []
+          let lastUser = -1
+          for (let index = 0; index < messages.length; index += 1) {
+            if (messages[index]?.role === "user") lastUser = index
+          }
+          const toolResults = messages.slice(lastUser + 1).filter((message) => message.role === "tool").length
+          if (toolResults === 0) {
+            toolResponse(parsed, response, "write", { path: "root-cancel-wake.txt", content: "root must not write" })
+          } else {
+            respond(parsed, response, [])
+          }
+          return
+        }
+        respond(parsed, response, [])
+      } catch (error) {
+        response.writeHead(500).end(error instanceof Error ? error.message : "mock provider error")
+      }
+    })
+    const providerPort = await listenLoopback(mockProvider)
+    const directory = await fs.mkdtemp(path.join(os.tmpdir(), "flowgraph-cancel-wake-"))
+    const project = path.join(directory, "project")
+    const home = path.join(directory, "home")
+    await fs.mkdir(path.join(project, ".opencode", "workflows"), { recursive: true })
+    await fs.mkdir(home, { recursive: true })
+    const model = (name: string) => ({ name, capabilities: { tools: true, input: ["text"], output: ["text"] } })
+    await fs.writeFile(
+      path.join(project, "opencode.jsonc"),
+      JSON.stringify(
+        {
+          plugins: [repo],
+          model: "local/default",
+          providers: {
+            local: {
+              name: "Local test provider",
+              package: "@opencode/ai/providers/openai-compatible",
+              settings: { baseURL: `http://127.0.0.1:${providerPort}/v1`, apiKey: "test" },
+              models: { alpha: model("Alpha"), default: model("Default") },
+            },
+          },
+          agents: { alpha: { description: "Alpha", mode: "primary", model: "local/alpha" } },
+        },
+        null,
+        2,
+      ),
+    )
+    await fs.writeFile(
+      path.join(project, ".opencode", "workflows", "cancel-wake.yaml"),
+      `version: 1
+name: cancel-wake
+entry: alpha
+limits: { max_steps: 2, timeout_seconds: 120 }
+nodes:
+  alpha: { agent: alpha, next: complete }
+`,
+    )
+    let server = await serve(project, home)
+    try {
+      await waitForWorkflow(server, "cancel-wake")
+      let client = OpenCode.make({ baseUrl: server.baseURL, headers: { authorization: server.authorization } })
+      const root = await client.session.create({
+        title: "Cancel wake root",
+        metadata: { plugin: "flowgraph", kind: "workflow-run", runID: "manual-cancel", workflowID: "cancel-wake" },
+      })
+      const child = await client.session.create({
+        parentID: root.id,
+        agent: "alpha",
+        title: "Cancel wake child",
+        metadata: { plugin: "flowgraph", kind: "workflow-node", runSessionID: root.id },
+      })
+      const prompt = client.session.prompt({
+        sessionID: child.id,
+        id: "msg_cancel_wake_child",
+        text: "hold child turn for cancellation wakeup",
+      })
+      prompt.catch(() => undefined)
+      await Promise.race([
+        childPrompt,
+        wait(30_000).then(() => { throw new Error(`child prompt never reached provider\n${server.logs()}`) }),
+      ])
+      expect(alphaTurns).toBe(1)
+      await client.session.interrupt({ sessionID: child.id, resume: false })
+      await expect.poll(async () => (await client.session.get({ sessionID: child.id })).outcome, { timeout: 15_000 })
+        .toBe("interrupted")
+      const rootTools = async (target: typeof client, sessionID: string) =>
+        (await target.session.context({ sessionID }))
+          .flatMap((message) => (message.type === "assistant" ? message.content : []))
+          .filter((content) => content.type === "tool")
+      await expect.poll(async () => {
+        const tools = await rootTools(client, root.id)
+        return tools.some((tool) => tool.name === "write" && tool.state.status === "error")
+      }, { timeout: 30_000 }).toBe(true)
+      const cancelTools = await rootTools(client, root.id)
+      expect(JSON.stringify(cancelTools)).toContain("run-scope sessions are grouping-only")
+      await expect(fs.stat(path.join(project, "root-cancel-wake.txt"))).rejects.toMatchObject({ code: "ENOENT" })
+
+      const failedBeforeRestart = cancelTools.filter((tool) => tool.name === "write" && tool.state.status === "error").length
+      await server.stop()
+      await wait(500)
+      server = await serve(project, home)
+      await waitForWorkflow(server, "cancel-wake")
+      client = OpenCode.make({ baseUrl: server.baseURL, headers: { authorization: server.authorization } })
+      const afterPrompt = client.session.prompt({
+        sessionID: root.id,
+        id: "msg_root_after_restart",
+        text: "attempt root tools after plugin restart",
+      })
+      afterPrompt.catch(() => undefined)
+      await expect.poll(async () => {
+        const tools = await rootTools(client, root.id)
+        return tools.filter((tool) => tool.name === "write" && tool.state.status === "error").length
+      }, { timeout: 30_000 }).toBeGreaterThan(failedBeforeRestart)
+      const contexts = await client.session.context({ sessionID: root.id })
+      expect(contexts.some((message) => message.id === "msg_root_after_restart")).toBe(true)
+      expect(JSON.stringify(await rootTools(client, root.id))).toContain("run-scope sessions are grouping-only")
+      await expect(fs.stat(path.join(project, "root-cancel-wake.txt"))).rejects.toMatchObject({ code: "ENOENT" })
+    } finally {
+      await server.stop().catch(() => undefined)
+      mockProvider.closeAllConnections()
+      await new Promise<void>((resolve) => mockProvider.close(() => resolve()))
+      await fs.rm(directory, { recursive: true, force: true })
+    }
+  }, 180_000)
 })

@@ -1,6 +1,7 @@
 import path from "node:path"
 import type { OpenCodePluginContext } from "./plugin-context.js"
 import type { InvocationRegistry } from "../../execution/report-intake.js"
+import type { RunScopeGuard } from "./run-scope-guard.js"
 
 export type ToolHookOptions = {
   allowBackgroundWork: boolean
@@ -86,12 +87,34 @@ export async function registerToolHooks(
   ctx: OpenCodePluginContext,
   invocations: InvocationRegistry,
   options: ToolHookOptions,
+  runScopes: RunScopeGuard,
 ): Promise<void> {
   const root = ctx.location.project.directory
   const protectedPaths = [...DEFAULT_PROTECTED_PATHS, ...(options.protectedPaths ?? [])]
 
-  await ctx.tool.hook("execute.before", (event) => {
-    if (!invocations.has(event.sessionID)) return
+  await ctx.tool.hook("execute.before", async (event) => {
+    if (runScopes.isRegisteredRoot(event.sessionID)) {
+      throw new Error(
+        `workflow run-scope sessions are grouping-only and cannot execute tools (tool "${event.tool}"). ` +
+          `Run implementation work in a workflow node session or a normal session.`,
+      )
+    }
+    if (!invocations.has(event.sessionID)) {
+      const classification = await runScopes.classify(event.sessionID)
+      if (classification === "run-scope") {
+        throw new Error(
+          `workflow run-scope sessions are grouping-only and cannot execute tools (tool "${event.tool}"). ` +
+            `Run implementation work in a workflow node session or a normal session.`,
+        )
+      }
+      if (classification === "unknown") {
+        throw new Error(
+          `cannot verify whether session "${event.sessionID}" is a workflow run-scope session ` +
+            `(tool "${event.tool}"); refusing to execute until its metadata can be verified.`,
+        )
+      }
+      return
+    }
 
     if (FILE_TOOLS.has(event.tool)) {
       for (const candidate of filePaths(event.tool, event.input)) {

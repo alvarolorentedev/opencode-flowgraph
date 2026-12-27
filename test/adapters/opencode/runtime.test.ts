@@ -50,7 +50,16 @@ function context(options: {
         calls.create = input
         calls.creates ??= []
         calls.creates.push(input)
-        return { id: `sess_node_${calls.creates.length}` }
+        return {
+          id: typeof input.id === "string" ? input.id : `sess_node_${calls.creates.length}`,
+          location: (input.location as { directory: string } | undefined) ?? {
+            directory: options.locationDirectory ?? "/project",
+          },
+          ...(typeof input.parentID === "string" ? { parentID: input.parentID } : {}),
+          ...(input.metadata === undefined || input.metadata === null
+            ? {}
+            : { metadata: input.metadata as Record<string, unknown> }),
+        }
       },
       prompt: async (input: Record<string, unknown>) => {
         calls.prompt = input
@@ -255,6 +264,109 @@ describe("OpenCodeAdapter", () => {
       parent: "ses_parent",
       metadata: { runID: "run_1" },
     })).resolves.toBe("created")
+  })
+
+  it("verifies root creation without a reserved session ID and rejects wrong returned metadata", async () => {
+    const roots: string[] = []
+    const ctx = context({ version: "2.6.6", defaultModel: { providerID: "test", id: "model" } })
+    const originalCreate = ctx.session.create.bind(ctx.session)
+    const adapter = new OpenCodeAdapter(ctx, { runScopes: { registerRoot: (id) => roots.push(id) } })
+    expect(adapter.reserveSessionRef()).toBeDefined()
+    const noReserve = new OpenCodeAdapter(
+      context({ version: "2.6.7", defaultModel: { providerID: "test", id: "model" } }),
+    )
+    expect(noReserve.reserveSessionRef()).toBeUndefined()
+
+    const rootMetadata = { plugin: "flowgraph", kind: "workflow-run", runID: "run_1", workflowID: "sample" }
+    ;(ctx.session as unknown as { create: typeof originalCreate }).create = async () => ({
+      id: "sess_generated",
+      location: { directory: "/project" },
+      metadata: { plugin: "flowgraph", kind: "workflow-node" },
+    })
+    await expect(adapter.createRunScope({ metadata: rootMetadata })).rejects.toThrow(/requested execution identity/u)
+    ;(ctx.session as unknown as { create: typeof originalCreate }).create = async () => ({
+      id: "sess_generated",
+      location: { directory: "/project" },
+      metadata: { ...rootMetadata },
+      parentID: "unexpected-parent",
+    })
+    await expect(adapter.createRunScope({ metadata: rootMetadata })).rejects.toThrow(/requested execution identity/u)
+    ;(ctx.session as unknown as { create: typeof originalCreate }).create = async () => ({
+      id: "sess_generated",
+      location: { directory: "/other" },
+      metadata: { ...rootMetadata },
+    })
+    await expect(adapter.createRunScope({ metadata: rootMetadata })).rejects.toThrow(/requested execution identity/u)
+    ;(ctx.session as unknown as { create: typeof originalCreate }).create = async () => ({
+      id: "sess_generated",
+      location: { directory: "/project" },
+      metadata: { ...rootMetadata },
+    })
+    await expect(adapter.createRunScope({ metadata: rootMetadata })).resolves.toEqual({ ref: "sess_generated" })
+    expect(roots).toEqual(["sess_generated"])
+
+    const reserved = new OpenCodeAdapter(ctx, { runScopes: { registerRoot: (id) => roots.push(id) } })
+    ;(ctx.session as unknown as { create: typeof originalCreate }).create = async () => ({
+      id: "sess_other",
+      location: { directory: "/project" },
+      metadata: { ...rootMetadata },
+    })
+    await expect(reserved.createRunScope({ ref: "ses_reserved", metadata: rootMetadata }))
+      .rejects.toThrow(/requested execution identity/u)
+  })
+
+  it("verifies derived child runSessionID metadata even without a reserved ID", async () => {
+    const ctx = context({ defaultModel: { providerID: "test", id: "model" } })
+    ;(ctx.session as unknown as { create: (input: Record<string, unknown>) => Promise<Record<string, unknown>> }).create =
+      async (input) => ({
+        id: "sess_child",
+        location: { directory: "/project" },
+        parentID: input.parentID,
+        metadata: input.metadata,
+      })
+    const adapter = new OpenCodeAdapter(ctx)
+    const session = await adapter.createRunScope({ metadata: { plugin: "flowgraph", kind: "workflow-run" } })
+    ;(ctx.session as unknown as { create: (input: Record<string, unknown>) => Promise<Record<string, unknown>> }).create =
+      async (input) => ({
+        id: "sess_child",
+        location: { directory: "/project" },
+        parentID: input.parentID,
+        metadata: { nodeID: "node" },
+      })
+    await expect(adapter.createSession({
+      parent: session.ref,
+      agentRef: "primary",
+      metadata: { nodeID: "node" },
+    })).rejects.toThrow(/requested execution identity/u)
+  })
+
+  it("registers verified recovered roots but not child sessions", async () => {
+    const roots: string[] = []
+    const rootAdapter = new OpenCodeAdapter(context({
+      session: {
+        id: "sess_root",
+        location: { directory: "/project" },
+        metadata: { plugin: "flowgraph", kind: "workflow-run", runID: "run_1", workflowID: "sample" },
+      },
+    }), { runScopes: { registerRoot: (id) => roots.push(id) } })
+    await expect(rootAdapter.recoverSession({
+      ref: "sess_root",
+      metadata: { plugin: "flowgraph", kind: "workflow-run", runID: "run_1", workflowID: "sample" },
+    })).resolves.toBe("created")
+    const childAdapter = new OpenCodeAdapter(context({
+      session: {
+        id: "sess_child",
+        parentID: "sess_root",
+        location: { directory: "/project" },
+        metadata: { plugin: "flowgraph", kind: "workflow-node", runID: "run_1", runSessionID: "sess_root" },
+      },
+    }), { runScopes: { registerRoot: (id) => roots.push(id) } })
+    await expect(childAdapter.recoverSession({
+      ref: "sess_child",
+      parent: "sess_root",
+      metadata: { plugin: "flowgraph", kind: "workflow-node", runID: "run_1" },
+    })).resolves.toBe("created")
+    expect(roots).toEqual(["sess_root"])
   })
 
   it("uses the optional coordinator model for the run scope only", async () => {

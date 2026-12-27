@@ -8,6 +8,7 @@ import { ReportTool } from "./adapters/opencode/report-tool.js"
 import { createOpenCodeMemoryTool } from "./adapters/opencode/memory-tool.js"
 import { registerToolHooks } from "./adapters/opencode/tool-hooks.js"
 import { OpenCodeAdapter } from "./adapters/opencode/runtime.js"
+import { RunScopeGuard } from "./adapters/opencode/run-scope-guard.js"
 import type { OpenCodePluginContext } from "./adapters/opencode/plugin-context.js"
 import { runServerCommand } from "./server-command.js"
 import { createFlowgraphRuntime } from "./runtime/create.js"
@@ -40,7 +41,8 @@ export default Plugin.define({
       canonical: ctx.location.project.canonical,
       directory: ctx.location.directory,
     }
-    const harness = new OpenCodeAdapter(ctx)
+    const runScopes = new RunScopeGuard((sessionID) => ctx.session.get({ sessionID: sessionID as never }))
+    const harness = new OpenCodeAdapter(ctx, { runScopes })
     let emitRunUpdated: (payload: unknown) => Promise<void> = async () => undefined
 
     const runtime = await createFlowgraphRuntime({
@@ -68,7 +70,7 @@ export default Plugin.define({
     await registerToolHooks(ctx, invocations, {
       allowBackgroundWork: ctx.options.allowBackgroundWork === true,
       protectedPaths,
-    })
+    }, runScopes)
 
     const capabilities: CapabilitiesOutput = {
       plugin: { name: PLUGIN_NAME, version: PLUGIN_VERSION },

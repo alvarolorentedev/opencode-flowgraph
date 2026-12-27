@@ -48,7 +48,8 @@ src/
     runtime.ts             Structural connection + HarnessAdapter implementation
     plugin-context.ts      Plugin-only Context type (tool/storage/RPC/UI surfaces)
     report-tool.ts         OpenCode flowgraph_report tool
-    tool-hooks.ts          Protected paths and background-work policy
+    run-scope-guard.ts     Run-scope metadata classification, bounded cache, and lookup guard
+    tool-hooks.ts          Run-scope execution guard, protected paths, and background-work policy
     results.ts             OpenCode usage/audit normalization
     rpc/                   OpenCode Rpc.define surface and error mapping
   adapters/codex/          Codex App Server adapter

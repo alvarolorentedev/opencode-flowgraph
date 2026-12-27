@@ -45,7 +45,6 @@ export function createOpenCodeHarnessAdapter(input: CreateOpenCodeHarnessAdapter
     recoverSession: (sessionInput) => adapter.recoverSession(sessionInput),
     listAgents: () => adapter.listAgents(),
     resolveAgent: (agentRef) => adapter.resolveAgent(agentRef),
-    createRunScope: (scopeInput) => adapter.createRunScope(scopeInput),
     createSession: (sessionInput) => adapter.createSession(sessionInput),
     submit: (submitInput) => adapter.submit(submitInput),
     inspect: (session) => adapter.inspect(session),
